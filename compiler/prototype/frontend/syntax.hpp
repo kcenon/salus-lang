@@ -2,6 +2,7 @@
 
 #include "trace_links.hpp"
 
+#include <algorithm>
 #include <array>
 #include <compare>
 #include <cstddef>
@@ -57,10 +58,221 @@ struct Diagnostic {
     bool unused_binding = false;
 };
 
-// 파서가 읽은 타입 표기를 보존한다. 단위와 사용자 선언 등 의미에 관한 판정은 후속 타입 검사에서 이루어진다.
-struct TypeRef {
-    Position pos;
-    std::string name; // 정규화된 표기이며, 단위 식 안의 토큰 경계는 보존한다.
+// Built-in live handle names. Checking these as local qualifiers avoids ambiguity with
+// builtin namespaces such as `io::println`.
+inline bool is_live_handle_name(std::string_view name) {
+    return name == "Bytes" || name == "TcpListener" || name == "TcpStream" || name == "Terminal" || name == "StrMap";
+}
+
+// Structured type expression AST produced by the parser. Semantic resolution happens in typeck.
+struct TypeExpr {
+    enum class Kind : std::uint8_t {
+        Empty,    // absent/inferred annotation
+        Unit,     // () or void
+        Named,    // primitive, builtin, path (i32, str, T, mod::Foo, Self::Item, task::Priority, _)
+        Quantity, // f64[unit], f32[unit], i32[unit], i64[unit]
+        Ref,      // &T or &mut T (inner)
+        Slice,    // &[T] or &mut [T] (inner)
+        RawPtr,   // *const T or *mut T (inner)
+        Array,    // [T; N] (inner, array_length)
+        Tuple,    // (T1,) or (T1, T2, ...) (args)
+        FnPtr,    // fn(A, ...) -> B (args = params, inner = return type; AST-ready for #590)
+        Generic,  // Base<T1, T2, ...> (base, args)
+        Optional, // T? (inner; canonical spelling "Option<T>")
+    };
+
+    Kind kind = Kind::Empty;
+    bool is_mut = false;
+    Position pos{};
+    std::string name{};         // Canonical formatted spelling cache (diagnostics, LSP, navigation, doccheck)
+    std::string base{};         // Named / Quantity / Generic base path
+    std::string unit{};         // Quantity unit expression (preserves intra-unit spaces)
+    std::string array_length{}; // Array decimal length literal
+    std::shared_ptr<const TypeExpr> inner{}; // Ref / Slice / RawPtr / Array / Optional / FnPtr return
+    std::vector<TypeExpr> args{};            // Tuple elements / Generic args / FnPtr params
+
+    static TypeExpr unit_type(Position p) {
+        TypeExpr t;
+        t.kind = Kind::Unit;
+        t.pos = p;
+        t.name = "void";
+        return t;
+    }
+
+    static TypeExpr named(Position p, std::string b) {
+        TypeExpr t;
+        t.kind = Kind::Named;
+        t.pos = p;
+        t.base = std::move(b);
+        t.name = t.base;
+        return t;
+    }
+
+    static TypeExpr quantity(Position p, std::string b, std::string u) {
+        TypeExpr t;
+        t.kind = Kind::Quantity;
+        t.pos = p;
+        t.base = std::move(b);
+        t.unit = std::move(u);
+        t.name = t.base + "[" + t.unit + "]";
+        return t;
+    }
+
+    static TypeExpr ref(Position p, TypeExpr referent, bool mut_ref) {
+        TypeExpr t;
+        t.kind = Kind::Ref;
+        t.is_mut = mut_ref;
+        t.pos = p;
+        t.name = (mut_ref ? "&mut " : "&") + referent.name;
+        t.inner = std::make_shared<const TypeExpr>(std::move(referent));
+        return t;
+    }
+
+    static TypeExpr slice(Position p, TypeExpr elem, bool mut_slice) {
+        TypeExpr t;
+        t.kind = Kind::Slice;
+        t.is_mut = mut_slice;
+        t.pos = p;
+        t.name = (mut_slice ? "&mut [" : "&[") + elem.name + "]";
+        t.inner = std::make_shared<const TypeExpr>(std::move(elem));
+        return t;
+    }
+
+    static TypeExpr raw_ptr(Position p, TypeExpr pointee, bool mut_ptr) {
+        TypeExpr t;
+        t.kind = Kind::RawPtr;
+        t.is_mut = mut_ptr;
+        t.pos = p;
+        t.name = (mut_ptr ? "*mut " : "*const ") + pointee.name;
+        t.inner = std::make_shared<const TypeExpr>(std::move(pointee));
+        return t;
+    }
+
+    static TypeExpr array(Position p, TypeExpr elem, std::string len) {
+        TypeExpr t;
+        t.kind = Kind::Array;
+        t.pos = p;
+        t.array_length = std::move(len);
+        t.name = "[" + elem.name + ";" + t.array_length + "]";
+        t.inner = std::make_shared<const TypeExpr>(std::move(elem));
+        return t;
+    }
+
+    static TypeExpr tuple(Position p, std::vector<TypeExpr> elems) {
+        TypeExpr t;
+        t.kind = Kind::Tuple;
+        t.pos = p;
+        t.args = std::move(elems);
+        t.name = "(";
+        for (std::size_t i = 0; i < t.args.size(); ++i) {
+            if (i) t.name += ",";
+            t.name += t.args[i].name;
+        }
+        t.name += t.args.size() == 1 ? ",)" : ")";
+        return t;
+    }
+
+    static TypeExpr fn_ptr(Position p, std::vector<TypeExpr> params, TypeExpr ret) {
+        TypeExpr t;
+        t.kind = Kind::FnPtr;
+        t.pos = p;
+        t.args = std::move(params);
+        t.name = "fn(";
+        for (std::size_t i = 0; i < t.args.size(); ++i) {
+            if (i) t.name += ", ";
+            t.name += t.args[i].name;
+        }
+        t.name += ")";
+        if (ret.kind != Kind::Empty && ret.kind != Kind::Unit) {
+            t.name += " -> " + ret.name;
+        }
+        t.inner = std::make_shared<const TypeExpr>(std::move(ret));
+        return t;
+    }
+
+    static TypeExpr generic(Position p, std::string b, std::vector<TypeExpr> type_args) {
+        TypeExpr t;
+        t.kind = Kind::Generic;
+        t.pos = p;
+        t.base = std::move(b);
+        t.args = std::move(type_args);
+        t.name = t.base + "<";
+        for (std::size_t i = 0; i < t.args.size(); ++i) {
+            if (i) t.name += ",";
+            t.name += t.args[i].name;
+        }
+        t.name += ">";
+        return t;
+    }
+
+    static TypeExpr optional(Position p, TypeExpr wrapped) {
+        TypeExpr t;
+        t.kind = Kind::Optional;
+        t.pos = p;
+        t.name = "Option<" + wrapped.name + ">";
+        t.inner = std::make_shared<const TypeExpr>(std::move(wrapped));
+        return t;
+    }
+
+    bool empty() const { return kind == Kind::Empty; }
+
+    bool is_str_ref() const {
+        return kind == Kind::Ref && !is_mut && inner &&
+               inner->kind == Kind::Named && inner->base == "str";
+    }
+
+    bool is_live_handle_borrow() const {
+        return kind == Kind::Ref && is_mut && inner &&
+               inner->kind == Kind::Named && is_live_handle_name(inner->base);
+    }
+
+    bool is_shared_cell_ref() const {
+        return kind == Kind::Ref && !is_mut && inner &&
+               inner->kind == Kind::Generic && inner->base == "Cell" && inner->args.size() == 1;
+    }
+
+    bool is_mutable_slice() const { return kind == Kind::Slice && is_mut; }
+    bool is_slice() const { return kind == Kind::Slice; }
+
+    bool is_shared_structure_param() const {
+        return kind == Kind::Ref && !is_str_ref() && !is_shared_cell_ref() && !is_live_handle_borrow();
+    }
+
+    int bracket_nesting_depth() const {
+        switch (kind) {
+        case Kind::Empty:
+        case Kind::Unit:
+        case Kind::Named:
+            return 0;
+        case Kind::Quantity:
+            return 1;
+        case Kind::Ref:
+        case Kind::RawPtr:
+            return inner ? inner->bracket_nesting_depth() : 0;
+        case Kind::Slice:
+        case Kind::Array:
+        case Kind::Optional:
+            return 1 + (inner ? inner->bracket_nesting_depth() : 0);
+        case Kind::Tuple:
+        case Kind::Generic: {
+            int child = 0;
+            for (const auto& a : args) child = std::max(child, a.bracket_nesting_depth());
+            return 1 + child;
+        }
+        case Kind::FnPtr: {
+            int child = inner ? inner->bracket_nesting_depth() : 0;
+            for (const auto& a : args) child = std::max(child, a.bracket_nesting_depth());
+            return 1 + child;
+        }
+        }
+        return 0;
+    }
+};
+
+struct PathGeneric {
+    std::string base;           // e.g. "Vec", "Phi", "Point3", "Affine", "channel::bounded", "mod::foo"
+    std::vector<TypeExpr> args; // parsed type arguments inside `::<...>`
+    std::string rest;           // trailing path segments after `>`, e.g. "::new", "::bounded", "::flip_xy", or ""
 };
 
 struct Statement;
@@ -106,7 +318,7 @@ struct MatchArm {
 struct Parameter {
     Position pos;
     std::string name;
-    TypeRef type;
+    TypeExpr type;
     bool exported = false; // 구조체 필드는 내보낼 수 있다.
 };
 
@@ -165,14 +377,16 @@ struct Expr {
     bool implicit_else = false; // 실패 블록을 작성하지 않은 IfLet은 불일치 시 void를 낸다.
     std::vector<FieldName> argument_labels{}; // Call/Method의 args와 대응한다. 위치 인자의 이름은 비어 있다.
     std::optional<Position> omitted_block{}; // 문서에서만 빈 블록으로 검사한다.
-    TypeRef closure_result{}; // 일반 클로저에서 명시한 결과 타입이다.
+    TypeExpr closure_result{}; // 일반 클로저에서 명시한 결과 타입이다.
     bool closure_invocation = false; // 즉시 호출한 클로저는 Call의 params와 body에 남는다.
     bool closure_async = false;
     std::optional<Position> task_binder_block{}; // async |name| { ... } 위치다.
     std::optional<Position> for_await{}; // For의 암묵적 중단 지점이다.
     std::optional<Position> update_base{}; // Construct의 '..' 위치이며, 기반 식은 args의 마지막이다.
-    std::optional<TypeRef> method_type_argument{};
-    std::vector<TypeRef> extra_method_type_arguments{};
+    std::optional<TypeExpr> method_type_argument{};
+    std::vector<TypeExpr> extra_method_type_arguments{};
+    std::shared_ptr<const TypeExpr> cast_type{};
+    std::shared_ptr<const PathGeneric> path_generic{};
     bool is_unsafe = false;                // unsafe { ... } 블록 식이다.
     std::string safety_rationale{};        // #[safety("...")] 근거 문자열이다.
     std::optional<std::int64_t> loop_bound{}; // #[bounded(N)] 반복 상한이다.
@@ -192,7 +406,7 @@ struct PlaintextAllow {
 };
 
 struct RangeTypeDeclaration {
-    TypeRef base;
+    TypeExpr base;
     Expr interval; // Range: 두 경계 식과 '..' 또는 '..='이다.
 };
 
@@ -201,7 +415,7 @@ struct Statement {
     Kind kind;
     Position pos;
     std::string name;
-    TypeRef annotation; // 추론된 바인딩이면 비어 있다.
+    TypeExpr annotation; // 추론된 바인딩이면 비어 있다.
     std::vector<Expr> values; // LetElse: 대상, 그다음 선택적 실패 블록이다.
     std::vector<Pattern> patterns{}; // LetElse에만 해당하며, else 없는 let은 반박 불가능해야 한다.
     bool is_mutable = false; // 'var'로 작성한 Let 또는 LetElse이며, 바인딩하는 모든 이름이 가변이다.
@@ -209,7 +423,7 @@ struct Statement {
     std::optional<Position> omitted_structure_body{};
     std::shared_ptr<const Function> function{};
     std::optional<RangeTypeDeclaration> range_type{};
-    std::optional<TypeRef> type_alias{};
+    std::optional<TypeExpr> type_alias{};
     Position name_pos{};
     std::optional<PlaintextAllow> plaintext_allow{};
 };
@@ -226,7 +440,7 @@ struct Function {
     Position pos;
     std::string name;
     std::vector<Parameter> params;
-    TypeRef result; // 생략하면 "void"이다.
+    TypeExpr result; // 생략하면 "void"이다.
     std::vector<Statement> body;
     std::vector<Contract> contracts; // 선언 순서를 따른다.
     bool is_async = false;           // 'async fn'으로 선언되었다.
@@ -244,6 +458,7 @@ struct Function {
     bool annotated_move_closure = false;
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
     std::string associated_receiver_type{}; // impl 블록의 구체적 또는 매개변수화된 수신자 타입 표기다.
+    std::vector<TypeExpr> associated_receiver_type_args{};
     std::optional<FieldName> type_parameter{};
     std::optional<FieldName> type_bound{};
     std::vector<FieldName> extra_type_parameters{};
@@ -269,8 +484,12 @@ struct Function {
         return !associated_type.empty() && !params.empty() && params.front().name == "self";
     }
 
-    bool mutable_receiver() const { return has_receiver() && params.front().type.name.starts_with("&mut "); }
-    bool borrowed_receiver() const { return has_receiver() && params.front().type.name.starts_with('&'); }
+    bool mutable_receiver() const {
+        return has_receiver() && params.front().type.kind == TypeExpr::Kind::Ref && params.front().type.is_mut;
+    }
+    bool borrowed_receiver() const {
+        return has_receiver() && params.front().type.kind == TypeExpr::Kind::Ref;
+    }
 
     const Expr& default_expression() const { return body.front().values.front(); }
 };
@@ -294,7 +513,7 @@ struct Structure {
     std::optional<FieldName> type_parameter{};
     std::vector<FieldName> extra_type_parameters{};
     std::optional<RangeTypeDeclaration> range_type{};
-    std::optional<TypeRef> type_alias{};
+    std::optional<TypeExpr> type_alias{};
     std::vector<FieldName> derives{};
     bool repr_c = false;
     std::optional<Position> repr_pos{};
@@ -404,7 +623,7 @@ struct LinkedModule {
 struct Constant {
     std::string name;
     Position pos; // 이름의 위치.
-    TypeRef type;
+    TypeExpr type;
     std::optional<Expr> initializer; // 명시 등록된 문서 모듈의 불투명 선언만 비어 있다.
     bool exported = false;
     bool is_test_only = false;
@@ -415,7 +634,7 @@ struct ConceptMethod {
     Position pos{};
     std::string receiver; // "", "self", "&self", "&mut self"
     std::vector<Parameter> params;
-    TypeRef result;
+    TypeExpr result;
 };
 
 struct ConceptDecl {
@@ -432,10 +651,10 @@ struct ImplDecl {
     Position concept_pos{};
     std::vector<FieldName> type_parameters{};
     std::string target_type;
-    std::vector<TypeRef> target_type_args{};
+    std::vector<TypeExpr> target_type_args{};
     Position target_pos{};
     Position pos{};
-    std::vector<std::pair<FieldName, TypeRef>> associated_types;
+    std::vector<std::pair<FieldName, TypeExpr>> associated_types;
     std::vector<std::string> method_names; // program.functions에 target::name으로 등록된 메서드 이름들
     std::vector<Position> method_positions;
 };
@@ -445,7 +664,7 @@ struct ExternFunction {
     Position pos{};
     std::string abi;
     std::vector<Parameter> params;
-    TypeRef result;
+    TypeExpr result;
     bool exported = false;
     bool is_test_only = false;
 };
@@ -477,37 +696,6 @@ inline bool is_library_import(std::string_view name) {
 }
 
 inline constexpr std::string_view standard_geometry_module = "med.geometry";
-
-// 내장 호출 경로의 첫 성분이다. 로컬 모듈의 한정자로 허용하면 `io::println` 같은 호출이
-// 내장 함수인지 모듈 함수인지 이름만으로 구별할 수 없다.
-inline bool is_live_handle_name(std::string_view name) {
-    return name == "Bytes" || name == "TcpListener" || name == "TcpStream" || name == "Terminal" || name == "StrMap";
-}
-
-inline bool is_live_handle_borrow(std::string_view name) {
-    return name.starts_with("&mut ") && is_live_handle_name(name.substr(5));
-}
-
-inline bool is_shared_cell_reference(std::string_view name) {
-    return name.starts_with("&Cell<");
-}
-
-inline bool is_shared_slice_type(std::string_view name) {
-    return name.starts_with("&[") && name.ends_with(']');
-}
-
-inline bool is_mutable_slice_type(std::string_view name) {
-    return name.starts_with("&mut [") && name.ends_with(']');
-}
-
-inline bool is_slice_type(std::string_view name) {
-    return is_shared_slice_type(name) || is_mutable_slice_type(name);
-}
-
-inline bool is_shared_structure_parameter(std::string_view name) {
-    return name.starts_with('&') && name != "&str" && !is_shared_cell_reference(name) &&
-           !is_live_handle_borrow(name) && !is_slice_type(name);
-}
 
 inline bool is_builtin_namespace(std::string_view qualifier) {
     if (qualifier == "bytes" || qualifier == "tcp" || qualifier == "file" || qualifier == "term") return true;
@@ -653,6 +841,7 @@ Program parse(std::string_view source, std::uint32_t file, bool doc_omissions = 
 Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit,
                         bool doc_omissions = false, const DocModules* doc_modules = nullptr);
 Expr parse_expression(std::string_view source); // 디버거 조건에서 쓰는 하나의 완전한 식이다.
+TypeExpr parse_type_expr(std::string_view source);
 Statement parse_repl_cell(std::string_view source);
 void check(const Program& program, bool require_main = true, std::optional<char> safety_class = std::nullopt);
 void execute(const Program& program, std::ostream& out); // main을 실행하기 전에 모든 함수를 검사한다.

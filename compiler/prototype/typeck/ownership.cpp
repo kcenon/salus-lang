@@ -745,7 +745,7 @@ public:
     explicit MoveChecker(const MoveQueries& queries) : queries_(queries), facts_(queries.expression) {}
 
     void run(const Function& fn, std::optional<std::size_t> checked_prefix) {
-        returns_ref_ = is_shared_structure_parameter(fn.result.name) || is_slice_type(fn.result.name);
+        returns_ref_ = fn.result.is_shared_structure_param() || fn.result.is_slice();
         scopes_.push_back({});
         const std::span<const Statement> body(fn.body);
         if (!checked_prefix) liveness_.build(fn, body, facts_, queries_);
@@ -753,11 +753,12 @@ public:
         for (std::size_t pi = 0; pi < fn.params.size(); ++pi) {
             const Parameter& p = fn.params[pi];
             const int id = declare(p.name, (p.name == "self" && fn.name.starts_with('~')) ||
-                                            is_live_handle_borrow(p.type.name) ||
-                                            is_shared_structure_parameter(p.type.name) ||
-                                            is_slice_type(p.type.name), p.pos,
+                                            p.type.is_live_handle_borrow() ||
+                                            p.type.is_shared_structure_param() ||
+                                            p.type.is_slice(), p.pos,
                                             (p.name == "self" && fn.mutable_receiver()) ||
-                                            p.type.name.starts_with("&mut "),
+                                            ((p.type.kind == TypeExpr::Kind::Ref ||
+                                              p.type.kind == TypeExpr::Kind::Slice) && p.type.is_mut),
                                             liveness_.var_of(&p));
             if (queries_.param_holds_sync_guard && queries_.param_holds_sync_guard(fn, pi))
                 bindings_[id].holds_sync_guard = true;
@@ -785,7 +786,7 @@ public:
                 state_ = State{};
                 state_.live = false; // 정상 반환이 없다: 사후 조건은 결코 평가되지 않는다.
             }
-            returns_ref_ = is_shared_structure_parameter(fn.result.name) || is_slice_type(fn.result.name);
+            returns_ref_ = fn.result.is_shared_structure_param() || fn.result.is_slice();
             scopes_.push_back({});
             if (!c.binding.empty()) declare(c.binding, true);
             expr(c.predicate, Mode::Borrow);

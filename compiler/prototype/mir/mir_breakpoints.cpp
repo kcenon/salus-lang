@@ -48,8 +48,11 @@ void inspect_condition(const Expr& expr, std::set<std::string>& names) {
         return;
     }
     case Expr::Kind::Cast:
-        if (expr.text != "i32" && expr.text != "f64" &&
-            !(expr.text.starts_with("f64[") && expr.text.ends_with(']'))) throw RuleError{"unsupported"};
+        if (!expr.cast_type ||
+            (expr.cast_type->kind == TypeExpr::Kind::Named
+                 ? (expr.cast_type->base != "i32" && expr.cast_type->base != "f64")
+                 : !(expr.cast_type->kind == TypeExpr::Kind::Quantity && expr.cast_type->base == "f64")))
+            throw RuleError{"unsupported"};
         break;
     default:
         throw RuleError{"unsupported"};
@@ -62,7 +65,7 @@ DebugPredicate compile_condition(const Expr& expr, const std::set<std::string>& 
                                  const Function& fn, const Instruction& site) {
     salus::Function predicate;
     predicate.name = "__salus_debug_condition";
-    predicate.result = {expr.pos, "bool"};
+    predicate.result = TypeExpr::named(expr.pos, "bool");
     std::vector<Index> inputs;
     for (const std::string& name : names) {
         Index at = site.target;
@@ -72,7 +75,9 @@ DebugPredicate compile_condition(const Expr& expr, const std::set<std::string>& 
         if (binding.slot == none || binding.masked) throw RuleError{"scalar"};
         const Type kind = fn.slots.at(binding.slot);
         if (kind != Type::I32 && kind != Type::F64 && kind != Type::F32 && kind != Type::Bool) throw RuleError{"scalar"};
-        predicate.params.push_back({expr.pos, name, {expr.pos, binding.type}});
+        TypeExpr param_type = salus::parse_type_expr(binding.type);
+        param_type.pos = expr.pos;
+        predicate.params.push_back(Parameter{expr.pos, name, std::move(param_type)});
         inputs.push_back(binding.slot);
     }
     predicate.body.push_back({Statement::Kind::Tail, expr.pos, {}, {}, {expr}});
@@ -80,7 +85,7 @@ DebugPredicate compile_condition(const Expr& expr, const std::set<std::string>& 
     // 디버깅 중인 프로그램의 어떤 함수나 저장소에도 접근하지 않는다.
     salus::Function entry;
     entry.name = "main";
-    entry.result = {expr.pos, "void"};
+    entry.result = TypeExpr::named(expr.pos, "void");
     Program program;
     program.functions.push_back(std::move(predicate));
     program.functions.push_back(std::move(entry));

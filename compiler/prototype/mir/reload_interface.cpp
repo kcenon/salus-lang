@@ -16,9 +16,22 @@ namespace ast = ::salus;
 // 모든 비교는 Position과 파생 값인 Expr::height를 무시한다.
 // 재귀 깊이는 파서가 유지하고 제한하는 트리 높이로 묶여 있다.
 
-// 정규화된 타입 철자만 비교한다.
-bool same_type(const ast::TypeRef& a, const ast::TypeRef& b) {
-    return a.name == b.name;
+// Compare parsed TypeExpr structurally while treating T? and Option<T> as identical.
+bool same_type(const ast::TypeExpr& a, const ast::TypeExpr& b) {
+    using K = ast::TypeExpr::Kind;
+    if (a.kind == K::Optional && b.kind == K::Generic && b.base == "Option" && b.args.size() == 1) {
+        return a.inner && same_type(*a.inner, b.args[0]);
+    }
+    if (b.kind == K::Optional && a.kind == K::Generic && a.base == "Option" && a.args.size() == 1) {
+        return b.inner && same_type(a.args[0], *b.inner);
+    }
+    if (a.kind != b.kind || a.is_mut != b.is_mut || a.base != b.base ||
+        a.unit != b.unit || a.array_length != b.array_length) {
+        return false;
+    }
+    if (static_cast<bool>(a.inner) != static_cast<bool>(b.inner)) return false;
+    if (a.inner && !same_type(*a.inner, *b.inner)) return false;
+    return std::ranges::equal(a.args, b.args, same_type);
 }
 
 // 이름 있는 초기화 필드와 호출 인자 이름.
@@ -35,8 +48,8 @@ bool same_range(const std::optional<ast::RangeTypeDeclaration>& a,
         (same_type(a->base, b->base) && same_expr(a->interval, b->interval)));
 }
 
-bool same_type_alias(const std::optional<ast::TypeRef>& a,
-                     const std::optional<ast::TypeRef>& b) {
+bool same_type_alias(const std::optional<ast::TypeExpr>& a,
+                     const std::optional<ast::TypeExpr>& b) {
     return a.has_value() == b.has_value() && (!a || same_type(*a, *b));
 }
 
@@ -82,6 +95,12 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
         && a.method_type_argument.has_value() == b.method_type_argument.has_value()
         && (!a.method_type_argument || same_type(*a.method_type_argument, *b.method_type_argument))
         && std::ranges::equal(a.extra_method_type_arguments, b.extra_method_type_arguments, same_type)
+        && static_cast<bool>(a.cast_type) == static_cast<bool>(b.cast_type)
+        && (!a.cast_type || same_type(*a.cast_type, *b.cast_type))
+        && static_cast<bool>(a.path_generic) == static_cast<bool>(b.path_generic)
+        && (!a.path_generic || (a.path_generic->base == b.path_generic->base &&
+                                a.path_generic->rest == b.path_generic->rest &&
+                                std::ranges::equal(a.path_generic->args, b.path_generic->args, same_type)))
         && same_type(a.closure_result, b.closure_result)
         && a.implicit_else == b.implicit_else
         && std::ranges::equal(a.arms, b.arms, [](const ast::MatchArm& x, const ast::MatchArm& y) {
@@ -195,7 +214,10 @@ bool compare_function(const ast::Function& running, const ast::Function& fresh,
     // 상수 호출은 검사 시점에 값이 고정된다. 새 본문과 옛 호출자가 같은 값을 본다고
     // 보장하려면 constexpr 본문을 바꾼 뒤에는 다시 컴파일해야 한다.
     if (fresh.is_constexpr && !same_body(running, fresh)) return false;
-    if (fresh.result.name == "Result<_>" && (contains_local_result_type(running.body) || contains_local_result_type(fresh.body)) &&
+    if (fresh.result.kind == ast::TypeExpr::Kind::Generic && fresh.result.base == "Result" &&
+        fresh.result.args.size() == 1 && fresh.result.args[0].kind == ast::TypeExpr::Kind::Named &&
+        fresh.result.args[0].base == "_" &&
+        (contains_local_result_type(running.body) || contains_local_result_type(fresh.body)) &&
         !same_body(running, fresh)) {
         // 추론 결과에 지역 범위 타입이나 이름 없는 퓨처가 담길 수 있다. 이전 판의
         // 호출자에서 쓰던 타입·구체화가 새 본문에서도 유효하도록 생산자의 코드를 고정한다.
@@ -240,7 +262,7 @@ bool same_function_definition(const ast::Function& a, const ast::Function& b) {
 }
 
 bool same_constant(const Constant& a, const Constant& b) {
-    return a.type.name == b.type.name && a.exported == b.exported &&
+    return same_type(a.type, b.type) && a.exported == b.exported &&
         a.initializer.has_value() == b.initializer.has_value() &&
         (!a.initializer || same_expr(*a.initializer, *b.initializer));
 }

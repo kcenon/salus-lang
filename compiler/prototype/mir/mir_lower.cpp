@@ -3461,7 +3461,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);
             if (types.owns(type) && !f.name.starts_with('~') && !sig.params[i].shared_structure &&
-                !is_live_handle_borrow(f.params[i].type.name))
+                !f.params[i].type.is_live_handle_borrow())
                 fn.owners.push_back(i);
         }
         Lowerer(analysis, ids, types, fn, timed && f.is_async, debug).body(f);
