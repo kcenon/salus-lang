@@ -519,7 +519,8 @@ private:
                 adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
-        if (is_sync_fn(fn)) co_return invoke_sync(fn, env, frame);
+        if (sync_eval_depth_ < sync_expression_limit && is_sync_fn(fn))
+            co_return invoke_sync(fn, env, frame);
         co_return co_await invoke(fn, env, frame);
     }
 
@@ -2215,7 +2216,8 @@ private:
             }
         }
         if (meta.discarded_async_call) co_return Value{};
-        if (is_sync_fn(*meta.callee)) co_return call_sync(*meta.callee, std::move(args), e.pos);
+        if (sync_eval_depth_ < sync_expression_limit && is_sync_fn(*meta.callee))
+            co_return call_sync(*meta.callee, std::move(args), e.pos);
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 
@@ -2991,153 +2993,201 @@ private:
 
     // -- 동기 AST 고속 경로(코루틴 프레임 힙 할당 제거) -----------------------
 
-    bool is_sync_expr(const Expr& e, std::unordered_set<const Function*>& visiting, bool& hit_cycle) {
-        if (e.closure_async) return false;
-        switch (e.kind) {
-        case Expr::Kind::Scope:
-        case Expr::Kind::Timeout:
-        case Expr::Kind::Await:
-        case Expr::Kind::AsyncMove:
-            return false;
-        case Expr::Kind::For:
-            if (e.for_await) return false;
-            break;
-        default:
-            break;
-        }
-        const auto it = analysis_.exprs.find(&e);
-        if (it != analysis_.exprs.end()) {
-            const ExprInfo& meta = it->second;
-            if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise ||
-                meta.builtin == Builtin::CellNew || meta.builtin == Builtin::MutexNew ||
-                meta.builtin == Builtin::RwLockNew ||
-                (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) return false;
-            if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef ||
-                meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice ||
-                meta.slice_source != ExprInfo::SliceSource::None)
-                return false;
-            switch (meta.method) {
-            case Method::Spawn:
-            case Method::SpawnJob:
-            case Method::ChannelSend:
-            case Method::ChannelRecv:
-            case Method::CellGet:
-            case Method::CellSet:
-            case Method::CellReplace:
-            case Method::CellIntoInner:
-            case Method::VecSwapRemove:
-            case Method::MutexLock:
-            case Method::MutexTryLock:
-            case Method::MutexIsPoisoned:
-            case Method::MutexClearPoison:
-            case Method::MutexIntoInner:
-            case Method::RwLockRead:
-            case Method::RwLockTryRead:
-            case Method::RwLockWrite:
-            case Method::RwLockTryWrite:
-            case Method::RwLockIsPoisoned:
-            case Method::RwLockClearPoison:
-            case Method::RwLockIntoInner:
-            case Method::GuardGet:
-            case Method::GuardSet:
-            case Method::GuardReplace:
-            case Method::NextJob:
-            case Method::AtomicLoad:
-            case Method::AtomicStore:
-            case Method::VecRetain:
-            case Method::PhiMap:
-            case Method::OptionMap:
-            case Method::OptionIsSome:
-            case Method::OptionIsNone:
-            case Method::OptionUnwrapOr:
-            case Method::OptionAndThen:
-            case Method::ResultMap:
-            case Method::ResultMapOr:
-            case Method::ResultIsOk:
-            case Method::ResultIsErr:
-            case Method::ResultUnwrapOr:
-            case Method::ResultAndThen:
-            case Method::ResultMapErr:
-            case Method::VecMap:
-            case Method::VecFilter:
-            case Method::VecClone:
-            case Method::VecIsEmpty:
-            case Method::VecPop:
-            case Method::VecClear:
-            case Method::VecFold:
-            case Method::VecAny:
-            case Method::VecAll:
-            case Method::OptionClone:
-            case Method::PhiClone:
-            case Method::SliceLen:
-            case Method::SliceIsEmpty:
-            case Method::SliceGet:
-            case Method::SliceFirst:
-            case Method::SliceLast:
-                return false;
-            default:
-                break;
-            }
-            if (meta.callee != nullptr) {
-                if (meta.callee->is_async) return false;
-                if (visiting.contains(meta.callee)) {
-                    hit_cycle = true;
-                } else if (!is_sync_fn_impl(*meta.callee, visiting, hit_cycle)) {
+    bool is_sync_fn(const Function& fn) {
+        if (fn.is_async) return false;
+        if (const auto cached = sync_fn_cache_.find(&fn); cached != sync_fn_cache_.end())
+            return cached->second;
+
+        struct SyncClassifier {
+            Interpreter& self_;
+            std::size_t next_index_ = 0;
+            std::unordered_map<const Function*, std::size_t> index_;
+            std::unordered_map<const Function*, std::size_t> lowlink_;
+            std::unordered_map<const Function*, bool> node_ok_;
+            std::vector<const Function*> stack_;
+            std::unordered_set<const Function*> on_stack_;
+            std::unordered_set<const Function*> active_defaults_;
+
+            explicit SyncClassifier(Interpreter& self) : self_(self) {}
+
+            static bool is_async_method(Method method) {
+                switch (method) {
+                case Method::Spawn:
+                case Method::SpawnJob:
+                case Method::ChannelSend:
+                case Method::ChannelRecv:
+                case Method::CellGet:
+                case Method::CellSet:
+                case Method::CellReplace:
+                case Method::CellIntoInner:
+                case Method::VecSwapRemove:
+                case Method::MutexLock:
+                case Method::MutexTryLock:
+                case Method::MutexIsPoisoned:
+                case Method::MutexClearPoison:
+                case Method::MutexIntoInner:
+                case Method::RwLockRead:
+                case Method::RwLockTryRead:
+                case Method::RwLockWrite:
+                case Method::RwLockTryWrite:
+                case Method::RwLockIsPoisoned:
+                case Method::RwLockClearPoison:
+                case Method::RwLockIntoInner:
+                case Method::GuardGet:
+                case Method::GuardSet:
+                case Method::GuardReplace:
+                case Method::NextJob:
+                case Method::AtomicLoad:
+                case Method::AtomicStore:
+                case Method::VecRetain:
+                case Method::PhiMap:
+                case Method::OptionMap:
+                case Method::OptionIsSome:
+                case Method::OptionIsNone:
+                case Method::OptionUnwrapOr:
+                case Method::OptionAndThen:
+                case Method::ResultMap:
+                case Method::ResultMapOr:
+                case Method::ResultIsOk:
+                case Method::ResultIsErr:
+                case Method::ResultUnwrapOr:
+                case Method::ResultAndThen:
+                case Method::ResultMapErr:
+                case Method::VecMap:
+                case Method::VecFilter:
+                case Method::VecClone:
+                case Method::VecIsEmpty:
+                case Method::VecPop:
+                case Method::VecClear:
+                case Method::VecFold:
+                case Method::VecAny:
+                case Method::VecAll:
+                case Method::OptionClone:
+                case Method::PhiClone:
+                case Method::SliceLen:
+                case Method::SliceIsEmpty:
+                case Method::SliceGet:
+                case Method::SliceFirst:
+                case Method::SliceLast:
+                    return true;
+                default:
                     return false;
                 }
             }
-            for (const auto& [_, param] : meta.default_arguments) {
-                if (!is_sync_expr(param->default_expression(), visiting, hit_cycle)) return false;
+
+            void scan_expr(const Expr& e, bool& ok, std::size_t& low) {
+                if (e.closure_async) ok = false;
+                switch (e.kind) {
+                case Expr::Kind::Scope:
+                case Expr::Kind::Timeout:
+                case Expr::Kind::Await:
+                case Expr::Kind::AsyncMove:
+                    ok = false;
+                    break;
+                case Expr::Kind::For:
+                    if (e.for_await) ok = false;
+                    break;
+                default:
+                    break;
+                }
+                const auto it = self_.analysis_.exprs.find(&e);
+                if (it != self_.analysis_.exprs.end()) {
+                    const ExprInfo& meta = it->second;
+                    if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise ||
+                        meta.builtin == Builtin::CellNew || meta.builtin == Builtin::MutexNew ||
+                        meta.builtin == Builtin::RwLockNew ||
+                        (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) {
+                        ok = false;
+                    }
+                    if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef ||
+                        meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice ||
+                        meta.slice_source != ExprInfo::SliceSource::None) {
+                        ok = false;
+                    }
+                    if (is_async_method(meta.method)) ok = false;
+                    if (meta.callee != nullptr) visit_edge(*meta.callee, ok, low);
+                    for (const auto& entry : meta.default_arguments) {
+                        const Function* def_fn = entry.second;
+                        if (active_defaults_.insert(def_fn).second) {
+                            scan_expr(def_fn->default_expression(), ok, low);
+                            active_defaults_.erase(def_fn);
+                        } else {
+                            ok = false;
+                        }
+                    }
+                }
+                for (const Expr& arg : e.args) scan_expr(arg, ok, low);
+                for (const Statement& st : e.body) {
+                    for (const Expr& v : st.values) scan_expr(v, ok, low);
+                }
             }
-        }
-        for (const Expr& arg : e.args) {
-            if (!is_sync_expr(arg, visiting, hit_cycle)) return false;
-        }
-        for (const Statement& st : e.body) {
-            if (!is_sync_stmt(st, visiting, hit_cycle)) return false;
-        }
-        return true;
-    }
 
-    bool is_sync_stmt(const Statement& st, std::unordered_set<const Function*>& visiting, bool& hit_cycle) {
-        for (const Expr& v : st.values) {
-            if (!is_sync_expr(v, visiting, hit_cycle)) return false;
-        }
-        return true;
-    }
-
-    bool is_sync_fn_impl(const Function& fn, std::unordered_set<const Function*>& visiting, bool& hit_cycle) {
-        if (fn.is_async) return false;
-        const auto cached = sync_fn_cache_.find(&fn);
-        if (cached != sync_fn_cache_.end()) return cached->second;
-        if (const auto sig_it = analysis_.signatures.find(&fn); sig_it != analysis_.signatures.end()) {
-            if (sig_it->second.result.kind == Kind::Slice ||
-                std::ranges::any_of(sig_it->second.params, [](const Type& p) { return p.kind == Kind::Slice; })) {
-                sync_fn_cache_.emplace(&fn, false);
-                return false;
+            void visit_edge(const Function& callee, bool& ok, std::size_t& low) {
+                if (callee.is_async) {
+                    ok = false;
+                    return;
+                }
+                if (const auto cached = self_.sync_fn_cache_.find(&callee);
+                    cached != self_.sync_fn_cache_.end()) {
+                    if (!cached->second) ok = false;
+                    return;
+                }
+                if (!index_.contains(&callee)) {
+                    dfs(callee);
+                    low = std::min(low, lowlink_.at(&callee));
+                    if (const auto cached = self_.sync_fn_cache_.find(&callee);
+                        cached != self_.sync_fn_cache_.end()) {
+                        if (!cached->second) ok = false;
+                    } else if (!node_ok_.at(&callee)) {
+                        ok = false;
+                    }
+                } else if (on_stack_.contains(&callee)) {
+                    low = std::min(low, index_.at(&callee));
+                }
             }
-        }
-        visiting.insert(&fn);
-        bool local_cycle = false;
-        bool ok = true;
-        for (const Statement& st : fn.body) {
-            if (!is_sync_stmt(st, visiting, local_cycle)) { ok = false; break; }
-        }
-        visiting.erase(&fn);
-        if (local_cycle) hit_cycle = true;
-        if (!ok || !local_cycle) sync_fn_cache_.emplace(&fn, ok);
-        return ok;
-    }
 
-    bool is_sync_fn(const Function& fn) {
-        if (fn.is_async) return false;
-        const auto cached = sync_fn_cache_.find(&fn);
-        if (cached != sync_fn_cache_.end()) return cached->second;
-        std::unordered_set<const Function*> visiting;
-        bool hit_cycle = false;
-        const bool ok = is_sync_fn_impl(fn, visiting, hit_cycle);
-        sync_fn_cache_.emplace(&fn, ok);
-        return ok;
+            void dfs(const Function& node) {
+                const std::size_t idx = next_index_++;
+                index_.emplace(&node, idx);
+                lowlink_.emplace(&node, idx);
+                stack_.push_back(&node);
+                on_stack_.insert(&node);
+
+                bool ok = !node.is_async;
+                if (const auto sig_it = self_.analysis_.signatures.find(&node);
+                    sig_it != self_.analysis_.signatures.end()) {
+                    if (sig_it->second.result.kind == Kind::Slice ||
+                        std::ranges::any_of(sig_it->second.params,
+                                            [](const Type& p) { return p.kind == Kind::Slice; })) {
+                        ok = false;
+                    }
+                }
+                std::size_t low = idx;
+                for (const Statement& st : node.body) {
+                    for (const Expr& v : st.values) scan_expr(v, ok, low);
+                }
+                lowlink_[&node] = low;
+                node_ok_[&node] = ok;
+
+                if (low == idx) {
+                    std::vector<const Function*> scc;
+                    bool scc_ok = true;
+                    for (;;) {
+                        const Function* member = stack_.back();
+                        stack_.pop_back();
+                        on_stack_.erase(member);
+                        scc.push_back(member);
+                        if (!node_ok_.at(member)) scc_ok = false;
+                        if (member == &node) break;
+                    }
+                    for (const Function* member : scc) self_.sync_fn_cache_.emplace(member, scc_ok);
+                }
+            }
+        };
+
+        SyncClassifier classifier(*this);
+        classifier.dfs(fn);
+        return sync_fn_cache_.at(&fn);
     }
 
     Value call_sync(const Function& fn, std::vector<Value> args, Position pos) {
@@ -3570,7 +3620,6 @@ private:
     Value eval_sync(const Expr& e, Env& env) {
         // 동기 평가 한 번에 여러 C++ 스택 프레임을 쓴다. 깊은 식이나 재귀 호출은
         // 코루틴으로 이어서 평가한다. Salus 호출 한도와 소멸자 예비는 Depth가 그대로 센다.
-        constexpr int sync_expression_limit = 128;
         if (sync_eval_depth_ >= sync_expression_limit) return eval(e, env).sync();
         const ScopedCount nesting(sync_eval_depth_);
         const ExprInfo& meta = info(e);
@@ -3838,6 +3887,7 @@ private:
     bool mask_output_;
     std::uint64_t next_token_ = 1;
     int depth_ = 0;
+    static constexpr int sync_expression_limit = 128;
     int sync_eval_depth_ = 0;
     std::vector<Owned> owned_;   // 모든 활성 영역의 소유권 등록이며, 오래된 것부터 나열한다.
     std::vector<Owned> returns_; // 활성 호출마다: 반환 중인 소유 값이다.
