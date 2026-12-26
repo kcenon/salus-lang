@@ -2239,7 +2239,8 @@ private:
         while (is_punct("?") || is_punct("??")) {
             for (std::size_t i = 0; i < cur_.text.size(); ++i) {
                 if (++max_nesting > kMaxNesting) syntax_error(cur_.pos, "optional type nesting is too deep");
-                type = TypeExpr::optional(type.pos, std::move(type));
+                const Position inner_pos = type.pos;
+                type = TypeExpr::optional(inner_pos, std::move(type));
             }
             mark(formatting::Role::OptionalTypeSuffix);
             advance();
