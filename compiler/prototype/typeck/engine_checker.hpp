@@ -525,7 +525,8 @@ private:
     ExprInfo fold_constant(const Expr& e, const ConstantScope& scope, std::size_t& remaining) const;
 
     static GenericEnumKey generic_enum_key(const Type& payload, const StructInfo* error = nullptr) {
-        const auto& leaf = leaf_type(payload);
+        const auto& raw_leaf = leaf_type(payload);
+        const auto& leaf = (raw_leaf.kind == Kind::Phi && raw_leaf.element) ? leaf_type(*raw_leaf.element) : raw_leaf;
         // 셀마다 위치가 다시 시작한다. 지역 명목 타입이나 좌표 표지는 같은 철자와
         // 행·열이더라도 선언의 식별자를 공유하지 않는다. 중첩 Result는 이미 intern한 타입을 참조한다.
         return {type_identity(payload), leaf.structure, leaf.frame.marker.get(), leaf.target.marker.get(), error};

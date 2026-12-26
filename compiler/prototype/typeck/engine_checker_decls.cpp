@@ -863,16 +863,21 @@ const StructInfo* Checker::vector_type(std::string_view spelling, Position pos) 
 }
 
 const StructInfo* Checker::vector_type_of(const Type& element, Position pos) const {
-    const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
-        widens_to_i64(element.kind) || element.kind == Kind::UInt64 ||
-        element.kind == Kind::USize || element.kind == Kind::Char ||
-        (element.kind == Kind::Text && !element.text_view);
-    const bool nominal_element = element.kind == Kind::Struct && !is_arc(element) &&
-        element.structure->sync_kind == StructInfo::SyncKind::None &&
-        !element.structure->vector_element && !element.structure->tuple &&
-        !is_checked_result(element) && !is_option(element) && element.structure != checked_error_type().structure &&
-        !(element.structure->coordinate_marker && element.structure->coordinate_marker->local);
-    if (!scalar && !nominal_element)
+    const auto is_valid_element = [&](const Type& el) {
+        const bool scalar = el.kind == Kind::Number || el.kind == Kind::Bool ||
+            widens_to_i64(el.kind) || el.kind == Kind::UInt64 ||
+            el.kind == Kind::USize || el.kind == Kind::Char ||
+            (el.kind == Kind::Text && !el.text_view);
+        const bool nominal_element = el.kind == Kind::Struct && !is_arc(el) &&
+            el.structure->sync_kind == StructInfo::SyncKind::None &&
+            !el.structure->vector_element && !el.structure->tuple &&
+            !is_checked_result(el) && !is_option(el) && el.structure != checked_error_type().structure &&
+            !(el.structure->coordinate_marker && el.structure->coordinate_marker->local);
+        return scalar || nominal_element;
+    };
+    const bool allowed = is_valid_element(element) || element.kind == Kind::PatientId ||
+        (element.kind == Kind::Phi && (!element.element || is_valid_element(*element.element)));
+    if (!allowed)
         fail(pos, "E_TYPE", "Vec requires a scalar or a module-declared struct or enum element type");
     // 같은 타입을 가리키는 모듈 경로·별칭은 하나의 Vec를 공유한다. 원소가
     // 같은 철자의 다른 명목 선언이면 서로 다른 컨테이너가 된다.
@@ -885,7 +890,8 @@ const StructInfo* Checker::vector_type_of(const Type& element, Position pos) con
         vector.info.decl = &vector.declaration;
         vector.info.vector_element = element;
     }
-    if (!element.structure || element.structure->state == StructInfo::State::Ready) {
+    const Type& layout_leaf = (element.kind == Kind::Phi && element.element) ? *element.element : element;
+    if (!layout_leaf.structure || layout_leaf.structure->state == StructInfo::State::Ready) {
         try { resolve_layout(vector.info, 0); }
         catch (...) {
             if (added) analysis_.vectors.erase(entry);
@@ -1403,7 +1409,8 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
         info.destructors.push_back(&*info.decl->destructor);
     }
     const auto include = [&](const Type& field) {
-        const Type& leaf = leaf_type(field);
+        const Type& raw_leaf = leaf_type(field);
+        const Type& leaf = (raw_leaf.kind == Kind::Phi && raw_leaf.element) ? leaf_type(*raw_leaf.element) : raw_leaf;
         // Result의 변형 페이로드 경계도 추론한 Result와 같이 깊이에 포함한다.
         int levels = field.rank + 1 + (info.result_kind == StructInfo::ResultKind::Concrete || info.optional);
         if (leaf.kind == Kind::Struct) {
