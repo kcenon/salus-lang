@@ -67,6 +67,16 @@ const char* salus_rt_dicom_get_tag_at(int32_t handle, const char* tag_hex);
 const char* salus_rt_dicom_get_tag_bytes_hex(int32_t handle, const char* tag_hex);
 const char* salus_rt_dicom_get_tag_sha256(int32_t handle, const char* tag_hex);
 
+/* Checked fetch + thread-local accessors distinguishing OK (0), NOT_FOUND (-6), and INVALID (-1). */
+int32_t salus_rt_dicom_fetch_tag_i64(int32_t handle, const char* tag_hex);
+int64_t salus_rt_dicom_last_i64(void);
+int32_t salus_rt_dicom_fetch_tag_f64(int32_t handle, const char* tag_hex);
+double salus_rt_dicom_last_f64(void);
+int32_t salus_rt_dicom_fetch_tag_at(int32_t handle, const char* tag_hex);
+int32_t salus_rt_dicom_fetch_tag_bytes_hex(int32_t handle, const char* tag_hex);
+int32_t salus_rt_dicom_fetch_tag_sha256(int32_t handle, const char* tag_hex);
+const char* salus_rt_dicom_last_str(void);
+
 /* Sequence (SQ) item accessors. */
 int32_t salus_rt_dicom_seq_count(int32_t handle, const char* seq_tag_hex);
 int32_t salus_rt_dicom_seq_add_item(int32_t handle, const char* seq_tag_hex);
