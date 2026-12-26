@@ -515,7 +515,7 @@ private:
         Env env;
         const auto& parameters = analysis_.signatures.at(&fn).params;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            if (!is_live_handle_borrow(fn.params[i].type.name) && !parameters[i].shared_structure)
+            if (!fn.params[i].type.is_live_handle_borrow() && !parameters[i].shared_structure)
                 adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
@@ -3226,7 +3226,7 @@ private:
         Env env;
         const auto& parameters = analysis_.signatures.at(&fn).params;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            if (!is_live_handle_borrow(fn.params[i].type.name) && !parameters[i].shared_structure)
+            if (!fn.params[i].type.is_live_handle_borrow() && !parameters[i].shared_structure)
                 adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }

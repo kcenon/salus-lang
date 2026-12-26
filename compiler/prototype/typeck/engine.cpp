@@ -180,60 +180,26 @@ struct CellMetadata {
 
 namespace {
 
-std::string_view trim_safety_ws(std::string_view raw) {
-    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '\r' || raw.front() == '\n'))
-        raw.remove_prefix(1);
-    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '\r' || raw.back() == '\n'))
-        raw.remove_suffix(1);
-    return raw;
-}
-
-std::vector<std::string_view> split_top_level_types(std::string_view body) {
-    std::vector<std::string_view> parts;
-    int depth = 0;
-    std::size_t start = 0;
-    for (std::size_t i = 0; i < body.size(); ++i) {
-        const char c = body[i];
-        if (c == '<' || c == '(' || c == '[') ++depth;
-        else if ((c == '>' || c == ')' || c == ']') && depth > 0) --depth;
-        else if (c == ',' && depth == 0) {
-            parts.push_back(body.substr(start, i - start));
-            start = i + 1;
-        }
-    }
-    if (start <= body.size()) parts.push_back(body.substr(start));
-    return parts;
-}
-
-bool is_bare_float_type(std::string_view raw) {
-    raw = trim_safety_ws(raw);
-    if (raw.empty()) return false;
-    if (raw.starts_with("&mut ")) return is_bare_float_type(raw.substr(5));
-    if (raw.front() == '&') return is_bare_float_type(raw.substr(1));
-    if (raw.back() == '?') return is_bare_float_type(raw.substr(0, raw.size() - 1));
-    if (raw == "f64" || raw == "f32") return true;
-    // Unit-qualified floats (f64[mg], f32[mL/h]) are explicit physical quantities, not bare floats.
-    if ((raw.starts_with("f64[") || raw.starts_with("f32[")) && raw.back() == ']' &&
-        raw.find(';') == std::string_view::npos) {
+bool is_bare_float_type(const TypeExpr& type) {
+    switch (type.kind) {
+    case TypeExpr::Kind::Empty:
+    case TypeExpr::Kind::Unit:
+    case TypeExpr::Kind::Quantity:
         return false;
-    }
-    if (raw.front() == '[' && raw.back() == ']') {
-        const std::string_view inner = raw.substr(1, raw.size() - 2);
-        const auto semi = inner.find(';');
-        return is_bare_float_type(semi == std::string_view::npos ? inner : inner.substr(0, semi));
-    }
-    if (raw.front() == '(' && raw.back() == ')') {
-        for (const auto part : split_top_level_types(raw.substr(1, raw.size() - 2))) {
-            if (is_bare_float_type(part)) return true;
-        }
-        return false;
-    }
-    const auto lt = raw.find('<');
-    if (lt != std::string_view::npos && raw.back() == '>') {
-        const std::string_view inner = raw.substr(lt + 1, raw.size() - lt - 2);
-        for (const auto part : split_top_level_types(inner)) {
-            if (is_bare_float_type(part)) return true;
-        }
+    case TypeExpr::Kind::Named:
+        return type.base == "f64" || type.base == "f32";
+    case TypeExpr::Kind::Ref:
+    case TypeExpr::Kind::Slice:
+    case TypeExpr::Kind::RawPtr:
+    case TypeExpr::Kind::Optional:
+    case TypeExpr::Kind::Array:
+        return type.inner && is_bare_float_type(*type.inner);
+    case TypeExpr::Kind::Tuple:
+    case TypeExpr::Kind::Generic:
+        return std::ranges::any_of(type.args, [](const TypeExpr& a) { return is_bare_float_type(a); });
+    case TypeExpr::Kind::FnPtr:
+        return (type.inner && is_bare_float_type(*type.inner)) ||
+               std::ranges::any_of(type.args, [](const TypeExpr& a) { return is_bare_float_type(a); });
     }
     return false;
 }
@@ -287,18 +253,21 @@ bool contains_heap_clone_type(const detail::Type& t) {
     return contains_heap_clone_type(t, seen);
 }
 
-bool is_dynamic_alloc_call(std::string_view path) {
+bool is_dynamic_alloc_call(const Expr& e) {
+    if (e.path_generic) {
+        const auto& pg = *e.path_generic;
+        return (pg.base == "Vec" && pg.rest == "::new") ||
+               (pg.base == "Arc" && (pg.rest == "::new" || pg.rest == "::clone")) ||
+               (pg.base == "Mutex" && pg.rest == "::new") ||
+               (pg.base == "RwLock" && pg.rest == "::new");
+    }
+    const std::string_view path = e.text;
     return path == "String::from" ||
            path == "bytes::new" || path == "bytes::from_text" || path == "bytes::push" ||
            path == "bytes::to_text" || path == "map::new" || path == "map::keys" ||
            path == "text::replace" || path == "text::trim" || path == "text::slice" ||
            path == "text::field" || path == "json::get_str" || path == "json::escape" ||
            path == "json::get_num_str" || path == "io::read_line" ||
-           (path.starts_with("Vec::<") && path.ends_with(">::new")) ||
-           (path.starts_with("Arc::<") && path.ends_with(">::new")) ||
-           (path.starts_with("Arc::<") && path.ends_with(">::clone")) ||
-           (path.starts_with("Mutex::<") && path.ends_with(">::new")) ||
-           (path.starts_with("RwLock::<") && path.ends_with(">::new")) ||
            path == "Vec::new" || path == "Arc::new" || path == "Arc::clone" ||
            path == "Mutex::new" || path == "RwLock::new";
 }
@@ -340,7 +309,7 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
             }
         }
     }
-    return e.kind == Expr::Kind::Call && is_dynamic_alloc_call(e.text);
+    return e.kind == Expr::Kind::Call && is_dynamic_alloc_call(e);
 }
 
 bool is_task_concurrency_expr(const Expr& e, const detail::Analysis* analysis) {
@@ -1293,7 +1262,7 @@ void enforce_function_safety_class(
             for (std::size_t i = 0; i < fn.params.size(); ++i) {
                 const auto& p = fn.params[i];
                 const bool bad_analyzed = sig && i < sig->params.size() && contains_bare_float(sig->params[i]);
-                const bool bad_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(p.type.name);
+                const bool bad_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(p.type);
                 if (bad_analyzed || bad_syntax) {
                     throw Diagnostic{
                         p.type.pos, "E_PROFILE",
@@ -1302,7 +1271,7 @@ void enforce_function_safety_class(
                 }
             }
             const bool bad_ret_analyzed = sig && contains_bare_float(sig->result);
-            const bool bad_ret_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(fn.result.name);
+            const bool bad_ret_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(fn.result);
             if (bad_ret_analyzed || bad_ret_syntax) {
                 throw Diagnostic{
                     fn.result.pos, "E_PROFILE",
@@ -1844,7 +1813,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
     for (const auto& st : program.structures) {
         if (safety_class_of(st.pos) == 'C' && st.exported && !st.is_test_only) {
             for (const auto& fld : st.fields) {
-                if (is_bare_float_type(fld.type.name)) {
+                if (is_bare_float_type(fld.type)) {
                     throw Diagnostic{
                         fld.type.pos, "E_PROFILE",
                         "bare `" + fld.type.name +
@@ -1854,7 +1823,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
             if (st.variants) {
                 for (const auto& var : *st.variants) {
                     for (const auto& fld : var.fields) {
-                        if (is_bare_float_type(fld.type.name)) {
+                        if (is_bare_float_type(fld.type)) {
                             throw Diagnostic{
                                 fld.type.pos, "E_PROFILE",
                                 "bare `" + fld.type.name +

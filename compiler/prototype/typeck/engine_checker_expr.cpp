@@ -1827,17 +1827,16 @@ Type Checker::check_number(const Expr& e, bool want_i32, bool want_f32) {
     return record(e, std::move(info));
 }
 
-const StructInfo* Checker::enum_owner(const std::string& path, Position pos) const {
+const StructInfo* Checker::enum_owner(const std::string& path, Position pos, const PathGeneric* pg) const {
+    if (pg && !pg->rest.empty() && pg->rest.rfind("::") == 0) {
+        const StructInfo* origin = nominal(pg->base, pos, TypeLookup::Ordinary);
+        if (!origin || !origin->decl->variants) return nullptr;
+        const StructInfo* info = nominal_generic(pg->base, pg->args, pos, TypeLookup::Ordinary);
+        return info && info->decl->variants ? check_test_only_type(info, pos) : nullptr;
+    }
     const auto sep = path.find("::");
     if (sep == std::string::npos) return nullptr;
     const auto last = path.rfind("::");
-    if (last != sep) {
-        const std::string type_part = path.substr(0, last);
-        if (type_part.find('<') != std::string::npos && type_part.ends_with('>')) {
-            const StructInfo* info = nominal(type_part, pos, TypeLookup::Ordinary);
-            return info && info->decl->variants ? check_test_only_type(info, pos) : nullptr;
-        }
-    }
     if (sep == last) {
         const std::string name = path.substr(0, sep);
         const StructInfo* orig = nullptr;
@@ -1988,7 +1987,8 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         info.i32_literal = static_cast<std::int32_t>(*mode);
         return record(e, std::move(info));
     }
-    if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Unit);
+    if (const auto* owner = enum_owner(e.text, e.pos, e.path_generic.get()))
+        return check_variant(e, scope, *owner, VariantForm::Unit);
     if (!scope.find(e.text))
         if (const auto* constant = named_constant(e)) {
             const auto value = evaluate_constant(*constant, e.pos);
@@ -2055,13 +2055,17 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
 }
 
 Type Checker::check_construct(const Expr& e, const Scope& scope) {
-    if (!e.text.ends_with('>')) {
-        if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Record);
+    if (!(e.path_generic && e.path_generic->rest.empty())) {
+        if (const auto* owner = enum_owner(e.text, e.pos, e.path_generic.get()))
+            return check_variant(e, scope, *owner, VariantForm::Record);
         if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
             fail(e.pos, "E_NAME", "unknown enum variant `" + e.text + "`" + hint);
     }
-    const StructInfo* found = nominal(e.text, e.pos);
-    if (!found) fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
+    const StructInfo* found = (e.path_generic && e.path_generic->rest.empty())
+        ? nominal_generic(e.path_generic->base, e.path_generic->args, e.pos)
+        : nominal(e.text, e.pos);
+    if (!found || found->vector_element || found->arc || found->sync_kind != StructInfo::SyncKind::None)
+        fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
     found = unwrap_alias_struct(found, e.pos);
     if (!found) fail(e.pos, "E_TYPE", "type `" + e.text + "` is not a struct");
     const StructInfo& structure = *found;
@@ -3043,17 +3047,18 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
 }
 
 Type Checker::check_cast(const Expr& e, const Scope& scope) {
-    if (e.args.size() != 1) {
+    if (e.args.size() != 1 || !e.cast_type) {
         fail(e.pos, "E_TYPE", "malformed cast expression");
     }
     // `as i32`는 리터럴 산술에 정수 문맥을 제공하고,
     // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
-    const Type target = scoped_type(e.text, e.pos);
+    const Type target = resolve_type(*e.cast_type, e.pos);
     const Expr& operand = e.args.front();
     std::optional<double> special;
     if (target.kind == Kind::Number && target.quantity) special = explicit_f64_nonfinite(operand);
     if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
-        (is_bound_type_parameter(e.text) || !is_constexpr_cast_target(target, operand)))
+        ((e.cast_type->kind == TypeExpr::Kind::Named && is_bound_type_parameter(e.cast_type->base)) ||
+         !is_constexpr_cast_target(target, operand)))
         fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts and supported floating-point casts");
     struct CastExpectGuard {
         const Type*& slot;

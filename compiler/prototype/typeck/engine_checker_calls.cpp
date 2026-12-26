@@ -153,7 +153,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         }
         return check_user_call(e, *associated, path, scope);
     }
-    const auto* owner = enum_owner(path, e.pos);
+    const auto* owner = enum_owner(path, e.pos, e.path_generic.get());
     if (checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) {
         if (const Function* imported = module_callee(e, path, owner)) {
             if (imported->type_parameter) {
@@ -191,10 +191,9 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
                                      const Type& (*extract_expect)(const Type&),
                                      const StructInfo& (Checker::*make_type)(const Type&, Position) const,
                                      bool pure_banned) -> std::optional<Type> {
-        const std::string open = std::string(type_name) + "::<";
-        constexpr std::string_view close = ">::new";
         const std::string plain = std::string(type_name) + "::new";
-        const bool is_explicit = path.starts_with(open) && path.ends_with(close);
+        const bool is_explicit = e.path_generic && e.path_generic->base == type_name &&
+                                 e.path_generic->rest == "::new";
         if (owner || (!is_explicit && path != plain) || imported_module(std::string(type_name), path, e.pos))
             return std::nullopt;
         if (pure_banned) {
@@ -206,8 +205,11 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         require_arity(e, path, 1, e.args.size());
         const Expr& arg = e.args.front();
         std::optional<Type> explicit_type;
-        if (is_explicit)
-            explicit_type = scoped_type(std::string_view(path).substr(open.size(), path.size() - open.size() - close.size()), e.pos);
+        if (is_explicit) {
+            if (e.path_generic->args.size() != 1)
+                fail(e.pos, "E_TYPE", std::string(type_name) + " expects one type argument");
+            explicit_type = resolve_type(e.path_generic->args[0], e.pos);
+        }
         const Type* expected = explicit_type ? &*explicit_type
             : (expect && match_expect(*expect)) ? &extract_expect(*expect) : nullptr;
         const Type actual = expected ? check_expected(arg, scope, *expected) : check_expr(arg, scope);
@@ -393,9 +395,10 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         return record(e, std::move(info));
     }
 
-    constexpr std::string_view chan_fn_open = "channel::bounded::<", chan_ty_open = "Channel::<", chan_ty_close = ">::bounded";
-    const bool is_chan_fn_explicit = path.starts_with(chan_fn_open) && path.ends_with('>');
-    const bool is_chan_ty_explicit = path.starts_with(chan_ty_open) && path.ends_with(chan_ty_close);
+    const bool is_chan_fn_explicit = e.path_generic &&
+        e.path_generic->base == "channel::bounded" && e.path_generic->rest.empty();
+    const bool is_chan_ty_explicit = e.path_generic &&
+        e.path_generic->base == "Channel" && e.path_generic->rest == "::bounded";
     if (!owner && (path == "channel::bounded" || path == "Channel::bounded" || is_chan_fn_explicit || is_chan_ty_explicit) &&
         !imported_module(path.starts_with("channel") ? "channel" : "Channel", path, e.pos)) {
         require_arity(e, path, 1, e.args.size());
@@ -405,10 +408,10 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         // 용량의 유효성은 평가할 때 검사한다.
         if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot create a channel");
         Type element = simple_type(Kind::Int32);
-        if (is_chan_fn_explicit) {
-            element = scoped_type(std::string_view(path).substr(chan_fn_open.size(), path.size() - chan_fn_open.size() - 1), e.pos);
-        } else if (is_chan_ty_explicit) {
-            element = scoped_type(std::string_view(path).substr(chan_ty_open.size(), path.size() - chan_ty_open.size() - chan_ty_close.size()), e.pos);
+        if (is_chan_fn_explicit || is_chan_ty_explicit) {
+            if (e.path_generic->args.size() != 1)
+                fail(e.pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
+            element = resolve_type(e.path_generic->args[0], e.pos);
         } else if (expect && expect->kind == Kind::Channel) {
             element = channel_element(*expect);
         }
@@ -506,26 +509,29 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         return record(e, std::move(info));
     }
 
-    std::string base;
-    std::string rest;
-    std::vector<std::string> params;
-    if (path.starts_with("Vec::<") && path.ends_with(">::new")) {
+    if (e.path_generic && e.path_generic->base == "Vec" && e.path_generic->rest == "::new") {
         require_arity(e, path, 0, e.args.size());
-        constexpr std::string_view prefix = "Vec::", suffix = "::new";
-        info.type = resolve_type({e.pos, "Vec" + path.substr(prefix.size(), path.size() - prefix.size() - suffix.size())});
+        if (e.path_generic->args.size() != 1)
+            fail(e.pos, "E_TYPE", "Vec expects one type argument");
+        info.type = struct_type(*vector_type_of(resolve_type(e.path_generic->args[0], e.pos), e.pos));
         info.builtin = Builtin::VecNew;
         return record(e, std::move(info));
     }
-    if (split_generic(path, base, params, rest)) {
-        if (base == "Phi" && rest == "::new" && params.size() == 1) {
-            if (params[0] == "str" || params[0] == "&str") {
+    const bool is_cell_explicit = !owner && e.path_generic &&
+        e.path_generic->base == "Cell" && e.path_generic->rest == "::new" &&
+        !imported_module("Cell", path, e.pos);
+    if (e.path_generic && !is_cell_explicit) {
+        const auto& pg = *e.path_generic;
+        if (pg.base == "Phi" && pg.rest == "::new" && pg.args.size() == 1) {
+            const TypeExpr& arg_expr = pg.args[0];
+            if ((arg_expr.kind == TypeExpr::Kind::Named && arg_expr.base == "str") || arg_expr.is_str_ref()) {
                 const Type str_t = simple_type(Kind::Text);
                 check_protect_constructor(e, path, scope, &str_t);
                 info.builtin = Builtin::PhiNew;
                 info.type = simple_type(Kind::Phi);
                 return record(e, std::move(info));
             }
-            Type target = resolve_type({e.pos, params[0]});
+            Type target = resolve_type(arg_expr, e.pos);
             if (target.kind == Kind::Void) fail(e.pos, "E_TYPE", "Phi<T> cannot wrap void");
             if (target.kind == Kind::Phi) fail(e.pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
             if (target.kind == Kind::Slice || target.shared_structure || target.exclusive_structure)
@@ -535,8 +541,9 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             info.type = phi_type(std::move(target));
             return record(e, std::move(info));
         }
-        if (base == "Point3" && rest == "::new" && params.size() == 1) {
-            const Frame frame = parse_frame(params[0], e.pos, named_type());
+        if (pg.base == "Point3" && pg.rest == "::new" && pg.args.size() == 1 &&
+            pg.args[0].kind == TypeExpr::Kind::Named) {
+            const Frame frame = parse_frame(pg.args[0].base, e.pos, named_type());
             require_arity(e, path, 3, e.args.size());
             const Type mm = number_type(mm_, true);
             static const char* const axis[] = {"x", "y", "z"};
@@ -549,9 +556,10 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             info.type = point_type(frame);
             return record(e, std::move(info));
         }
-        if (base == "Affine" && rest == "::flip_xy" && params.size() == 2) {
-            const Frame from = parse_frame(params[0], e.pos, named_type());
-            const Frame to = parse_frame(params[1], e.pos, named_type());
+        if (pg.base == "Affine" && pg.rest == "::flip_xy" && pg.args.size() == 2 &&
+            pg.args[0].kind == TypeExpr::Kind::Named && pg.args[1].kind == TypeExpr::Kind::Named) {
+            const Frame from = parse_frame(pg.args[0].base, e.pos, named_type());
+            const Frame to = parse_frame(pg.args[1].base, e.pos, named_type());
             require_builtin_affine(from, to, e.pos);
             if (from == to) {
                 fail(e.pos, "E_SPACE",
@@ -564,17 +572,17 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             info.type = affine_type(from, to);
             return record(e, std::move(info));
         }
-        if (rest.empty() && !params.empty()) {
-            if (const Function* imported = module_callee(e, base, owner)) {
+        if (pg.rest.empty() && !pg.args.empty()) {
+            if (const Function* imported = module_callee(e, pg.base, owner)) {
                 if (imported->type_parameter) {
-                    const Function& target = specialize_explicit_free(*imported, params, e.pos);
+                    const Function& target = specialize_explicit_free(*imported, pg.args, e.pos);
                     return check_user_call(e, target, path, scope);
                 }
             }
-            const auto gen_it = analysis_.functions.find(scoped_name(e.pos.file, base));
+            const auto gen_it = analysis_.functions.find(scoped_name(e.pos.file, pg.base));
             if (gen_it != analysis_.functions.end() && gen_it->second->associated_type.empty() &&
                 gen_it->second->type_parameter) {
-                const Function& target = specialize_explicit_free(*gen_it->second, params, e.pos);
+                const Function& target = specialize_explicit_free(*gen_it->second, pg.args, e.pos);
                 return check_user_call(e, target, path, scope);
             }
         }
@@ -604,15 +612,15 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         require_assignable(simple_type(Kind::Text), input, e.args.front().pos, "String::from argument");
         return check_owned_text_copy(e, input);
     }
-    constexpr std::string_view cell_open = "Cell::<", cell_close = ">::new";
-    const bool cell_explicit = path.starts_with(cell_open) && path.ends_with(cell_close);
-    if (it == analysis_.functions.end() && !owner && (path == "Cell::new" || cell_explicit) &&
+    if (it == analysis_.functions.end() && !owner && (path == "Cell::new" || is_cell_explicit) &&
         !imported_module("Cell", path, e.pos)) {
         require_arity(e, path, 1, e.args.size());
         const Expr& arg = e.args[0];
         std::optional<Type> expected_storage;
-        if (cell_explicit) {
-            expected_storage = scoped_type(std::string_view(path).substr(cell_open.size(), path.size() - cell_open.size() - cell_close.size()), e.pos);
+        if (is_cell_explicit) {
+            if (e.path_generic->args.size() != 1)
+                fail(e.pos, "E_TYPE", "`Cell` needs its element type; write Cell<i32>");
+            expected_storage = resolve_type(e.path_generic->args[0], e.pos);
         } else if (expect && expect->kind == Kind::Cell) {
             expected_storage = cell_element(*expect);
         }
@@ -967,7 +975,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
     }
     for (std::size_t i = 0; i < e.args.size(); ++i) {
         const auto slot = hidden + info.argument_slot(i);
-        if (is_live_handle(sig.params[slot].kind) && is_live_handle_borrow(fn.params[slot].type.name)) {
+        if (is_live_handle(sig.params[slot].kind) && fn.params[slot].type.is_live_handle_borrow()) {
             check_live_borrow(e.args[i]);
             info.borrowed_args.resize(e.args.size());
             info.borrowed_args[i] = true;
@@ -2537,7 +2545,7 @@ Type Checker::check_integer_unit_convert(const Expr& e, const Scope& scope, cons
         fail(e.args.front().pos, "E_UNIT",
              "method `" + path + "` requires an integer quantity with a unit (i32[unit] or i64[unit])");
     }
-    const Type target = scoped_type(e.method_type_argument->name, e.method_type_argument->pos);
+    const Type target = resolve_type(*e.method_type_argument);
     const std::string_view expected_shape = receiver.kind == Kind::Int64 ? "i64[unit]" : "i32[unit]";
     if (target.kind == Kind::Int32 || target.kind == Kind::Int64) {
         if (!target.quantity) {

@@ -265,15 +265,14 @@ private:
         return nested || fn.local ? type_binding_ : nullptr;
     }
 
-    Type scoped_type(std::string_view name, Position pos) const {
+    const MethodTypeBinding* active_type_binding() const {
         const auto* binding = type_binding_;
-        if (binding && local_types_ && local_types_->find(binding->parameter)) binding = nullptr;
-        return parse_type(name, pos, named_type(), binding);
+        if (binding && local_types_ && local_types_->find(binding->parameter)) return nullptr;
+        return binding;
     }
 
-    Type resolve_type(const TypeRef& ref) const {
-        return scoped_type(ref.name, ref.pos);
-    }
+    Type resolve_type(const TypeExpr& ref) const { return resolve_type(ref, ref.pos, 0); }
+    Type resolve_type(const TypeExpr& expr, Position pos, int rank = 0) const;
 
     struct StructureFieldContext {
         const Checker& checker;
@@ -421,10 +420,10 @@ private:
     }
 
     bool constexpr_cast(const Expr& e) const {
-        if (e.kind != Expr::Kind::Cast || e.args.size() != 1) return false;
-        if (is_bound_type_parameter(e.text)) return false;
+        if (e.kind != Expr::Kind::Cast || e.args.size() != 1 || !e.cast_type) return false;
+        if (e.cast_type->kind == TypeExpr::Kind::Named && is_bound_type_parameter(e.cast_type->base)) return false;
         try {
-            return is_constexpr_cast_target(scoped_type(e.text, e.pos), e.args.front());
+            return is_constexpr_cast_target(resolve_type(*e.cast_type, e.pos), e.args.front());
         } catch (const Diagnostic&) {
             return false;
         }
@@ -545,28 +544,6 @@ private:
 
     const StructInfo& tuple_type(std::vector<Type> fields, Position pos) const;
 
-    static std::size_t type_comma(std::string_view args) {
-        int depth = 0;
-        for (std::size_t i = 0; i < args.size(); ++i) {
-            const char ch = args[i];
-            if (ch == ',' && depth == 0) return i;
-            if (ch == '<' || ch == '[' || ch == '(') ++depth;
-            if (ch == '>' || ch == ']' || ch == ')') --depth;
-        }
-        return args.npos;
-    }
-
-    const StructInfo* explicit_tuple(std::string_view args, Position pos) const;
-
-    // Result의 바깥 구분자만 찾는다. 안쪽 타입 인자와 단위의 표기를 보존한다.
-    const StructInfo* explicit_result(std::string_view args, Position pos) const {
-        const auto comma = type_comma(args);
-        const Type success = scoped_type(args.substr(0, comma), pos);
-        const Type error = comma == args.npos ? checked_error_type() :
-            scoped_type(args.substr(comma + 1), pos);
-        return explicit_result(success, error, pos);
-    }
-
     const StructInfo* explicit_result(const Type& success, const Type& error, Position pos) const;
 
     static bool storable_option_payload(const Type& payload) {
@@ -579,7 +556,6 @@ private:
 
     const StructInfo& option_type(const Type& payload, Position pos) const;
 
-    const StructInfo* vector_type(std::string_view spelling, Position pos) const;
     const StructInfo* vector_type_of(const Type& element, Position pos) const;
 
     const StructInfo& arc_type(const Type& payload, Position pos) const;
@@ -605,6 +581,8 @@ private:
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const;
+    const StructInfo* nominal_generic(const std::string& base, const std::vector<TypeExpr>& args, Position pos,
+                                      TypeLookup lookup = TypeLookup::Ordinary) const;
     const Type& resolve_type_alias(StructInfo& info, Position use_pos) const;
     const StructInfo* unwrap_alias_struct(const StructInfo* info, Position pos) const;
     void require_exported_alias_target_visible(const Type& type, Position at, const std::string& alias_name) const;
@@ -936,7 +914,7 @@ private:
 
     Type binding_type(const Statement& st, const Scope& scope, bool want_i32);
 
-    Type cell_reference_type(const TypeRef& ref) const;
+    Type cell_reference_type(const TypeExpr& ref) const;
 
     static bool cell_address(const Expr& e) {
         return e.kind == Expr::Kind::Unary && e.text == "&";
@@ -1066,8 +1044,8 @@ private:
         return specialize_method(declaration, std::move(one), call, definition_probe);
     }
 
-    const Function& specialize_explicit_method(const Function& declaration, const TypeRef& first,
-                                               const std::vector<TypeRef>& extras, Position call) {
+    const Function& specialize_explicit_method(const Function& declaration, const TypeExpr& first,
+                                               const std::vector<TypeExpr>& extras, Position call) {
         const auto tps = declaration.all_type_parameters();
         const std::size_t got = 1 + extras.size();
         if (got != tps.size()) {
@@ -1077,7 +1055,7 @@ private:
         }
         std::vector<Type> args;
         args.reserve(got);
-        auto check_one = [&](const TypeRef& ref, std::size_t idx) {
+        auto check_one = [&](const TypeExpr& ref, std::size_t idx) {
             Type argument = resolve_type(ref);
             if (argument.kind != Kind::Void && !storable_option_payload(argument))
                 fail(ref.pos, "E_TYPE", "a method type argument must be a storable value type or void");
@@ -1095,7 +1073,7 @@ private:
 
     void require_type_bound(const Function& declaration, std::size_t idx, const Type& arg, Position pos) const;
 
-    const Function& specialize_explicit_free(const Function& declaration, const std::vector<std::string>& raw_args,
+    const Function& specialize_explicit_free(const Function& declaration, const std::vector<TypeExpr>& type_args,
                                              Position call);
 
     // 02 §2.7 definition-site generic checking: concept-bounded and Quantity-bounded generics are
@@ -1124,6 +1102,7 @@ private:
     };
 
     static void mention_text(std::string_view text, Mentions& m);
+    static void mention_type_expr(const TypeExpr& type, Mentions& m);
 
     static void mention_pattern(const Pattern& pattern, Mentions& m) {
         mention_text(pattern.path, m);
@@ -1198,7 +1177,7 @@ private:
 
     static bool borrowed_live_capture(const BindingType& binding, const Function& function) {
         return is_live_handle(binding.kind) && std::ranges::any_of(function.params, [&](const Parameter& parameter) {
-            return parameter.pos == binding.position && is_live_handle_borrow(parameter.type.name);
+            return parameter.pos == binding.position && parameter.type.is_live_handle_borrow();
         });
     }
 
@@ -1221,7 +1200,7 @@ private:
         if (!(text_observer(path) || path == "io::println" || path == "log::info" ||
               path == "trace::audit" || path == "String::from")) return false;
         if (associated_callee(path, call.pos)) return false;
-        const auto* owner = enum_owner(path, call.pos);
+        const auto* owner = enum_owner(path, call.pos, call.path_generic.get());
         if (owner && owner->variant_indices.contains(variant_name(path))) return false;
         return path != "String::from" || (!owner && !imported_module("String", path, call.pos));
     }
@@ -1721,7 +1700,7 @@ private:
 
     // 변형 경로 `Enum::Variant`(경로를 쓴 소스의 열거형) 또는 `한정자::Enum::Variant`(그 소스가 직접 가져온
     // 모듈의 공개 열거형)의 열거형이다. 열거형 경로가 아니면 nullptr이다. 공개 열거형의 변형은 모두 공개다.
-    const StructInfo* enum_owner(const std::string& path, Position pos) const;
+    const StructInfo* enum_owner(const std::string& path, Position pos, const PathGeneric* pg = nullptr) const;
 
     const VariantInfo& lookup_variant(const StructInfo& owner, const std::string& path, Position pos) const {
         const auto it = owner.variant_indices.find(variant_name(path));

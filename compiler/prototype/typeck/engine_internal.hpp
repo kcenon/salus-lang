@@ -41,8 +41,6 @@ std::string compact(std::string_view text);
 [[noreturn]] void fail_empty_unit(Position pos);
 std::string position_text(Position pos);
 std::string plural_arguments(std::size_t count);
-bool split_generic(const std::string& spelling, std::string& base,
-                   std::vector<std::string>& params, std::string& rest);
 
 inline constexpr int max_array_rank = 256;
 inline constexpr const char* atomic_name = "AtomicI32";
@@ -102,8 +100,7 @@ using NamedType = std::function<const StructInfo*(const std::string&, Position, 
 Frame parse_frame(const std::string& name, Position pos, const NamedType& named);
 void require_builtin_affine(const Frame& from, const Frame& to, Position pos);
 std::string scoped_name(std::uint32_t file, std::string_view name);
-Type parse_type(std::string_view raw, Position pos, const NamedType& named,
-                const MethodTypeBinding* binding = nullptr, int rank = 0);
+TypeExpr type_expr_from_type(const Type& t, Position pos);
 
 template<class Float>
 inline Float parse_host_float(const char* spelling, char** end) {
