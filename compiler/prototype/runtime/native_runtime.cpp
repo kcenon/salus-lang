@@ -204,6 +204,11 @@ void salus_release_harden() {
 #ifndef _WIN32
     struct rlimit rl{0, 0};
     (void)::setrlimit(RLIMIT_CORE, &rl);
+#endif
+}
+
+void salus_release_harden_anti_attach() {
+#ifndef _WIN32
 #if defined(__linux__)
     (void)::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 #elif defined(__APPLE__) && defined(PT_DENY_ATTACH)

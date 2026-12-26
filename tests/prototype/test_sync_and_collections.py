@@ -1038,6 +1038,164 @@ async fn main() {
         elapsed_bad = time.monotonic() - t0_bad
         self.assertLess(elapsed_bad, 10.0, f"cyclic non-Send rejection took too long: {elapsed_bad:.3f}s")
 
+    def test_collections_siphash13_vectors_and_hashdos_resistance(self) -> None:
+        vec_src = """module collections_siphash_vectors;
+import salus.collections;
+
+fn main() {
+    let k0: u64 = 506097522914230528;
+    let k1: u64 = 1084818905618843912;
+    let alt_k0: u64 = k0 ^ 1;
+    let h0 = collections::siphash13_str_u64("", k0, k1);
+    let h1 = collections::siphash13_str_u64("hello", k0, k1);
+    let h2 = collections::siphash13_str_u64("salus-collections-siphash13", k0, k1);
+    let h_diff = collections::siphash13_str_u64("hello", alt_k0, k1);
+    io::println(f"vecs={h0},{h1},{h2},{h1 != h_diff}");
+
+    var sm = collections::string_map_with_seed::<i32>(k0, k1);
+    let _ = sm.insert("alpha", 11);
+    let _ = sm.insert("beta", 22);
+    var im = collections::int_map_with_seed::<i32>(k0, k1);
+    let min32: i32 = -2147483647 - 1;
+    let max32: i32 = 2147483647;
+    let _ = im.insert(min32, 101);
+    let _ = im.insert(-1, 102);
+    let _ = im.insert(0, 103);
+    let _ = im.insert(max32, 104);
+    var ss = collections::str_set_with_seed(k0, k1);
+    let _ = ss.insert("s-one");
+    var si = collections::int_set_with_seed(k0, k1);
+    let _ = si.insert(min32);
+    let _ = si.insert(max32);
+    let _ = si.insert(0);
+    io::println(f"seeded={sm.get(\"alpha\").unwrap_or(-1)},{im.get(min32).unwrap_or(-1)},{im.get(0).unwrap_or(-1)},{im.get(max32).unwrap_or(-1)},{ss.contains(\"s-one\")},{si.contains(min32)},{si.contains(max32)}");
+
+    // Subset of old-polynomial-hash collisions for 3-engine parity.
+    var adv = collections::string_map_new::<i32>();
+    var i: i32 = 0;
+    while i < 64 {
+        var key = "";
+        var bit: i32 = 0;
+        while bit < 6 {
+            let pick = (i >> bit) & 1;
+            key = if pick == 0 { f"{key}az" } else { f"{key}bE" };
+            bit += 1;
+        }
+        let _ = adv.insert(key, i);
+        i += 1;
+    }
+    var ok_cnt: i32 = 0;
+    var j: i32 = 0;
+    while j < 64 {
+        var key = "";
+        var bit: i32 = 0;
+        while bit < 6 {
+            let pick = (j >> bit) & 1;
+            key = if pick == 0 { f"{key}az" } else { f"{key}bE" };
+            bit += 1;
+        }
+        if adv.get(key).unwrap_or(-1) == j {
+            ok_cnt += 1;
+        }
+        j += 1;
+    }
+    io::println(f"sub-adv={ok_cnt}/64");
+}
+"""
+        self.assert_all_engines(
+            vec_src,
+            "vecs=12370263754033579228,13168010244364928439,14776311864682806513,true\n"
+            "seeded=11,101,103,104,true,true,true\n"
+            "sub-adv=64/64\n",
+            cwd=ROOT,
+        )
+
+        # Full 2,048 colliding-polynomial-hash keys under native and ASan/UBSan (--sanitize-native).
+        stress_src = """module hashdos_stress;
+import salus.collections;
+
+fn make_colliding_key(idx: i32) -> str {
+    var key: str = "";
+    var bit: i32 = 0;
+    while bit < 11 {
+        let pick = (idx >> bit) & 1;
+        key = if pick == 0 { f"{key}az" } else { f"{key}bE" };
+        bit += 1;
+    }
+    key
+}
+
+fn main() {
+    var m = collections::string_map_new::<i32>();
+    var i: i32 = 0;
+    while i < 2048 {
+        let k = make_colliding_key(i);
+        let _ = m.insert(k, i + 10);
+        i += 1;
+    }
+    var found: i32 = 0;
+    var j: i32 = 0;
+    while j < 2048 {
+        let k = make_colliding_key(j);
+        if m.get(k).unwrap_or(-1) == j + 10 {
+            found += 1;
+        }
+        j += 1;
+    }
+    var r: i32 = 0;
+    while r < 2048 {
+        if r % 2 == 0 {
+            let k = make_colliding_key(r);
+            let _ = m.remove(k);
+        }
+        r += 1;
+    }
+    var rem_ok: i32 = 0;
+    var c: i32 = 0;
+    while c < 2048 {
+        let k = make_colliding_key(c);
+        if c % 2 == 0 {
+            if !m.contains(k) { rem_ok += 1; }
+        } else {
+            if m.get(k).unwrap_or(-1) == c + 10 { rem_ok += 1; }
+        }
+        c += 1;
+    }
+    io::println(f"stress={m.len()},{found},{rem_ok}");
+}
+"""
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            src = td / "hashdos_stress.sal"
+            src.write_text(stress_src, encoding="utf-8")
+            rel_bin = td / "stress_rel"
+            san_bin = td / "stress_san"
+
+            b_rel = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(rel_bin), str(src)],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(b_rel.returncode, 0, b_rel.stderr)
+            t0 = time.monotonic()
+            r_rel = subprocess.run([str(rel_bin)], cwd=td, capture_output=True, text=True, timeout=15)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(r_rel.returncode, 0, r_rel.stderr)
+            self.assertEqual(r_rel.stdout, "stress=1024,2048,2048\n")
+            self.assertLess(elapsed, 5.0, f"2048-key HashDoS stress took too long: {elapsed:.3f}s")
+
+            b_san = subprocess.run(
+                [str(SALUS), "build", "--sanitize-native", "-o", str(san_bin), str(src)],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            if b_san.returncode == 0:
+                san_env = dict(os.environ)
+                san_env["ASAN_OPTIONS"] = "detect_leaks=0" if sys.platform == "darwin" else "detect_leaks=1"
+                r_san = subprocess.run(
+                    [str(san_bin)], cwd=td, env=san_env, capture_output=True, text=True, timeout=30
+                )
+                self.assertEqual(r_san.returncode, 0, r_san.stderr)
+                self.assertEqual(r_san.stdout, "stress=1024,2048,2048\n")
+
 
 if __name__ == "__main__":
     unittest.main()

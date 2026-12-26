@@ -24,7 +24,7 @@ Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토
 | **의료·combinator 타입** | `Quantity` 단위 다형성, 임상 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), UCUM 별칭(`mcg`, `mmHg`, `[hnsf'U]`) 및 ISMP 금지 약어 차단(`cc`/`CC`/`U`/`u`/`IU`/`Iu`/`iu`), 정수·`f32` `T::from_str` 범위 타입, 순수 `Phi::map` + 감사 로그 기반 `reveal`, `Option`/`Result`/`Vec` 함수형 combinator | [안전 타입](safety.ko.md) |
 | **표준 라이브러리 (24종)** | 3계층 `stdlib/salus/`: **3-엔진 모듈 16종**(순수 `codec`, `collections`, `datetime`, `fhir`, `hl7`, `math`, `path`, `strings`, `Done` 흡수 폐기 상태를 포함한 `workflow` **9종** + 내장 런타임·`LiveIo` `cli`, 평문 소거 및 예외 차단 AEAD 포함 `crypto`, `env`, `fs`, `json`, `net`, `tui` **7종**)과 **네이티브 FFI(`extern "C"`) 모듈 8종**(`DecisionRef` 및 `PendingAudit` 응급 경로 전용 게이팅 포함 `audit`, `db`, 비덮어쓰기 C-STORE SCP 충돌 거부 포함 `dicom`, `framing`, RAII `HttpResponse` 포함 `http`, `log`, `pool`, `tls`; AST/MIR에서는 `E_RUNTIME`으로 fail-closed 종료) | [표준 라이브러리](stdlib.ko.md) |
 | **동시성과 결정론** | `for await`, `async move`, `Arc<T>`, `Mutex<T>`/`RwLock<T>`, 스택리스 MIR 코루틴 실행기, `s.spawn`/`task::supervise` 비-`Arc` `Send` 검사, 3-엔진 `task::supervise` 재시작 예산, 작업 우선순위 지원 네이티브 CPU 워커 풀(`--job-worker-order`), 스레드별 캐시 `kqueue`/`epoll` 대기 핸들, 가상 시계 타임아웃, 스케줄 탐색 | [동시성](concurrency.ko.md) |
-| **툴체인·IDE·패키징** | `salus build --release`(`-O3`) 프로세스 보안 강화(hardening)(`RLIMIT_CORE=0`, dump/attach 차단; 비릴리스 비동기 `Result` 바이너리는 디버깅 가능 상태 유지), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거와 라이브 핫 리로드, XChaCha20 실행 기록·재생, `salus lsp [--stdio]`, VS Code / Antigravity 확장(`VERSION` `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스) | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
+| **툴체인·IDE·패키징** | `salus build --release`(`-O3`) 프로세스 보안 강화(hardening)(기본 `RLIMIT_CORE=0`·fail-closed `Phi::reveal` 감사, `ADR-001`·B10에 따른 선택형 `--anti-attach` dump/attach 차단), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거와 라이브 핫 리로드, XChaCha20 실행 기록·재생, `salus lsp [--stdio]`, VS Code / Antigravity 확장(`VERSION` `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스) | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
 | **이중 런타임 백엔드** | `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c` + 독립 C99 `*_shim.c` 5종) 대 선택형 `kcenon` C++20/C++23 어댑터(결정론적 `ADR-015` 종료 정리 및 유계 풀 future 회수 포함, **9개 생태계 저장소**) — 9종 `extern "C"` C ABI 헤더와 Python 없는 네이티브 C++20 링크 지원 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
 | **임상 프로젝트와 TUI** | 다중 모듈 의료 `.salproj` 프로젝트 11종, 아키텍처 패턴 예제(archetype) 6종, TUI·하이브리드 CLI/TUI 앱 4종(ADR-011 / `salus.tui`), 실행 가능 예제 85종(`run` 58 + `network` 27), DICOM 루프백 Q/R, DICOM/FHIR/3D 수용 예제 7종 | [예제 모음](../../examples/README.ko.md) · [TUI 아키텍처](../tui-architecture.ko.md) |
 
@@ -45,7 +45,7 @@ Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토
 
 | 구성 요소 | 상태 |
 |---|---|
-| **3개 실행 엔진** | AST 인터프리터, MIR 인터프리터, LLVM 네이티브 AOT 컴파일러(`salus build`, `RLIMIT_CORE=0`·dump/attach 차단을 적용하는 `--release`); `salus test --engines=both`로 3-엔진 동작 일치(parity) 대조 |
+| **3개 실행 엔진** | AST 인터프리터, MIR 인터프리터, LLVM 네이티브 AOT 컴파일러(`salus build`, 기본 `RLIMIT_CORE=0`·fail-closed `Phi::reveal` 감사 및 선택형 `--anti-attach` dump/attach 차단을 적용하는 `--release`); `salus test --engines=both`로 3-엔진 동작 일치(parity) 대조 |
 | **테스트와 추적성** | `#[test]`, `#[test_only]`(`fn`/`struct`/`enum`/`type`/`const`/메서드; `--release` IR에서 제거), 요구사항 추적성(`salus trace`, `--impact`), 프로젝트 검증(`salus verify`), 패키지 잠금/벤더링(`salus pkg`) |
 | **디버깅과 리플레이** | 다중 파일 MIR 소스 디버거(중단점, 조건식, 감시, 라이브 리로드), 스케줄 탐색, 암호화 실행 기록/재생 |
 | **런타임 백엔드** | `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c` + 독립 C99 `*_shim.c` 5종)와 선택형 `kcenon` C++20/C++23 정적 링크 어댑터(**9개 저장소**, 9종 `runtime/abi/salus_rt_*.h`) |

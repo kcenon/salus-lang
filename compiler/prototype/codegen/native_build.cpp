@@ -1154,7 +1154,10 @@ void build_native(const Module& module, const std::string& source, const std::st
                   const std::string& target_triple, const std::string& sysroot,
                   const std::vector<std::string>& link_flags,
                   const BuildBackendOptions& backend,
-                  const std::string& cache_dir_override) {
+                  const std::string& cache_dir_override,
+                  bool anti_attach) {
+    if (anti_attach && !release)
+        throw std::runtime_error("--anti-attach requires --release");
     if (release && (hits || sanitize_native || options.result_trace != nullptr || options.task_trace != nullptr))
         throw std::runtime_error(
             "--release cannot be combined with --trace-mir, --trace-result, --trace-tasks, or --sanitize-native");
@@ -1177,7 +1180,7 @@ void build_native(const Module& module, const std::string& source, const std::st
     const fs::path ll = tmp.path / "program.ll", bin = tmp.path / "program";
     std::ostringstream ir_buf;
     emit_llvm(module, source, ir_buf, release ? false : hits, options, sanitize_native,
-              release ? nullptr : recording, target_triple, release);
+              release ? nullptr : recording, target_triple, release, anti_attach);
     const std::string ir_text = ir_buf.str();
     const fs::path obj_cache_dir = resolve_obj_cache_dir(cache_dir_override);
     const bool cache_trusted = ensure_trusted_cache_dir(obj_cache_dir);
