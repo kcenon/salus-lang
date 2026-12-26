@@ -1099,7 +1099,7 @@ PatternInfo Checker::resolve_variant_pattern(const Pattern& p, const StructInfo&
 
 PatternInfo Checker::resolve_tuple_pattern(const Pattern& pattern, const Type& subject, Scope& names) {
     const Type& subj = subject.referent();
-    if (subj.kind != Kind::Struct || !subj.structure->tuple)
+    if (subj.kind != Kind::Struct || !subj.structure->is_tuple())
         fail(pattern.pos, "E_TYPE", "a tuple pattern needs a tuple value, got " + type_text(subject));
     const auto& tuple = *subj.structure;
     if (pattern.fields.size() != tuple.fields.size())
@@ -1430,7 +1430,7 @@ Type Checker::check_for(const Expr& e, const Scope& scope) {
         const Expr& owner = iterable.args.front();
         const Type source = owner.kind == Expr::Kind::Name ? check_name(owner, scope, true) : check_expr(owner, scope);
         const Type& src_val = source.referent();
-        if (src_val.kind == Kind::Struct && src_val.structure->vector_element) {
+        if (src_val.kind == Kind::Struct && src_val.structure->is_vector()) {
             loan = vector_place(owner, scope);
             if (!loan->root)
                 fail(owner.pos, "E_BORROW", "shared Vec iteration requires a named Vec or a field of a named value");
@@ -1451,7 +1451,7 @@ Type Checker::check_for(const Expr& e, const Scope& scope) {
         const Type& result = analysis_.signatures.at(info.callee).result;
         element = option_payload(*result.structure);
     } else if (loan) {
-        element = *seq_val.structure->vector_element;
+        element = *seq_val.structure->vector_element();
     } else if (seq_val.kind == Kind::Array) {
         element = *seq_val.element;
     } else if (seq_val.kind == Kind::Slice) {
@@ -1468,7 +1468,7 @@ Type Checker::check_for(const Expr& e, const Scope& scope) {
         if (root_expr.kind == Expr::Kind::Name) {
             const Type* base_t = analysis_.exprs.contains(target) ? &analysis_.exprs.at(target).type : nullptr;
             const Type* base_val = base_t ? &base_t->referent() : nullptr;
-            if (base_val && base_val->kind == Kind::Struct && base_val->structure && base_val->structure->vector_element) {
+            if (base_val && base_val->kind == Kind::Struct && base_val->structure && base_val->structure->is_vector()) {
                 VectorLoan candidate = vector_place(*target, scope);
                 if (candidate.root) loan = std::move(candidate);
             }
@@ -1634,7 +1634,7 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     const Type subject = shared ? check_name(input, scope, true) :
         check_expr(input, scope, !conditional || integer_patterns(e.arms.front().patterns));
     const Type& subj_val = subject.referent();
-    const bool tuple = subj_val.kind == Kind::Struct && subj_val.structure->tuple;
+    const bool tuple = subj_val.kind == Kind::Struct && subj_val.structure->is_tuple();
     if (!conditional && is_protected(subject) && !is_enum(subject) && !tuple)
         fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
     if (!conditional && subj_val.kind != Kind::Bool && subj_val.kind != Kind::Int8 &&
@@ -2082,7 +2082,7 @@ Type Checker::check_construct(const Expr& e, const Scope& scope) {
     const StructInfo* found = (e.path_generic && e.path_generic->rest.empty())
         ? nominal_generic(e.path_generic->base, e.path_generic->args, e.pos)
         : nominal(e.text, e.pos);
-    if (!found || found->vector_element || found->arc || found->sync_kind != StructInfo::SyncKind::None)
+    if (!found || found->is_vector() || found->is_arc() || found->is_sync())
         fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
     found = unwrap_alias_struct(found, e.pos);
     if (!found) fail(e.pos, "E_TYPE", "type `" + e.text + "` is not a struct");
@@ -2131,7 +2131,7 @@ Type Checker::check_construct(const Expr& e, const Scope& scope) {
 }
 
 Type Checker::check_tuple(const Expr& e, const Scope& scope, const Type* expect) {
-    const auto* expected = expect && expect->kind == Kind::Struct && expect->structure->tuple
+    const auto* expected = expect && expect->kind == Kind::Struct && expect->structure->is_tuple()
         ? expect->structure : nullptr;
     if (expected && e.args.size() != expected->fields.size())
         fail(e.pos, "E_TYPE", "tuple expects " + std::to_string(expected->fields.size()) +
@@ -2232,7 +2232,7 @@ Type Checker::check_field(const Expr& e, const Scope& scope) {
     }
     const auto& structure = *recv_val.structure;
     const bool numbered = !e.text.empty() && is_integer_literal(e.text);
-    if (numbered && !structure.tuple)
+    if (numbered && !structure.is_tuple())
         fail(e.pos, "E_TYPE", "a numbered field needs a tuple, got " + type_text(receiver));
     const auto found = structure.field_indices.find(field_key(e.text));
     if (found == structure.field_indices.end()) {
@@ -2320,7 +2320,7 @@ Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut,
                  " cannot be sliced; patient data cannot be extracted or inspected");
     }
     const bool is_array = base_val.kind == Kind::Array;
-    const bool is_vec = base_val.kind == Kind::Struct && base_val.structure && base_val.structure->vector_element;
+    const bool is_vec = base_val.kind == Kind::Struct && base_val.structure && base_val.structure->is_vector();
     const bool is_slice = base_val.kind == Kind::Slice;
     if (base_type.kind != Kind::Never && !is_array && !is_vec && !is_slice) {
         fail(e.pos, "E_TYPE",
@@ -2366,7 +2366,7 @@ Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut,
         info.slice_coercion = !has_range;
         return record(e, std::move(info));
     }
-    const Type elem = is_vec ? *base_val.structure->vector_element : *base_val.element;
+    const Type elem = is_vec ? *base_val.structure->vector_element() : *base_val.element;
     Type result = slice_type(elem, is_mut);
     if (has_range) {
         ExprInfo idx_info;
@@ -2399,7 +2399,7 @@ Type Checker::check_unary(const Expr& e, const Scope& scope, bool want_i32, cons
             const Type& target_val = target_t.referent();
             if (target_val.kind == Kind::Array || target_val.kind == Kind::Slice ||
                 (expect && expect->kind == Kind::Slice &&
-                 target_val.kind == Kind::Struct && target_val.structure && target_val.structure->vector_element)) {
+                 target_val.kind == Kind::Struct && target_val.structure && target_val.structure->is_vector())) {
                 return check_slice_borrow(e, scope, true, expect);
             }
             if (target_val.kind == Kind::Struct && !is_enum(target_val)) {
@@ -2417,7 +2417,7 @@ Type Checker::check_unary(const Expr& e, const Scope& scope, bool want_i32, cons
         const Type& val = value.referent();
         if (val.kind == Kind::Array || val.kind == Kind::Slice ||
             (expect && expect->kind == Kind::Slice &&
-             val.kind == Kind::Struct && val.structure && val.structure->vector_element)) {
+             val.kind == Kind::Struct && val.structure && val.structure->is_vector())) {
             return check_slice_borrow(e, scope, false, expect);
         }
         if (val.kind == Kind::PatientId)
@@ -2535,7 +2535,7 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
         const Type seq_type = seq_expr.kind == Expr::Kind::Name && shared_structure_place(seq_expr, scope)
             ? check_name(seq_expr, scope, true) : check_expr(seq_expr, scope);
         const Type& seq_val = seq_type.referent();
-        const bool is_vec = seq_val.kind == Kind::Struct && seq_val.structure && seq_val.structure->vector_element;
+        const bool is_vec = seq_val.kind == Kind::Struct && seq_val.structure && seq_val.structure->is_vector();
         const bool is_array = seq_val.kind == Kind::Array;
         const bool is_slice = seq_val.kind == Kind::Slice;
         if (!is_vec && !is_array && !is_slice)
@@ -3049,7 +3049,7 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
     const Type index = check_expr(e.args[1], scope, true);
     require_value(receiver, e.args[0].pos, "indexing");
     const Type& recv_val = receiver.referent();
-    const bool vector = recv_val.kind == Kind::Struct && recv_val.structure->vector_element;
+    const bool vector = recv_val.kind == Kind::Struct && recv_val.structure->is_vector();
     const bool slice = recv_val.kind == Kind::Slice;
     if (receiver.kind != Kind::Never && recv_val.kind != Kind::Array && !vector && !slice) {
         if (is_protected(receiver)) {
@@ -3066,7 +3066,7 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
         return record(e, simple_type(Kind::Never));
     }
     // 배열과 같이 원소를 빌려 읽는다. 복사 가능한 원소만 값으로 꺼낼 수 있고, 이동 전용 원소의 이동은 이동 검사가 거부한다.
-    return record(e, vector ? *recv_val.structure->vector_element : *recv_val.element);
+    return record(e, vector ? *recv_val.structure->vector_element() : *recv_val.element);
 }
 
 Type Checker::check_cast(const Expr& e, const Scope& scope) {

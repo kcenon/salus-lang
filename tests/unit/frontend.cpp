@@ -3333,6 +3333,206 @@ void test_type_id_core() {
                 "true", yes(bare_type.kind == Kind::Number && !bare_type.quantity));
 }
 
+void test_struct_meta_and_spec_cache() {
+    Table table("struct_meta_and_spec_cache",
+                "compiler/prototype/typeck/{analysis.hpp,engine_types.cpp,engine_checker_decls.cpp,engine.cpp}");
+    using namespace salus::detail;
+
+    const auto p_nominal = salus::parse(
+        "module u_meta;\n"
+        "struct Item { value: i32; }\n"
+        "struct SensorFrame;\n"
+        "type Dose = i32 in 0..=100;\n"
+        "type ItemAlias = Item;\n"
+        "fn helper(_p: Point3<SensorFrame>, _d: Dose, a: ItemAlias) -> i32 { a.value }\n"
+        "async fn make_future() -> i32 { let fut = async move { 1 as i32 }; fut.await }\n"
+        "fn main() {\n"
+        "    struct LocalFrame;\n"
+        "    let lf = Point3::<LocalFrame>::new(0.0[mm], 0.0[mm], 0.0[mm]);\n"
+        "    let v: Vec<i32> = Vec::<i32>::new();\n"
+        "    let o: Option<i32> = Option::Some(1 as i32);\n"
+        "    let res: Result<i32> = Result::Ok(1 as i32);\n"
+        "    let tup = (1 as i32, true);\n"
+        "    let arc_val = Arc::new(1 as i32);\n"
+        "    let mtx = Mutex::new(1 as i32);\n"
+        "    let rwl = RwLock::new(1 as i32);\n"
+        "    let _lf = lf;\n"
+        "    let _v = v;\n"
+        "    let _o = o;\n"
+        "    let _ = res;\n"
+        "    let _t = tup;\n"
+        "    let _a = arc_val;\n"
+        "    let _m = mtx;\n"
+        "    let _w = rwl;\n"
+        "}\n");
+    const Analysis meta_analysis = analyze(p_nominal);
+
+    const StructInfo& item_st = meta_analysis.structures.at("Item");
+    const bool nominal_ok =
+        item_st.is_nominal() && !item_st.is_builtin_or_special() &&
+        !item_st.is_vector() && !item_st.is_tuple() && !item_st.is_arc() &&
+        !item_st.is_option() && !item_st.is_result() && !item_st.is_sync() &&
+        item_st.sync_kind() == SyncKind::None && !item_st.sync_payload() &&
+        !item_st.vector_element() && !item_st.owned_future() &&
+        !item_st.bounded_range() && !item_st.aliased_type() &&
+        !item_st.coordinate_marker_ptr() && !item_st.standard_frame();
+    table.check("struct-meta/nominal", "User nominal struct carries NominalMeta with all special accessors null",
+                "true", yes(nominal_ok));
+
+    const StructInfo& sensor_st = meta_analysis.structures.at("SensorFrame");
+    const StructInfo* local_frame_st = nullptr;
+    for (const auto& ls : meta_analysis.local_structures) {
+        if (ls && ls->info.coordinate_marker_ptr() && ls->info.coordinate_marker_ptr()->local) {
+            local_frame_st = &ls->info;
+            break;
+        }
+    }
+    const bool frame_ok =
+        !sensor_st.is_nominal() && sensor_st.is_builtin_or_special() &&
+        sensor_st.frame_meta() != nullptr && sensor_st.coordinate_marker_ptr() != nullptr &&
+        !sensor_st.coordinate_marker_ptr()->local && !sensor_st.standard_frame() &&
+        local_frame_st != nullptr && !local_frame_st->is_nominal() &&
+        local_frame_st->coordinate_marker_ptr()->local;
+    table.check("struct-meta/frame-marker", "Coordinate markers populate FrameMarkerMeta distinctly from nominal",
+                "true", yes(frame_ok));
+
+    const StructInfo& dose_st = meta_analysis.structures.at("Dose");
+    const bool range_ok =
+        !dose_st.is_nominal() && dose_st.bounded_range() != nullptr &&
+        dose_st.bounded_range()->base.kind == Kind::Int32 &&
+        !dose_st.is_vector() && !dose_st.aliased_type();
+    table.check("struct-meta/bounded-range", "Range types populate BoundedRange in StructMeta",
+                "true", yes(range_ok));
+
+    const StructInfo& alias_st = meta_analysis.structures.at("ItemAlias");
+    const bool alias_ok =
+        !alias_st.is_nominal() && alias_st.alias_meta() != nullptr &&
+        alias_st.is_alias_resolved() && !alias_st.is_alias_resolving() &&
+        alias_st.aliased_type() != nullptr && alias_st.aliased_type()->structure == &item_st;
+    table.check("struct-meta/type-alias", "Type aliases populate TypeAliasMeta in StructMeta",
+                "true", yes(alias_ok));
+
+    const auto& main_fn = p_nominal.functions.at(2);
+    const StructInfo* vec_st = meta_analysis.locals.at(&main_fn.body.at(2)).structure;
+    const StructInfo* opt_st = meta_analysis.locals.at(&main_fn.body.at(3)).structure;
+    const StructInfo* res_st = meta_analysis.locals.at(&main_fn.body.at(4)).structure;
+    const StructInfo* tup_st = meta_analysis.locals.at(&main_fn.body.at(5)).structure;
+    const bool wrappers_ok =
+        vec_st && !vec_st->is_nominal() && vec_st->is_vector() &&
+        vec_st->vector_element() && vec_st->vector_element()->kind == Kind::Int32 &&
+        opt_st && !opt_st->is_nominal() && opt_st->is_option() &&
+        res_st && !res_st->is_nominal() && res_st->is_result() && res_st->is_concrete_result() &&
+        tup_st && !tup_st->is_nominal() && tup_st->is_tuple();
+    table.check("struct-meta/vec-option-result-tuple",
+                "Vec, Option, Result, and Tuple hold isolated StructMeta alternatives",
+                "true", yes(wrappers_ok));
+
+    const StructInfo* arc_st = meta_analysis.locals.at(&main_fn.body.at(6)).structure;
+    const StructInfo* mtx_st = meta_analysis.locals.at(&main_fn.body.at(7)).structure;
+    const StructInfo* rwl_st = meta_analysis.locals.at(&main_fn.body.at(8)).structure;
+    const bool sync_ok =
+        arc_st && !arc_st->is_nominal() && arc_st->is_arc() &&
+        mtx_st && !mtx_st->is_nominal() && mtx_st->is_sync() &&
+        mtx_st->sync_kind() == SyncKind::Mutex && mtx_st->sync_payload() &&
+        mtx_st->sync_payload()->kind == Kind::Int32 &&
+        rwl_st && !rwl_st->is_nominal() && rwl_st->sync_kind() == SyncKind::RwLock;
+    table.check("struct-meta/arc-and-sync", "Arc, Mutex, and RwLock hold ArcMeta / SyncMeta in StructMeta",
+                "true", yes(sync_ok));
+
+    const StructInfo* future_st = nullptr;
+    for (const auto& cl : meta_analysis.closures) {
+        if (cl && cl->future.has_value()) {
+            future_st = &cl->future->info;
+            break;
+        }
+    }
+    const bool future_ok =
+        future_st != nullptr && !future_st->is_nominal() &&
+        future_st->owned_future_meta() != nullptr && future_st->owned_future() != nullptr;
+    table.check("struct-meta/owned-future", "async move storage populates OwnedFutureMeta in StructMeta",
+                "true", yes(future_ok));
+
+    const auto p_spec = salus::parse(
+        "module u_spec;\n"
+        "fn id<T>(x: T) -> T { x }\n"
+        "fn unused<T>(x: T) -> T { x }\n"
+        "fn main() {\n"
+        "    let _a = id::<i32>(1 as i32);\n"
+        "    let _b = id::<i32>(2 as i32);\n"
+        "    let _c = id::<f64>(1.0);\n"
+        "    let _d = id::<String>(String::from(\"s\"));\n"
+        "    let _e = id::<f64[mg]>(1.0[mg]);\n"
+        "    let _f = id::<f64[g]>(1.0[g]);\n"
+        "}\n");
+    Analysis spec_analysis = analyze(p_spec);
+    const salus::Function& id_fn = p_spec.functions.at(0);
+    const salus::Function& unused_fn = p_spec.functions.at(1);
+    const TypeId tid_i32 = spec_analysis.types.prim(Kind::Int32);
+    const TypeId tid_f64 = spec_analysis.types.prim(Kind::Number);
+    const TypeId tid_mg = spec_analysis.types.prim(Kind::Number, salus::parse_unit("mg", Position{}), true);
+    const TypeId tid_g = spec_analysis.types.prim(Kind::Number, salus::parse_unit("g", Position{}), true);
+    const auto it_i32 = spec_analysis.method_instance_cache.find(MethodSpecKey{&id_fn, {tid_i32}});
+    const auto it_f64 = spec_analysis.method_instance_cache.find(MethodSpecKey{&id_fn, {tid_f64}});
+    const auto it_mg = spec_analysis.method_instance_cache.find(MethodSpecKey{&id_fn, {tid_mg}});
+    const auto it_g = spec_analysis.method_instance_cache.find(MethodSpecKey{&id_fn, {tid_g}});
+    const bool spec_ok =
+        spec_analysis.method_instances.size() == 5 &&
+        spec_analysis.method_instance_counts.at(&id_fn) == 5 &&
+        !spec_analysis.method_instance_counts.contains(&unused_fn) &&
+        it_i32 != spec_analysis.method_instance_cache.end() &&
+        it_f64 != spec_analysis.method_instance_cache.end() &&
+        it_mg != spec_analysis.method_instance_cache.end() &&
+        it_g != spec_analysis.method_instance_cache.end() &&
+        it_i32->second->origin == &id_fn &&
+        it_i32->second != it_f64->second &&
+        it_mg->second != it_g->second;
+    table.check("spec-cache/dedup-and-typeid-keys",
+                "method_instance_cache deduplicates identical TypeId tuples and separates distinct units/types",
+                "true", yes(spec_ok));
+
+    const auto p_rec_ok = salus::parse(
+        "module u_rec_ok;\n"
+        "struct Echo { fn fixed<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed::<i32>(n - 1) } } }\n"
+        "fn main() { let e = Echo {}; let _v = e.fixed::<i32>(2); }\n");
+    const std::string rec_same_ok = attempt([&] {
+        const Analysis a = analyze(p_rec_ok);
+        return a.method_instances.size() == 1 ? std::string("accepted") : std::string("wrong-count");
+    });
+    const std::string rec_mismatch_diag = attempt([&] {
+        const auto bad = salus::parse(
+            "module u_rec_bad;\n"
+            "struct Echo { fn fixed<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed::<i32>(n - 1) } } }\n"
+            "fn main() { let e = Echo {}; let _first = e.fixed::<i32>(1); let _second = e.fixed::<String>(1); }\n");
+        static_cast<void>(analyze(bad));
+        return std::string("accepted");
+    });
+    table.check("spec-cache/recursive-reuse-and-mismatch",
+                "Same-type recursion hits cache while cached mismatched recursion fails with E_TYPE",
+                "accepted|2:79: [E_TYPE] recursive method specialization must reuse the same type argument",
+                rec_same_ok + "|" + rec_mismatch_diag);
+
+    TypeInterner trunc_interner;
+    const TypeId t0 = trunc_interner.prim(Kind::Int32);
+    const TypeId t1 = trunc_interner.prim(Kind::Bool);
+    const std::size_t mark = trunc_interner.size();
+    const TypeId t_arr = trunc_interner.array(t0, 4, 1);
+    const TypeId t_ref = trunc_interner.ref(Mutability::Shared, t1);
+    const std::size_t grown = trunc_interner.size();
+    trunc_interner.truncate(mark + 100);
+    const std::size_t after_noop = trunc_interner.size();
+    trunc_interner.truncate(mark);
+    const std::size_t after_trunc = trunc_interner.size();
+    const TypeId t_arr2 = trunc_interner.array(t0, 4, 1);
+    const TypeId t_ref2 = trunc_interner.ref(Mutability::Shared, t1);
+    const bool trunc_ok =
+        mark == 2 && grown == 4 && after_noop == 4 && after_trunc == 2 &&
+        t_arr == t_arr2 && t_ref == t_ref2 && trunc_interner.size() == 4 &&
+        trunc_interner.prim(Kind::Int32) == t0;
+    table.check("spec-cache/type-interner-truncate",
+                "TypeInterner::truncate cleanly drops rolled-back entries and allows re-interning",
+                "true", yes(trunc_ok));
+}
+
 } // namespace
 
 int main() {
@@ -3368,6 +3568,7 @@ int main() {
     test_stage4_features();
     test_type_expr_ast();
     test_type_id_core();
+    test_struct_meta_and_spec_cache();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

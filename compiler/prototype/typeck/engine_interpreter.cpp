@@ -239,7 +239,7 @@ std::string display(const Value& value, const Type& type) {
     case Kind::Char:
         return encode_utf8_scalar(value.ch);
     case Kind::RangeValue:
-        return display(value, t.structure->bounded_range->base);
+        return display(value, t.structure->bounded_range()->base);
     case Kind::Range:
         return value.range.text();
     case Kind::Bool:
@@ -1691,7 +1691,7 @@ private:
             base_len = base_type.length;
             object = base_val.object;
             items = base_val.items;
-        } else if (base_type.kind == Kind::Struct && base_type.structure && base_type.structure->vector_element) {
+        } else if (base_type.kind == Kind::Struct && base_type.structure && base_type.structure->is_vector()) {
             object = base_val.object;
             object->retain_gap.finish(object->slots);
             base_len = static_cast<std::int32_t>(object->slots.size());
@@ -1771,7 +1771,7 @@ private:
             co_return co_await borrow(e.args.front(), env);
         case Builtin::BoundedRangeNew: {
             const Value input = co_await eval(e.args.front(), env);
-            const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
+            const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range();
             const auto* floating = std::get_if<RangeBounds<float>>(&range.bounds);
             const bool valid = floating ? floating->contains(input.number32) :
                 std::get<RangeBounds<std::int64_t>>(range.bounds).contains(to_i64(input, range.base.kind));
@@ -2240,12 +2240,12 @@ private:
             clone.object->arc->retain();
             co_return clone;
         }
-        if (type.kind == Kind::Struct && type.structure && type.structure->vector_element) {
+        if (type.kind == Kind::Struct && type.structure && type.structure->is_vector()) {
             src.object->retain_gap.finish(src.object->slots);
             const std::size_t count = src.object->slots.size();
             std::vector<Value> cloned_slots;
             cloned_slots.reserve(count);
-            const Type elem_type = *type.structure->vector_element;
+            const Type elem_type = *type.structure->vector_element();
             for (std::size_t i = 0; i < count; ++i) {
                 Value elem = src.object->slots[i];
                 Value cloned_elem = co_await clone_runtime_value(std::move(elem), elem_type, pos);
@@ -3529,7 +3529,7 @@ private:
     }
 
     Value eval_bounded_range_from_str(const ExprInfo& meta, std::string_view input_text) {
-        const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
+        const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range();
         std::int32_t scalar_kind = -1;
         switch (range.base.kind) {
         case Kind::UInt8: scalar_kind = 0; break;

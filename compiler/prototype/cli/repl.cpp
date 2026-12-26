@@ -760,7 +760,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         detail::MarkerIdentities markers;
         if (!analysis.inferred_results.empty()) {
             for (const auto& marker : analysis.local_structures) {
-                const auto& identity = marker->info.coordinate_marker;
+                const auto identity = marker->info.coordinate_marker();
                 if (identity) markers.emplace(identity->qualified_name, identity);
             }
         }

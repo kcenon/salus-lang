@@ -702,14 +702,14 @@ const StructInfo* Checker::bounded_range_owner(const std::string& path, Position
         owner = foreign_type(qualifier, type, path, at);
     }
     owner = unwrap_alias_struct(check_test_only_type(owner, at), at);
-    return owner && owner->bounded_range ? owner : nullptr;
+    return owner && owner->bounded_range() ? owner : nullptr;
 }
 
 Type Checker::check_bounded_range_constructor(const Expr& e, const std::string& path, const Scope& scope,
                                          const StructInfo& range) {
     require_arity(e, path, 1, e.args.size());
     const Expr& arg = e.args.front();
-    const auto& underlying = range.bounded_range->base;
+    const auto& underlying = range.bounded_range()->base;
     if (path.ends_with("::new")) {
         if (checking_constant_value_ || (current_function_ && current_function_->is_constexpr))
             fail(e.pos, "E_TYPE", "constant range values must use `of`");
@@ -747,13 +747,13 @@ Type Checker::check_bounded_range_constructor(const Expr& e, const std::string& 
              lower + (inclusive ? "..=" : "..") + upper);
     };
     ExprInfo result;
-    if (const auto* bounds = std::get_if<RangeBounds<float>>(&range.bounded_range->bounds)) {
+    if (const auto* bounds = std::get_if<RangeBounds<float>>(&range.bounded_range()->bounds)) {
         const auto bounded = std::get<float>(value.constant_scalar);
         if (!bounds->contains(bounded))
             reject(format_float32(bounds->lower), format_float32(bounds->upper), bounds->inclusive);
         result.f32_literal = bounded;
     } else {
-        const auto& integers = std::get<RangeBounds<std::int64_t>>(range.bounded_range->bounds);
+        const auto& integers = std::get<RangeBounds<std::int64_t>>(range.bounded_range()->bounds);
         const auto bounded = value.unsigned_literal ? static_cast<std::int64_t>(*value.unsigned_literal) :
             value.i64_literal ? *value.i64_literal :
             value.i16_literal ? static_cast<std::int64_t>(*value.i16_literal) :
@@ -1406,7 +1406,7 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         return check_float_method(e, scope, recv_val);
     if (recv_val.kind == Kind::Slice)
         return check_slice_method(e, scope, recv_val);
-    if (recv_val.kind == Kind::Struct && recv_val.structure->vector_element &&
+    if (recv_val.kind == Kind::Struct && recv_val.structure->is_vector() &&
         (name == "len" || name == "is_empty" || name == "push" || name == "pop" || name == "clear" ||
          name == "remove" || name == "swap_remove" || name == "retain" || name == "map" || name == "filter" ||
          name == "fold" || name == "any" || name == "all" || name == "clone"))
@@ -1423,7 +1423,7 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         if (receiver.is_cell_ref())
             fail(e.pos, "E_TYPE", "a shared Cell reference supports only .get(), .set() and .replace()");
     }
-    if (target_type.kind == Kind::Struct && target_type.structure->sync_kind != StructInfo::SyncKind::None) {
+    if (target_type.kind == Kind::Struct && target_type.structure->is_sync()) {
         return check_sync_method(e, scope, receiver, target_type, shared_owner);
     }
     if (selected) {
@@ -1847,8 +1847,8 @@ void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context
     }
     if (!is_owned(t) || (t.kind == Kind::Text && t.owned_text) || is_arc(t)) return;
     if (t.kind == Kind::Struct && t.structure) {
-        if (t.structure->vector_element) {
-            check_cloneable_type(*t.structure->vector_element, pos, phi_context);
+        if (const Type* vec_elem = t.structure->vector_element()) {
+            check_cloneable_type(*vec_elem, pos, phi_context);
             return;
         }
         if (is_option(t)) {
@@ -1948,7 +1948,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
     ExprInfo info;
     if (e.text == "clone") {
         require_arity(e, ".clone", 0, e.args.size() - 1);
-        check_cloneable_type(*vector.structure->vector_element, e.pos);
+        check_cloneable_type(*vector.structure->vector_element(), e.pos);
         info.method = Method::VecClone;
         info.type = struct_type(*vector.structure);
         return record(e, std::move(info));
@@ -1967,7 +1967,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
     }
     if (e.text == "any" || e.text == "all") {
         require_arity(e, "." + e.text, 1, e.args.size() - 1);
-        const Type& element = *vector.structure->vector_element;
+        const Type& element = *vector.structure->vector_element();
         if (is_owned(element))
             fail(e.pos, "E_MOVE", "Vec." + e.text + " currently requires a Copy element type");
         const auto& argument = e.args[1];
@@ -1988,7 +1988,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
     }
     if (e.text == "fold") {
         require_arity(e, ".fold", 2, e.args.size() - 1);
-        const Type& element = *vector.structure->vector_element;
+        const Type& element = *vector.structure->vector_element();
         if (is_owned(element))
             fail(e.pos, "E_MOVE", "Vec.fold currently requires a Copy element type");
         const Type init_type = check_expr(e.args[1], scope, element.kind == Kind::Int32);
@@ -2017,7 +2017,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
     if (e.text == "map" || e.text == "filter") {
         const bool is_filter = e.text == "filter";
         require_arity(e, "." + e.text, 1, e.args.size() - 1);
-        const Type& element = *vector.structure->vector_element;
+        const Type& element = *vector.structure->vector_element();
         if (is_owned(element))
             fail(e.pos, "E_MOVE", "Vec." + e.text + " currently requires a Copy element type");
         const auto& argument = e.args[1];
@@ -2073,7 +2073,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
         fail(target.pos, "E_TYPE", "Vec." + e.text + " requires a named var or a field of a named var");
     if (in_contract_ && predicate_outer_->find(root.text) == binding)
         fail(target.pos, "E_TYPE", "a contract or assert predicate cannot change an enclosing Vec");
-    const Type& element = *vector.structure->vector_element;
+    const Type& element = *vector.structure->vector_element();
     note_drops(element, e.pos);
     if (pop) {
         if (!storable_option_payload(element))
@@ -2141,9 +2141,9 @@ Type Checker::check_await(const Expr& e, const Scope& scope) {
     require_task_context(e.pos, "`.await`");
     const Expr& operand = e.args[0];
     const Type t = check_operand(operand, scope);
-    if (t.kind == Kind::Struct && t.structure->owned_future) {
+    if (t.kind == Kind::Struct && t.structure->owned_future()) {
         ExprInfo awaited;
-        awaited.closure = t.structure->owned_future;
+        awaited.closure = t.structure->owned_future();
         awaited.callee = &awaited.closure->body;
         awaited.type = analysis_.signatures.at(awaited.callee).result;
         note_call(*awaited.callee, e.pos, "awaited async move block");
@@ -2226,8 +2226,8 @@ Type Checker::check_timeout(const Expr& e, const Scope& scope) {
 Type Checker::check_sync_method(const Expr& e, const Scope& scope, const Type& receiver,
                                     const Type& target_type, bool shared_owner) {
     const std::string& name = e.text;
-    const auto sk = target_type.structure->sync_kind;
-    const Type& payload = *target_type.structure->sync_payload;
+    const auto sk = target_type.structure->sync_kind();
+    const Type& payload = *target_type.structure->sync_payload();
     ExprInfo info;
     info.arc_receiver = shared_owner;
     const auto reject_pure_lock = [&](const char* what) {
@@ -2235,8 +2235,8 @@ Type Checker::check_sync_method(const Expr& e, const Scope& scope, const Type& r
         if (in_contract_) fail(e.pos, "E_TYPE", std::string("a contract or assert predicate cannot ") + what);
         if (current_function_) cell_writes_.insert(current_function_);
     };
-    if (sk == StructInfo::SyncKind::Mutex || sk == StructInfo::SyncKind::RwLock) {
-        const bool is_mtx = sk == StructInfo::SyncKind::Mutex;
+    if (sk == SyncKind::Mutex || sk == SyncKind::RwLock) {
+        const bool is_mtx = sk == SyncKind::Mutex;
         if (name == "is_poisoned" || name == "clear_poison" || name == "into_inner") {
             require_arity(e, "." + name, 0, e.args.size() - 1);
             if (name == "is_poisoned") {
@@ -2286,7 +2286,7 @@ Type Checker::check_sync_method(const Expr& e, const Scope& scope, const Type& r
         require_arity(e, ".get", 0, e.args.size() - 1);
         if (is_owned(payload)) {
             fail(e.pos, "E_MOVE",
-                 sk == StructInfo::SyncKind::RwLockReadGuard
+                 sk == SyncKind::RwLockReadGuard
                      ? "cannot copy move-only " + type_text(payload) + " out of RwLockReadGuard"
                      : "cannot copy move-only " + type_text(payload) + " from a lock guard; use .replace(...)");
         }
@@ -2295,7 +2295,7 @@ Type Checker::check_sync_method(const Expr& e, const Scope& scope, const Type& r
         return record(e, std::move(info));
     }
     if (name == "set" || name == "replace") {
-        if (sk == StructInfo::SyncKind::RwLockReadGuard)
+        if (sk == SyncKind::RwLockReadGuard)
             fail(e.pos, "E_BORROW", "cannot mutate through an RwLockReadGuard");
         require_arity(e, "." + name, 1, e.args.size() - 1);
         reject_pure_lock("modify a lock guard");
@@ -2484,14 +2484,14 @@ bool Checker::eval_send_sync(const Type& t, bool want_sync, SendSyncMemo& memo) 
             return true;
         }
 
-        if (t.structure->sync_kind == StructInfo::SyncKind::Mutex) {
-            return eval_send_sync(*t.structure->sync_payload, false, memo);
+        if (t.structure->sync_kind() == SyncKind::Mutex) {
+            return eval_send_sync(*t.structure->sync_payload(), false, memo);
         }
-        if (t.structure->sync_kind == StructInfo::SyncKind::RwLock) {
-            return eval_send_sync(*t.structure->sync_payload, false, memo) &&
-                   (!want_sync || eval_send_sync(*t.structure->sync_payload, true, memo));
+        if (t.structure->sync_kind() == SyncKind::RwLock) {
+            return eval_send_sync(*t.structure->sync_payload(), false, memo) &&
+                   (!want_sync || eval_send_sync(*t.structure->sync_payload(), true, memo));
         }
-        if (t.structure->arc) {
+        if (t.structure->is_arc()) {
             if (!t.structure->fields.empty()) {
                 const Type& payload = t.structure->fields.front();
                 return eval_send_sync(payload, false, memo) &&
@@ -2499,8 +2499,8 @@ bool Checker::eval_send_sync(const Type& t, bool want_sync, SendSyncMemo& memo) 
             }
             return true;
         }
-        if (t.structure->vector_element) {
-            return eval_send_sync(*t.structure->vector_element, want_sync, memo);
+        if (const Type* vec_elem = t.structure->vector_element()) {
+            return eval_send_sync(*vec_elem, want_sync, memo);
         }
         for (const auto& field : t.structure->fields) {
             if (!eval_send_sync(field, want_sync, memo)) return false;

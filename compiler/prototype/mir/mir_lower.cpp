@@ -18,7 +18,7 @@ namespace {
 // 값의 정적 표시 접미사: 수량이면 그 단위, 아니면 빈 값이다.
 std::string unit_suffix(const detail::Type& raw) {
     const detail::Type& type = raw.referent();
-    const auto& unit = type.kind == detail::Kind::RangeValue ? type.structure->bounded_range->base.unit : type.unit;
+    const auto& unit = type.kind == detail::Kind::RangeValue ? type.structure->bounded_range()->base.unit : type.unit;
     if (!unit.symbols.empty()) return unit_text(unit);
     return {};
 }
@@ -152,7 +152,7 @@ public:
                     const auto [it, fresh] = results_.try_emplace(shape, module_.structures.size());
                     return {it->second, fresh};
                 }
-                if (info.tuple) {
+                if (info.is_tuple()) {
                     std::vector<FieldKey> fields;
                     fields.reserve(info.fields.size());
                     for (const auto& field : info.fields)
@@ -166,30 +166,30 @@ public:
             if (added) {
                 module_.structures.emplace_back();
                 StructShape layout;
-                layout.is_tuple = info.tuple;
-                layout.is_closure = type.kind == Kind::Closure || info.owned_future != nullptr;
-                if (!info.tuple && info.decl) layout.name = info.decl->name;
-                layout.is_arc = info.arc;
+                layout.is_tuple = info.is_tuple();
+                layout.is_closure = type.kind == Kind::Closure || info.owned_future() != nullptr;
+                if (!info.is_tuple() && info.decl) layout.name = info.decl->name;
+                layout.is_arc = info.is_arc();
                 layout.repr_c = info.repr_c;
-                switch (info.sync_kind) {
-                case detail::StructInfo::SyncKind::None: layout.sync_kind = StructShape::SyncKind::None; break;
-                case detail::StructInfo::SyncKind::Mutex: layout.sync_kind = StructShape::SyncKind::Mutex; break;
-                case detail::StructInfo::SyncKind::MutexGuard:
+                switch (info.sync_kind()) {
+                case detail::SyncKind::None: layout.sync_kind = StructShape::SyncKind::None; break;
+                case detail::SyncKind::Mutex: layout.sync_kind = StructShape::SyncKind::Mutex; break;
+                case detail::SyncKind::MutexGuard:
                     layout.sync_kind = StructShape::SyncKind::MutexGuard;
                     break;
-                case detail::StructInfo::SyncKind::RwLock: layout.sync_kind = StructShape::SyncKind::RwLock; break;
-                case detail::StructInfo::SyncKind::RwLockReadGuard:
+                case detail::SyncKind::RwLock: layout.sync_kind = StructShape::SyncKind::RwLock; break;
+                case detail::SyncKind::RwLockReadGuard:
                     layout.sync_kind = StructShape::SyncKind::RwLockReadGuard;
                     break;
-                case detail::StructInfo::SyncKind::RwLockWriteGuard:
+                case detail::SyncKind::RwLockWriteGuard:
                     layout.sync_kind = StructShape::SyncKind::RwLockWriteGuard;
                     break;
                 }
-                if (info.sync_payload) layout.sync_payload = lower(*info.sync_payload, pos);
-                if (info.vector_element) {
-                    layout.vector_element = lower(*info.vector_element, pos);
-                    layout.vector_element_unit = unit_suffix(*info.vector_element);
-                    layout.vector_element_protected = detail::is_protected_type(*info.vector_element);
+                if (const detail::Type* sp = info.sync_payload()) layout.sync_payload = lower(*sp, pos);
+                if (const detail::Type* vec_elem = info.vector_element()) {
+                    layout.vector_element = lower(*vec_elem, pos);
+                    layout.vector_element_unit = unit_suffix(*vec_elem);
+                    layout.vector_element_protected = detail::is_protected_type(*vec_elem);
                 }
                 for (Index i = 0; i < info.fields.size(); ++i) {
                     const Position fpos =
@@ -818,7 +818,7 @@ private:
             const detail::Type& seq_val = sequence.referent();
             const detail::Type* element =
                 is_slice ? seq_val.element.get()
-                         : (shared ? &*seq_val.structure->vector_element : seq_val.element.get());
+                         : (shared ? seq_val.structure->vector_element() : seq_val.element.get());
             const Type element_type = range ? Type(Type::I32) : types_.lower(*element, e.pos);
             // 소유 반복에서는 바인딩 슬롯이 임시 원소보다 오래 살아야 한다.
             const bool borrowed_elements = shared || is_slice;
@@ -1067,7 +1067,7 @@ private:
         const Index out_vec = slot(out_vec_type);
         append(Op::MakeStruct, e.pos, out_vec, {});
         const auto& mapper = *info.closure;
-        const Type in_elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
+        const Type in_elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
         const Type out_elem = types_.lower(analysis_.signatures.at(&mapper.body).result, e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
@@ -1130,16 +1130,16 @@ private:
             copy(out, src_slot, pos);
             return out;
         }
-        if (type.kind == detail::Kind::Struct && type.structure && type.structure->arc) {
+        if (type.kind == detail::Kind::Struct && type.structure && type.structure->is_arc()) {
             const Index out = slot(types_.lower(type, pos));
             append(Op::ArcClone, pos, out, {src_slot});
             return out;
         }
-        if (type.kind == detail::Kind::Struct && type.structure && type.structure->vector_element) {
+        if (type.kind == detail::Kind::Struct && type.structure && type.structure->vector_element()) {
             const Type vec_type = types_.lower(type, pos);
             const Index out_vec = slot(vec_type);
             append(Op::MakeStruct, pos, out_vec, {});
-            const auto& elem_type = *type.structure->vector_element;
+            const auto& elem_type = *type.structure->vector_element();
             const Type elem_mir = types_.lower(elem_type, pos);
             const Index index = slot(Type::I32);
             const Index one = slot(Type::I32);
@@ -1220,7 +1220,7 @@ private:
         const Index out_vec = slot(out_vec_type);
         append(Op::MakeStruct, e.pos, out_vec, {});
         const auto& predicate = *info.closure;
-        const Type elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
+        const Type elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
         const Index end = slot(Type::I32);
@@ -1468,7 +1468,7 @@ private:
         const Index one = integer(Type::I32, 1, e.pos);
         const Index last = slot(Type::I32);
         fn_.code[append(Op::Binary, e.pos, last, {len, one})].text = "-";
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
+        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
         const Index removed = slot(elem_type);
         append(Op::VecRemove, e.pos, removed, {vector, last});
         const Index some_val = make_variant(result_type, 0, {removed}, e.pos);
@@ -1612,7 +1612,7 @@ private:
                     if (!live_) return none;
                     const auto& seq = analysis_.exprs.at(&step.args.front()).type.referent();
                     const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
-                                    : (seq.kind == detail::Kind::Struct && seq.structure->vector_element
+                                    : (seq.kind == detail::Kind::Struct && seq.structure->is_vector()
                                            ? Op::VecIndex
                                            : Op::IndexArray);
                     append(get_op, step.pos, next_slot, {containers[k], indices[k]});
@@ -1635,7 +1635,7 @@ private:
                         append(Op::SliceSet, step.pos, none, {containers[k], indices[k], written});
                         break;
                     }
-                    if (seq.kind == detail::Kind::Struct && seq.structure->vector_element) {
+                    if (seq.kind == detail::Kind::Struct && seq.structure->is_vector()) {
                         append(Op::VecSet, step.pos, none, {containers[k], indices[k], written});
                         break;
                     }
@@ -1660,7 +1660,7 @@ private:
                     } else {
                         const auto& seq = analysis_.exprs.at(&step.args.front()).type.referent();
                         const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
-                                        : (seq.kind == detail::Kind::Struct && seq.structure->vector_element
+                                        : (seq.kind == detail::Kind::Struct && seq.structure->is_vector()
                                                ? Op::VecIndex
                                                : Op::IndexArray);
                         append(get_op, step.pos, next_slot, {cur, indices[k]});
@@ -1712,7 +1712,7 @@ private:
     Index vector_clear(const Expr& e, Scope& scope) {
         const Index vector = expression(e.args.front(), scope, true);
         if (!live_) return none;
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
+        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
         const Index zero = integer(Type::I32, 0, e.pos);
         const Index one = integer(Type::I32, 1, e.pos);
         const Index head = fn_.code.size();
@@ -1740,7 +1740,7 @@ private:
         const Index acc = slot(acc_type);
         copy(acc, init_val, e.pos);
         const auto& cb = *info.closure;
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
+        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
         const Index end = slot(Type::I32);
@@ -1780,7 +1780,7 @@ private:
         const Index res = slot(Type::Bool);
         fn_.code[append(Op::Boolean, e.pos, res)].integer = !is_any ? 1 : 0;
         const auto& predicate = *info.closure;
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
+        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
         const Index end = slot(Type::I32);
@@ -2611,8 +2611,8 @@ private:
         if (meta.builtin == B::BoundedRangeNew) {
             // 함수 반환처럼 이탈하는 인자는 범위 검사보다 먼저 실행한다.
             if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
-            const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
-            return checked_range(e, scope, type, &*range);
+            const auto* range = detail::result_success_type(*meta.type.structure).structure->bounded_range();
+            return checked_range(e, scope, type, range);
         }
         if (meta.builtin == B::CodeParse) {
             if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
@@ -2621,7 +2621,7 @@ private:
         }
         if (meta.builtin == B::BoundedRangeFromStr) {
             if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
-            const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
+            const auto* range = detail::result_success_type(*meta.type.structure).structure->bounded_range();
             return bounded_range_from_str(e, scope, type, *range);
         }
         if (meta.unit_result_argument) {
@@ -2735,7 +2735,7 @@ private:
                         if (!live_) return none;
                         const auto& seq = analysis_.exprs.at(&step.args.front()).type.referent();
                         const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
-                            : ((seq.kind == detail::Kind::Struct && seq.structure->vector_element)
+                            : ((seq.kind == detail::Kind::Struct && seq.structure->is_vector())
                                 ? Op::VecIndex : Op::IndexArray);
                         append(get_op, step.pos, next_slot, {containers[k], indices[k]});
                     }
@@ -2749,7 +2749,7 @@ private:
                     left = slot(bound, true);
                     const auto& seq = analysis_.exprs.at(&target.args.front()).type.referent();
                     const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
-                        : ((seq.kind == detail::Kind::Struct && seq.structure->vector_element)
+                        : ((seq.kind == detail::Kind::Struct && seq.structure->is_vector())
                             ? Op::VecIndex : Op::IndexArray);
                     append(get_op, target.pos, left, {containers[leaf], indices[leaf]});
                 }
@@ -2773,7 +2773,7 @@ private:
                         append(Op::SliceSet, step.pos, none, {containers[k], indices[k], written});
                         break;
                     }
-                    if (seq.kind == detail::Kind::Struct && seq.structure->vector_element) {
+                    if (seq.kind == detail::Kind::Struct && seq.structure->is_vector()) {
                         append(Op::VecSet, step.pos, none, {containers[k], indices[k], written});
                         break;
                     }
@@ -3053,7 +3053,7 @@ private:
             if (!live_) return none;
             if (n == 0 && meta.arc_receiver) {
                 const detail::Type* inside = &analysis_.exprs.at(&e.args.front()).type.referent();
-                while (inside->kind == detail::Kind::Struct && inside->structure->arc) {
+                while (inside->kind == detail::Kind::Struct && inside->structure->is_arc()) {
                     const Index box = slot(fn_.slots.at(value), true);
                     append(Op::ArcBorrow, e.pos, box, {value});
                     inside = &inside->structure->fields.front().referent();
@@ -3111,7 +3111,7 @@ private:
         } else if (e.kind == K::Index) {
             const auto& sequence = analysis_.exprs.at(&e.args.front()).type.referent();
             op = sequence.kind == detail::Kind::Slice ? Op::SliceIndex
-                : (sequence.kind == detail::Kind::Struct && sequence.structure->vector_element ? Op::VecIndex : Op::IndexArray);
+                : (sequence.kind == detail::Kind::Struct && sequence.structure->is_vector() ? Op::VecIndex : Op::IndexArray);
         } else if (e.kind == K::Binary &&
                    analysis_.exprs.at(&e.args.front()).type.kind == detail::Kind::Affine) {
             // `transform * point`이며, 정적 왼쪽 피연산자 타입으로 선택된다. 두
@@ -3357,10 +3357,10 @@ void collect_param_ranges(const detail::Signature& sig, Function& fn) {
     for (Index i = 0; i < count; ++i) {
         const auto& param = sig.params[i];
         if (param.is_borrowed_value() ||
-            param.kind != detail::Kind::RangeValue || !param.structure || !param.structure->bounded_range) {
+            param.kind != detail::Kind::RangeValue || !param.structure || !param.structure->bounded_range()) {
             continue;
         }
-        const auto& br = *param.structure->bounded_range;
+        const auto& br = *param.structure->bounded_range();
         if (const auto* ib = std::get_if<detail::RangeBounds<std::int64_t>>(&br.bounds)) {
             int bits = 0;
             bool is_signed = true;
