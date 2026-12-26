@@ -614,11 +614,11 @@ Conditions that indicate a program bug halt execution with a **panic** rather th
 | `i32` overflow, division or remainder by zero (`/` / `%`) | The operator |
 | Floating-point division by zero, or floating-point arithmetic producing infinity or NaN | The operator |
 | Array or `Vec` index out of bounds | Opening bracket |
-| Nested call depth exceeds `256` frames (`288` with destructor unwind reserve) | The call expression |
+| Nested call depth exceeds the engine stack limit (`256` frames / `288` with destructor reserve in AST, MIR VM, and REPL; OS thread stack guard or `SALUS_CALL_LIMIT` in compiled native executables) | The call expression |
 | `assert(condition)` is false | `assert` |
 | `pre`/`post` contract violation | The contract line |
 
-All three engines enforce a nested call depth limit of **`256`** frames including the entry frame (`call_limit`), plus **`32`** reserved cleanup frames (`cleanup_call_reserve`, up to `288` total) so destructors can still run cleanly while unwinding. On panic, destructors of live values run in reverse order before exiting. Use `salus test --engines=both` to verify that all three engines report the same location and cleanup order.
+The AST interpreter, MIR VM, and native REPL enforce a nested call depth limit of **`256`** frames including the entry frame (`call_limit`), plus **`32`** reserved cleanup frames (`cleanup_call_reserve`, up to `288` total) so destructors can still run cleanly while unwinding. Compiled native executables are not artificially capped at `256` calls and instead enforce a target OS thread stack guard (reporting `E_RUNTIME` stack overflow while unwinding live destructors), while honoring `SALUS_CALL_LIMIT=<N>` when an explicit call-count bound or interpreter parity boundary is needed. On panic, destructors of live values run in reverse order before exiting. Use `salus test --engines=both` to verify that all three engines report the same location and cleanup order.
 
 ## Summary: What Is Caught and When
 

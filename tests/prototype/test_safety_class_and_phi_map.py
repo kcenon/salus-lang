@@ -975,11 +975,11 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
             self.assertNotEqual(res_push.returncode, 0)
             self.assertIn("[E_PROFILE]", res_push.stderr)
 
-            # Implicit heap boxing in LLVM (array > 256 bytes cannot be unboxed) must fail codegen in Class C.
+            # Implicit heap boxing in LLVM (array > 8192 bytes cannot be unboxed) must fail codegen in Class C.
             oversized_src = self.write_case(
                 tmp,
                 "oversized_array.sal",
-                "#![safety_class(C)]\nmodule m;\nfn main() { let a = [7; 128]; io::println(a[0]); }\n",
+                "#![safety_class(C)]\nmodule m;\nfn main() { let a = [7; 2049]; io::println(a[0]); }\n",
             )
             res_oversized = self.run_salus("emit-llvm", str(oversized_src))
             self.assertNotEqual(res_oversized.returncode, 0)
@@ -1063,14 +1063,14 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 (
                     "boxed_array.sal",
                     "#![safety_class(C)]\nmodule c.boxed_arr;\n"
-                    "fn main() { let a = [7; 128]; io::println(a[0]); }\n",
+                    "fn main() { let a = [7; 2049]; io::println(a[0]); }\n",
                     "boxed array",
                 ),
                 (
                     "boxed_struct.sal",
                     "#![safety_class(C)]\nmodule c.boxed_obj;\n"
-                    "struct Big { a: [i64; 140]; }\n"
-                    "fn main() { let b = Big { a: [1; 140] }; io::println(b.a[0]); }\n",
+                    "struct Big { a: [i64; 1025]; }\n"
+                    "fn main() { let b = Big { a: [1; 1025] }; io::println(b.a[0]); }\n",
                     "boxed object",
                 ),
                 (
@@ -1125,6 +1125,66 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "}\n",
             )
             self.assert_three_engines(ok_src, "7\n9\n")
+
+    def test_safety_class_c_unboxed_raii_and_stack_arrays(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            raii_src = self.write_case(
+                tmp,
+                "class_c_raii.sal",
+                "#![safety_class(C)]\nmodule c.raii;\n"
+                "struct Leaf {\n"
+                "    id: i32;\n"
+                "    ~Leaf() { io::println(self.id); }\n"
+                "}\n"
+                "struct Pair {\n"
+                "    a: Leaf;\n"
+                "    b: Leaf;\n"
+                "    ~Pair() { io::println(100); }\n"
+                "}\n"
+                "enum ErrUnused { Bad(Leaf) }\n"
+                "fn make_res(ok: bool) -> Result<Leaf, ErrUnused> {\n"
+                "    if ok { Ok(Leaf { id: 42 }) } else { Err(ErrUnused::Bad(Leaf { id: 9 })) }\n"
+                "}\n"
+                "fn check_cond(move_first: bool, a: Leaf, b: Leaf) -> i32 {\n"
+                "    let picked = if move_first { a } else { b };\n"
+                "    picked.id\n"
+                "}\n"
+                "fn propagate(ok: bool) -> Result<i32, ErrUnused> {\n"
+                "    let l = make_res(ok)?;\n"
+                "    Ok(l.id)\n"
+                "}\n"
+                "fn sum_buf(buf: &[i32]) -> i32 { buf[0] + buf[99] }\n"
+                "fn main() {\n"
+                "    let arr: [i32; 100] = [5; 100];\n"
+                "    let arr128: [i32; 128] = [7; 128];\n"
+                "    io::println(sum_buf(&arr) + arr128[127]);\n"
+                "    { let _p = Pair { a: Leaf { id: 1 }, b: Leaf { id: 2 } }; }\n"
+                "    io::println(check_cond(true, Leaf { id: 11 }, Leaf { id: 22 }));\n"
+                "    if let Ok(v) = propagate(true) { io::println(v); }\n"
+                "    if let Err(ErrUnused::Bad(e)) = propagate(false) { io::println(e.id); }\n"
+                "}\n",
+            )
+            expected = "17\n100\n2\n1\n11\n22\n11\n42\n42\n9\n9\n"
+            self.assert_three_engines(raii_src, expected)
+
+            rel_ir = self.run_salus("emit-llvm", "--release", str(raii_src))
+            self.assertEqual(rel_ir.returncode, 0, rel_ir.stderr)
+            for forbidden in ("@salus_owned_new", "@salus_owned_cell", "@salus_owned_drop"):
+                self.assertNotIn(forbidden, rel_ir.stdout)
+            self.assertIn("getelementptr inbounds", rel_ir.stdout)
+
+            rel_bin = tmp / "class_c_raii_rel"
+            rb = self.run_salus("build", "--release", "-o", str(rel_bin), str(raii_src))
+            self.assertEqual(rb.returncode, 0, rb.stderr)
+            rr = subprocess.run([str(rel_bin)], capture_output=True, text=True, timeout=30)
+            self.assertEqual((rr.returncode, rr.stdout, rr.stderr), (0, expected, ""))
+
+            san_bin = tmp / "class_c_raii_san"
+            sb = self.run_salus("build", "--sanitize-native", "-o", str(san_bin), str(raii_src))
+            self.assertEqual(sb.returncode, 0, sb.stderr)
+            sr = subprocess.run([str(san_bin)], capture_output=True, text=True, timeout=30)
+            self.assertEqual((sr.returncode, sr.stdout, sr.stderr), (0, expected, ""))
 
     def test_pre_typecheck_profile_bans_repl_boxing_and_emit_llvm_release(self):
         def run_repl(args, input_text):
@@ -1252,7 +1312,7 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "module c.closure_box;\n"
                 "fn main() {\n"
                 "    let f = |x: i32| -> i32 {\n"
-                "        let a: [i32; 128] = [x; 128];\n"
+                "        let a: [i32; 2049] = [x; 2049];\n"
                 "        a[0]\n"
                 "    };\n"
                 "    io::println(f(7));\n"
@@ -1317,7 +1377,7 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                     "#![safety_class(C)]\n"
                     "module c.init_gen_default;\n"
                     "#[init]\n"
-                    "fn init_bad<T>(x: T, pad: [i32; 128] = [0; 128]) -> T {\n"
+                    "fn init_bad<T>(x: T, pad: [i32; 2049] = [0; 2049]) -> T {\n"
                     "    let _p = pad;\n"
                     "    x\n"
                     "}\n"
@@ -1359,13 +1419,13 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "repl_class_c_box.sal",
                 "#![safety_class(C)]\n"
                 "module repl.class_c_box;\n"
-                "struct BigC { a: [i64; 140]; }\n"
+                "struct BigC { a: [i64; 1025]; }\n"
                 "#[req(\"REQ-C-GEN\")]\n"
-                "export fn make_box<T>(x: T) -> [T; 128] { [x; 128] }\n"
+                "export fn make_box<T>(x: T) -> [T; 2049] { [x; 2049] }\n"
                 "#[req(\"REQ-C-DEF\")]\n"
-                "export fn with_big_default<T>(x: T, pad: [i32; 128] = [0; 128]) -> T { x }\n"
+                "export fn with_big_default<T>(x: T, pad: [i32; 2049] = [0; 2049]) -> T { x }\n"
                 "#[req(\"REQ-C-STR\")]\n"
-                "export fn label<T>(x: T) -> str { let _a = [x; 128]; \"ok\" }\n"
+                "export fn label<T>(x: T) -> str { let _a = [x; 2049]; \"ok\" }\n"
                 "#[req(\"REQ-C-OK\")]\n"
                 "export fn inc(x: i32) -> i32 { x + 1 }\n",
             )
@@ -1379,8 +1439,8 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 r_box = run_repl(
                     [*engine_args, str(repl_c)],
                     "let small: [i32; 4] = [7; 4]\n"
-                    "let arr = [7; 128]\n"
-                    "let big = BigC { a: [1; 140] }\n"
+                    "let arr = [7; 2049]\n"
+                    "let big = BigC { a: [1; 1025] }\n"
                     "let gen = make_box::<i32>(7)\n"
                     "let gen2 = make_box::<i32>(7)\n"
                     "let gd = with_big_default::<i32>(7)\n"
@@ -1406,7 +1466,7 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "module repl.class_c_dtor;\n"
                 "struct Guard<T> {\n"
                 "    value: T;\n"
-                "    ~Guard() { let _a = [0; 128]; }\n"
+                "    ~Guard() { let _a = [0; 2049]; }\n"
                 "}\n"
                 "#[req(\"REQ-C-ANS\")]\n"
                 "export fn answer<T>(x: i32) -> i32 { x }\n"
@@ -1461,7 +1521,7 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "module repl.class_c_res_wrap;\n"
                 "#[req(\"REQ-C-RES\")]\n"
                 "export fn result_of<T>(x: T) -> Result<_> {\n"
-                "    let _a = [0; 128];\n"
+                "    let _a = [0; 2049];\n"
                 "    if x == x { Ok(x) } else { Err(Error::OutOfRange(0, 0, 0)) }\n"
                 "}\n"
                 "#[req(\"REQ-C-OK\")]\n"
@@ -1487,7 +1547,7 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "module repl.class_c_alias_box;\n"
                 "struct Guard<T> {\n"
                 "    value: T;\n"
-                "    ~Guard() { let _a = [0; 128]; }\n"
+                "    ~Guard() { let _a = [0; 2049]; }\n"
                 "}\n"
                 "type Alias = Guard<i32>;\n"
                 "#[req(\"REQ-C-ANS\")]\n"

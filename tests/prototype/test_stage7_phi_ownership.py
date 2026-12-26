@@ -903,7 +903,7 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 """
                 #![safety_class(C)]
                 module c_opt_box;
-                fn bad(p: Phi<Option<[i32; 65]>>) { let _ = p.clone(); }
+                fn bad(p: Phi<Option<[i32; 2049]>>) { let _ = p.clone(); }
                 fn main() {}
                 """,
             ),
@@ -913,13 +913,12 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 """
                 #![safety_class(C)]
                 module c_box_i32;
-                fn make9(v: i32) -> [Phi<i32>; 9] {
-                    [Phi::new(v), Phi::new(v), Phi::new(v), Phi::new(v), Phi::new(v),
-                     Phi::new(v), Phi::new(v), Phi::new(v), Phi::new(v)]
+                fn make6(v: i32) -> [Phi<i32>; 6] {
+                    [Phi::new(v), Phi::new(v), Phi::new(v), Phi::new(v), Phi::new(v), Phi::new(v)]
                 }
-                fn bad(grid: [[Phi<i32>; 9]; 8]) {
+                fn bad(grid: [[Phi<i32>; 6]; 342]) {
                     var local = grid;
-                    local[0] = make9(9);
+                    local[0] = make6(9);
                 }
                 fn main() {}
                 """,
@@ -930,12 +929,12 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 """
                 #![safety_class(C)]
                 module c_box_str;
-                fn make5() -> [Phi<str>; 5] {
-                    [Phi::new("a"), Phi::new("b"), Phi::new("c"), Phi::new("d"), Phi::new("e")]
+                fn make3() -> [Phi<str>; 3] {
+                    [Phi::new("a"), Phi::new("b"), Phi::new("c")]
                 }
-                fn bad(grid: [[Phi<str>; 5]; 7]) {
+                fn bad(grid: [[Phi<str>; 3]; 342]) {
                     var local = grid;
-                    local[0] = make5();
+                    local[0] = make3();
                 }
                 fn main() {}
                 """,

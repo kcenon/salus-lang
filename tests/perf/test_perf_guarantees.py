@@ -47,6 +47,9 @@ def extract_function_bodies(ir_text: str) -> dict[str, list[str]]:
     # 단형화 순서에 따라 같은 명령에 붙은 소스 위치의 메타데이터 번호가 달라진다.
     debug_id = re.compile(r"(!dbg !)\d+\b")
     col_re = re.compile(r"(call void @salus_(?:fail|raise)\(ptr )@\.str\.\d+(, i32 \d+, i32 )\d+(, ptr )@\.str\.\d+(\))")
+    guard_re = re.compile(
+        r"((?:call|invoke) void @salus_check_call(?:_fail)?\(i32 %depth, ptr )@\.str\.\d+(, ptr )@\.str\.\d+(, i32 \d+, i32 )\d+(\))"
+    )
     for line in ir_text.splitlines():
         if line.startswith("define ") and "@salus.fn." in line:
             m = re.search(r"@(salus\.fn\.\d+)", line)
@@ -56,6 +59,7 @@ def extract_function_bodies(ir_text: str) -> dict[str, list[str]]:
             continue
         if current is not None:
             normalized = col_re.sub(r"\g<1>@.str.SRC\g<2>COL\g<3>@.str.MSG\g<4>", line)
+            normalized = guard_re.sub(r"\g<1>@.str.NAME\g<2>@.str.SRC\g<3>COL\g<4>", normalized)
             bodies[current].append(debug_id.sub(r"\g<1>LOC", normalized))
             if line == "}":
                 current = None

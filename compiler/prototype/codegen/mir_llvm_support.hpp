@@ -78,6 +78,7 @@ struct RuntimeUse {
     bool audit_validate = false;
     bool text_equal = false;
     bool assume = false;
+    bool memmove = false;
     bool ffi_fenv = false;
     bool fail = false;
     bool hit = false;
@@ -98,6 +99,7 @@ struct RuntimeUse {
     bool owned_cell = false;
     bool owned_tag = false;
     bool owned_drop = false;
+    bool unboxed_dtor = false;
     bool object_slice = false;
     bool arc = false;
     bool vector_len = false;
@@ -107,6 +109,7 @@ struct RuntimeUse {
     bool vector_retain = false;
     bool raise = false;
     bool check_call = false;
+    bool check_call_fail = false;
     bool try_main = false;
     bool personality = false;
     bool channel_new = false;
