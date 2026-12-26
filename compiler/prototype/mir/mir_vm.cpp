@@ -3090,13 +3090,13 @@ void Machine::step() {
                 fail("panic", inst.pos, err);
             }
         }
-        out_.flush();
-        audit_ << salus::audit_line(reason);
-        audit_.flush();
         std::string sink_err;
         if (!salus::write_structured_audit_sink(is_phi ? "phi_reveal" : "trace_audit", reason, &sink_err)) {
             fail("panic", inst.pos, sink_err);
         }
+        out_.flush();
+        audit_ << salus::audit_line(reason);
+        audit_.flush();
         break;
     }
     case Op::DevBreakpointIf:

@@ -20,6 +20,8 @@ std::string audit_line(std::string_view label);
 const char* validate_phi_reveal_reason(std::string_view reason);
 bool write_structured_audit_sink(std::string_view event_kind, std::string_view detail,
                                  std::string* error = nullptr);
+void set_release_audit_required(bool required) noexcept;
+bool release_audit_required() noexcept;
 
 struct EntryOutcome;
 void report_entry_outcome(EntryOutcome result, std::ostream& audit, std::ostream* trace);

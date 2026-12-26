@@ -553,6 +553,96 @@ fn main() {
                         f"{engine} differed from release on {case_id}: {res[engine]!r} vs {res['release']!r}",
                     )
 
+    def test_release_phi_reveal_fails_closed_without_audit_log(self):
+        import hashlib
+        import json
+
+        sync_src = '''module release_phi_audit;
+fn main() {
+    let p = Phi::new("SYNTHETIC_PHI_SECRET_42");
+    let shown = p.reveal("clinical-review");
+    io::println(shown);
+}
+'''
+        async_src = '''module release_phi_audit_async;
+async fn worker() -> str {
+    let p = Phi::new("SYNTHETIC_PHI_SECRET_42");
+    p.reveal("clinical-review")
+}
+async fn main() {
+    let shown = worker().await;
+    io::println(shown);
+}
+'''
+        trace_only_src = '''module release_trace_only;
+fn main() {
+    trace::audit("step-ok");
+    io::println("done");
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sync_sal = root / "sync_phi.sal"
+            sync_bin = root / "sync_phi_rel"
+            async_sal = root / "async_phi.sal"
+            async_bin = root / "async_phi_rel"
+            trace_sal = root / "trace_only.sal"
+            trace_bin = root / "trace_only_rel"
+            sync_sal.write_text(sync_src, encoding="utf-8")
+            async_sal.write_text(async_src, encoding="utf-8")
+            trace_sal.write_text(trace_only_src, encoding="utf-8")
+
+            for src_path, bin_path in ((sync_sal, sync_bin), (async_sal, async_bin), (trace_sal, trace_bin)):
+                bld = subprocess.run(
+                    [str(SALUS), "build", "--release", "-o", str(bin_path), str(src_path)],
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(bld.returncode, 0, bld.stderr)
+
+            base_env = dict(os.environ)
+            base_env.pop("SALUS_AUDIT_LOG", None)
+            base_env.pop("SALUS_AUDIT_REQUIRED", None)
+
+            for kind, bin_path in (("sync", sync_bin), ("async", async_bin)):
+                for log_val in (None, ""):
+                    with self.subTest(kind=kind, log_val=log_val):
+                        env = dict(base_env)
+                        if log_val is not None:
+                            env["SALUS_AUDIT_LOG"] = log_val
+                        run = subprocess.run([str(bin_path)], env=env, capture_output=True, text=True, timeout=30)
+                        self.assertEqual(run.returncode, 1, f"{kind}: {run.stdout!r} {run.stderr!r}")
+                        self.assertEqual(run.stdout, "", f"{kind}: PHI leaked on stdout: {run.stdout!r}")
+                        self.assertIn("[E_RUNTIME]", run.stderr)
+                        self.assertIn("SALUS_AUDIT_LOG", run.stderr)
+                        self.assertNotIn("SYNTHETIC_PHI_SECRET_42", run.stdout + run.stderr)
+                        self.assertNotIn("audit:clinical-review", run.stderr)
+
+                with self.subTest(kind=kind, audit_log="valid"):
+                    log_path = root / f"{kind}_audit.jsonl"
+                    env = dict(base_env, SALUS_AUDIT_LOG=str(log_path))
+                    run = subprocess.run([str(bin_path)], env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(run.stdout, "SYNTHETIC_PHI_SECRET_42\n")
+                    self.assertIn("audit:clinical-review\n", run.stderr)
+                    lines = log_path.read_text(encoding="utf-8").splitlines()
+                    self.assertEqual(len(lines), 1)
+                    rec = json.loads(lines[0])
+                    self.assertEqual(rec["seq"], 1)
+                    self.assertEqual(rec["event"], "phi_reveal")
+                    self.assertEqual(rec["detail"], "clinical-review")
+                    self.assertEqual(rec["prev"], "0" * 64)
+                    core = json.dumps(
+                        {"seq": rec["seq"], "event": rec["event"], "detail": rec["detail"], "prev": rec["prev"]},
+                        separators=(",", ":"),
+                    )
+                    self.assertEqual(rec["hash"], hashlib.sha256(core.encode("utf-8")).hexdigest())
+
+            # Non-PHI trace::audit in --release must continue working without SALUS_AUDIT_LOG.
+            tr_run = subprocess.run([str(trace_bin)], env=base_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(tr_run.returncode, 0, tr_run.stderr)
+            self.assertEqual(tr_run.stdout, "done\n")
+            self.assertIn("audit:step-ok\n", tr_run.stderr)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
