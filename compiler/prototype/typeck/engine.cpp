@@ -479,6 +479,94 @@ public:
                 }
             }
         }
+
+        std::vector<const detail::StructInfo*> all_structs;
+        auto push_struct = [&](const detail::StructInfo* s) {
+            if (s) all_structs.push_back(s);
+        };
+        for (const auto& [_, info] : analysis.structures) push_struct(&info);
+        for (const auto& [_, e] : analysis.explicit_results) push_struct(&e.info);
+        for (const auto& [_, e] : analysis.options) push_struct(&e.info);
+        for (const auto& [_, e] : analysis.arcs) push_struct(&e.info);
+        for (const auto& [_, e] : analysis.mutexes) push_struct(&e.info);
+        for (const auto& [_, e] : analysis.mutex_guards) push_struct(&e.info);
+        for (const auto& [_, e] : analysis.rwlocks) push_struct(&e.info);
+        for (const auto& [_, e] : analysis.rwlock_read_guards) push_struct(&e.info);
+        for (const auto& [_, e] : analysis.rwlock_write_guards) push_struct(&e.info);
+        for (const auto& [_, instances] : analysis.structure_instances) {
+            for (const auto& entry : instances) push_struct(&entry.second);
+        }
+        for (const auto& [_, e] : analysis.tuples) push_struct(&e.info);
+        for (const auto& s : analysis.local_structures) push_struct(&s->info);
+        for (const auto& [_, e] : analysis.vectors) push_struct(&e.info);
+        for (const auto& cl : analysis.closures) {
+            if (cl) {
+                push_struct(&cl->environment.info);
+                if (cl->future) push_struct(&cl->future->info);
+            }
+        }
+
+        auto check_cell_limit = [&](const detail::Type& member, bool& changed) {
+            const Layout ml = classify(member, false);
+            if (ml.boxed) return;
+            if (ml.size <= 24u && !type_needs_drop(member)) return;
+            if ((member.kind == Kind::Struct || member.kind == Kind::Closure) && member.structure) {
+                if (forced_boxed_structs_.insert(member.structure).second) {
+                    cache_.clear();
+                    changed = true;
+                }
+            } else if (member.kind == Kind::Array) {
+                if (forced_boxed_arrays_.insert(detail::type_identity(member)).second) {
+                    cache_.clear();
+                    changed = true;
+                }
+            }
+        };
+
+        auto walk_boxed_arrays_in_type = [&](auto& self, const detail::Type& t, bool& changed) -> void {
+            if (t.kind == Kind::Array && t.element) {
+                if (classify(t, false).boxed) check_cell_limit(*t.element, changed);
+                self(self, *t.element, changed);
+            } else if ((t.kind == Kind::Struct || t.kind == Kind::Closure) && t.structure &&
+                       struct_visiting_.insert(t.structure).second) {
+                for (const auto& f : t.structure->fields) self(self, f, changed);
+                for (const auto& v : t.structure->variants) {
+                    for (const auto& f : v.fields) self(self, f, changed);
+                }
+                if (t.structure->vector_element) self(self, *t.structure->vector_element, changed);
+                if (t.structure->sync_payload) self(self, *t.structure->sync_payload, changed);
+                struct_visiting_.erase(t.structure);
+            }
+        };
+
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (const detail::StructInfo* s : all_structs) {
+                if (!classify_struct(s).boxed) continue;
+                for (const auto& f : s->fields) check_cell_limit(f, changed);
+                if (s->vector_element) check_cell_limit(*s->vector_element, changed);
+                if (s->sync_payload) check_cell_limit(*s->sync_payload, changed);
+                for (const auto& v : s->variants) {
+                    for (const auto& f : v.fields) check_cell_limit(f, changed);
+                }
+            }
+            for (const detail::StructInfo* s : all_structs) {
+                for (const auto& f : s->fields) walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, f, changed);
+                if (s->vector_element) {
+                    walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, *s->vector_element, changed);
+                }
+                if (s->sync_payload) {
+                    walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, *s->sync_payload, changed);
+                }
+                for (const auto& v : s->variants) {
+                    for (const auto& f : v.fields) walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, f, changed);
+                }
+            }
+            for (const auto& [_, info] : analysis.exprs) {
+                walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, info.type, changed);
+            }
+        }
     }
 
     bool is_boxed(const detail::Type& t, bool in_repr_c = false) {
@@ -494,6 +582,42 @@ private:
 
     static std::size_t align_up(std::size_t offset, std::size_t alignment) {
         return (offset + alignment - 1) & ~(alignment - 1);
+    }
+
+    bool type_needs_drop(const detail::Type& t) {
+        if (t.kind == Kind::Array) {
+            return t.length > 0 && t.element && type_needs_drop(*t.element);
+        }
+        if ((t.kind == Kind::Struct || t.kind == Kind::Closure) && t.structure) {
+            return struct_needs_drop(t.structure);
+        }
+        return false;
+    }
+
+    bool struct_needs_drop(const detail::StructInfo* s) {
+        if (!s) return false;
+        if (s->effective_destructor() != nullptr) return true;
+        if (!drop_visiting_.insert(s).second) return false;
+        bool drop = false;
+        for (const auto& f : s->fields) {
+            if (type_needs_drop(f)) {
+                drop = true;
+                break;
+            }
+        }
+        if (!drop) {
+            for (const auto& v : s->variants) {
+                for (const auto& f : v.fields) {
+                    if (type_needs_drop(f)) {
+                        drop = true;
+                        break;
+                    }
+                }
+                if (drop) break;
+            }
+        }
+        drop_visiting_.erase(s);
+        return drop;
     }
 
     Layout classify_leaf_kind(Kind k, const detail::Type& raw) {
@@ -554,13 +678,13 @@ private:
     }
 
     Layout classify_struct(const detail::StructInfo* s) {
-        if (!s) return {true, 0, 1};
+        if (!s || forced_boxed_structs_.contains(s)) return {true, 0, 1};
         if (const auto it = cache_.find(s); it != cache_.end()) return it->second;
         if (!visiting_.insert(s).second) return {true, 0, 1};
         Layout res{true, 0, 1};
         if (!(s->vector_element || s->arc ||
               s->sync_kind != StructInfo::SyncKind::None ||
-              s->effective_destructor() != nullptr || s->owned_future != nullptr)) {
+              s->owned_future != nullptr)) {
             if (s->variants.empty()) {
                 if (s->fields.empty()) {
                     res = {false, 1, 1};
@@ -577,8 +701,11 @@ private:
                         off = align_up(off, fl.align) + fl.size;
                         max_a = std::max(max_a, fl.align);
                     }
+                    if (s->effective_destructor() != nullptr) {
+                        off = align_up(off, 1) + 1;
+                    }
                     const std::size_t total_sz = align_up(off, max_a);
-                    const std::size_t cap = s->repr_c ? 65536u : 1024u;
+                    const std::size_t cap = s->repr_c ? 65536u : salus::kMaxUnboxedStackBytes;
                     if (ok && total_sz <= cap) res = {false, total_sz, max_a};
                 }
             } else {
@@ -603,7 +730,7 @@ private:
                     max_val = std::max(max_val, val);
                 }
                 const std::size_t total_sz = align_up(max_vsz, max_val);
-                if (ok && total_sz <= 1024u) res = {false, total_sz, max_val};
+                if (ok && total_sz <= salus::kMaxUnboxedStackBytes) res = {false, total_sz, max_val};
             }
         }
         visiting_.erase(s);
@@ -614,12 +741,14 @@ private:
     Layout classify(const detail::Type& t, bool in_repr_c) {
         if (t.kind == Kind::Array) {
             if (t.length <= 0 || !t.element) return {true, 0, 1};
-            const bool arr_repr_c = in_repr_c || repr_c_array_ids_.contains(detail::type_identity(t));
+            if (!in_repr_c && forced_boxed_arrays_.contains(detail::type_identity(t))) {
+                return {true, 0, 1};
+            }
             const Layout elem = classify(*t.element, false);
             if (elem.boxed) return {true, 0, 1};
             const std::size_t stride = align_up(elem.size, elem.align);
             const std::size_t total_sz = stride * static_cast<std::size_t>(t.length);
-            const std::size_t cap = arr_repr_c ? 4096u : 256u;
+            const std::size_t cap = salus::kMaxUnboxedStackBytes;
             if (total_sz > cap) return {true, 0, 1};
             return {false, total_sz, elem.align};
         }
@@ -630,8 +759,12 @@ private:
     }
 
     std::unordered_set<std::string> repr_c_array_ids_;
+    std::unordered_set<const detail::StructInfo*> forced_boxed_structs_;
+    std::unordered_set<std::string> forced_boxed_arrays_;
     std::unordered_map<const detail::StructInfo*, Layout> cache_;
     std::unordered_set<const detail::StructInfo*> visiting_;
+    std::unordered_set<const detail::StructInfo*> drop_visiting_;
+    std::unordered_set<const detail::StructInfo*> struct_visiting_;
 };
 
 char safety_class_of_pos(const Program& program, const Position& pos, std::optional<char> cli_cls) {

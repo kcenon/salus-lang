@@ -78,20 +78,21 @@ class DualEngines(unittest.TestCase):
         built = self.run_command(SALUS, "build", *sanitize, *flags, "-o", self.bin, self.src)
         self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""))
 
-    def compare(self, source, stdout, result, panic=None):
+    def compare(self, source, stdout, result, panic=None, native_env=None):
         self.src.write_text(source, encoding="utf-8")
         ast = self.run_command(SALUS, "run", "--trace-result", self.src)
         expected = (0, stdout, "result " + result + "\n") if panic is None else (1, stdout, panic + "\n")
         self.assertEqual((ast.returncode, ast.stdout, ast.stderr), expected)
         self.build(*TRACE)
         vm = self.run_command(SALUS, "run", "--engine", "mir", *TRACE, self.src)
-        native = self.run_command(self.bin)
+        env = {**os.environ, **native_env} if native_env else None
+        native = self.run_command(self.bin, env=env)
         self.assertEqual((vm.returncode, vm.stdout, vm.stderr), (native.returncode, native.stdout, native.stderr))
         other = "".join(s for s in vm.stderr.splitlines(keepends=True) if not s.startswith("hit "))
         self.assertEqual((vm.returncode, vm.stdout, other), expected)
         return vm.stderr
 
-    def check_effects(self, source, effects, panic=None, schedule=None):
+    def check_effects(self, source, effects, panic=None, schedule=None, native_env=None):
         self.src.write_text(source, encoding="utf-8")
         self.build(*TRACE)
         if panic:
@@ -104,10 +105,11 @@ class DualEngines(unittest.TestCase):
             terminal = "result unit"
         traces = []
         order = ["--schedule", schedule] if schedule else []
-        for command in ([SALUS, "run", "--trace-result", *order, self.src],
-                        [SALUS, "run", "--engine", "mir", *TRACE, *order, self.src], [self.bin, *order]):
+        env = {**os.environ, **native_env} if native_env else None
+        for idx, command in enumerate(([SALUS, "run", "--trace-result", *order, self.src],
+                                       [SALUS, "run", "--engine", "mir", *TRACE, *order, self.src], [self.bin, *order])):
             run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 text=True, cwd=self.dir, timeout=60)
+                                 text=True, cwd=self.dir, env=(env if idx == 2 else None), timeout=60)
             lines = run.stdout.splitlines()
             observed = [line for line in lines if not line.startswith("hit ")]
             self.assertEqual((run.returncode, observed), (int(bool(panic)), [*effects, terminal]))
@@ -1861,7 +1863,13 @@ fn go(n: i32) -> i32 {
 }
 fn main() { io::println(go(254)); }'''
         self.check_effects(source, ["audit:limit"],
-                           ("consume(last)", "recursion limit of 256 nested calls exceeded in `consume`"))
+                           ("consume(last)", "recursion limit of 256 nested calls exceeded in `consume`"),
+                           native_env={"SALUS_CALL_LIMIT": "256"})
+        deep_source = source.replace("go(254)", "go(1000)")
+        self.src.write_text(deep_source, encoding="utf-8")
+        self.build()
+        deep_run = self.run_command(self.bin)
+        self.assertEqual((deep_run.returncode, deep_run.stdout, deep_run.stderr), (0, "1\n", "audit:limit\n"))
 
     def test_array_units_conversions_and_protected_elements(self):
         self.compare((ROOT / "examples/arrays.sal").read_text(), "5 mg\n9 mg\n", "unit")
@@ -2185,7 +2193,7 @@ fn main() {
         self.check_native_lifetime()
 
     def test_native_nested_guard_and_shared_array_allocations_on_return_and_panic(self):
-        source = '''module release;
+        unboxed_source = '''module release;
 struct Leaf { values: [[i32; 2]; 2]; ~Leaf() { assert(self.values[1][0] == 8); } }
 struct Pack { children: [Leaf; 2]; }
 fn consume(p: Pack) { let moved = p.children; BODY }
@@ -2193,9 +2201,30 @@ fn main() {
     let a: [[i32; 2]; 2] = [[8, 9]; 2];
     consume(Pack { children: [Leaf { values: a }, Leaf { values: a }] });
 }'''
+        sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
         for body in ("assert(moved.len() == 2);", "assert(false);"):
-            with self.subTest(body=body):
-                program = source.replace("BODY", body)
+            with self.subTest(kind="unboxed", body=body):
+                program = unboxed_source.replace("BODY", body)
+                diagnostic = f"{self.src}:4:{program.splitlines()[3].index(body) + 1}: [E_RUNTIME] assertion failed"
+                is_panic = body == "assert(false);"
+                self.compare(program, "", "unit", diagnostic if is_panic else None)
+                ir = self.run_command(SALUS, "emit-llvm", *sanitize, self.src)
+                self.assertEqual((ir.returncode, ir.stderr), (0, ""))
+                for sym in ("@salus_owned_new", "@salus_owned_cell", "@salus_owned_drop",
+                            "@salus_array_new", "@salus_array_repeat"):
+                    self.assertNotIn(sym, ir.stdout)
+
+        shared_source = '''module release;
+struct Leaf { values: [[i32; 2]; 1025]; ~Leaf() { assert(self.values[1024][0] == 8); } }
+struct Pack { children: [Leaf; 2]; }
+fn consume(p: Pack) { let moved = p.children; BODY }
+fn main() {
+    let a: [[i32; 2]; 1025] = [[8, 9]; 1025];
+    consume(Pack { children: [Leaf { values: a }, Leaf { values: a }] });
+}'''
+        for body in ("assert(moved.len() == 2);", "assert(false);"):
+            with self.subTest(kind="shared-cow", body=body):
+                program = shared_source.replace("BODY", body)
                 diagnostic = f"{self.src}:4:{program.splitlines()[3].index(body) + 1}: [E_RUNTIME] assertion failed"
                 is_panic = body == "assert(false);"
                 self.compare(program, "", "unit", diagnostic if is_panic else None)
@@ -2267,7 +2296,13 @@ fn main() -> i32 {
         src = source.replace("count(254)", "count(255)")
         line = src.splitlines()[1]
         self.compare(src, "-1073741824\n0\n2.5\ntrue\ntrue\n", None,
-                     f"{self.src}:2:{line.rindex('count(')+1}: [E_RUNTIME] recursion limit of 256 nested calls exceeded in `count`")
+                     f"{self.src}:2:{line.rindex('count(')+1}: [E_RUNTIME] recursion limit of 256 nested calls exceeded in `count`",
+                     native_env={"SALUS_CALL_LIMIT": "256"})
+        deep_src = 'module deep;\nfn count(n: i32) -> i32 { if n == 0 { 0 } else { 1 + count(n - 1) } }\nfn main() { io::println(count(1000)); }\n'
+        self.src.write_text(deep_src, encoding="utf-8")
+        self.build()
+        deep_run = self.run_command(self.bin)
+        self.assertEqual((deep_run.returncode, deep_run.stdout, deep_run.stderr), (0, "1000\n", ""))
         for expr, operator, message in (
                 ("n / -1", "/", "i32 overflow in `/`"), ("-n", "-", "i32 overflow in `-`"),
                 ("n - 1", "-", "i32 overflow in `-`"), ("n * 2", "*", "i32 overflow in `*`"),
@@ -2395,8 +2430,8 @@ fn main() {
                     # Unboxed fixed arrays fold cleanly at -O1; also verify ASan load/store instrumentation on a boxed array.
                     boxed_src = self.dir / "boxed_array.sal"
                     boxed_src.write_text(
-                        "module m;\nfn read_at(a: [f64; 64], i: i32) -> f64 { a[i] }\n"
-                        "fn main() { var a = [1.0; 64]; a[0] = 5.0; io::println(read_at(a, 0)); }\n",
+                        "module m;\nfn read_at(a: [f64; 1025], i: i32) -> f64 { a[i] }\n"
+                        "fn main() { var a = [1.0; 1025]; a[0] = 5.0; io::println(read_at(a, 0)); }\n",
                         encoding="utf-8",
                     )
                     boxed_ll = self.run_command(SALUS, "emit-llvm", "--sanitize-native", boxed_src)

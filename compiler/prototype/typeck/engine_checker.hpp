@@ -2082,8 +2082,6 @@ private:
     mutable const LocalTypes* local_types_ = nullptr;
     const LocalFunctions* local_functions_ = nullptr;
     std::unordered_map<const Statement*, const StructInfo*> local_declarations_;
-    std::vector<std::unique_ptr<Structure>> probe_dummy_decls_;
-    std::vector<std::unique_ptr<StructInfo>> probe_dummy_infos_;
     std::unordered_map<const Function*, Inference> inference_;
     std::unordered_map<const Function*, bool> text_bodies_;
     Analysis& analysis_;

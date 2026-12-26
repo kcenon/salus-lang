@@ -93,8 +93,12 @@ namespace {
 
 using namespace llvm_detail;
 
+constexpr std::size_t kIndirectUnboxedThreshold = 64u;
+
 struct UnboxedStructLayout {
     bool eligible = false;
+    bool needs_drop = false;
+    std::size_t live_flag_index = none;
     std::size_t size = 0;
     std::size_t align = 1;
     std::string llvm_type;
@@ -105,6 +109,7 @@ struct UnboxedStructLayout {
 
 struct UnboxedArrayLayout {
     bool eligible = false;
+    bool needs_drop = false;
     std::size_t size = 0;
     std::size_t align = 1;
     std::string llvm_type;
@@ -116,6 +121,7 @@ struct UnboxedInfo {
     std::vector<std::string> repr_c_structs;
     std::vector<std::string> repr_c_arrays;
     bool has_boxed_struct = false;
+    bool has_unboxed_drop = false;
 
     bool is_unboxed_struct(Type t) const {
         return t.kind == Type::Struct && t.shape < structs.size() && structs[t.shape].eligible;
@@ -126,6 +132,16 @@ struct UnboxedInfo {
     bool is_unboxed(Type t) const {
         return is_unboxed_struct(t) || is_unboxed_array(t);
     }
+    bool type_needs_drop(Type t) const {
+        if (is_unboxed_struct(t)) return structs[t.shape].needs_drop;
+        if (is_unboxed_array(t)) return arrays[t.shape].needs_drop;
+        return false;
+    }
+    std::size_t size_of(Type t) const {
+        if (is_unboxed_struct(t)) return structs[t.shape].size;
+        if (is_unboxed_array(t)) return arrays[t.shape].size;
+        return 0;
+    }
     std::string val_type(Type t) const {
         if (is_unboxed_struct(t)) return structs[t.shape].llvm_type;
         if (is_unboxed_array(t)) return arrays[t.shape].llvm_type;
@@ -133,17 +149,49 @@ struct UnboxedInfo {
     }
 };
 
+struct UnboxedDropUse {
+    mutable std::set<std::size_t> drop_structs;
+    mutable std::set<std::size_t> drop_arrays;
+    mutable std::set<std::size_t> clear_structs;
+    mutable std::set<std::size_t> clear_arrays;
+
+    std::string record_drop(const UnboxedInfo& unboxed, Type t) const {
+        if (unboxed.is_unboxed_struct(t)) {
+            drop_structs.insert(t.shape);
+            return "@salus.drop.s" + std::to_string(t.shape);
+        }
+        if (unboxed.is_unboxed_array(t)) {
+            drop_arrays.insert(t.shape);
+            return "@salus.drop.a" + std::to_string(t.shape);
+        }
+        invalid("expected unboxed drop target");
+    }
+
+    std::string record_clear(const UnboxedInfo& unboxed, Type t) const {
+        if (unboxed.is_unboxed_struct(t)) {
+            clear_structs.insert(t.shape);
+            return "@salus.clear.s" + std::to_string(t.shape);
+        }
+        if (unboxed.is_unboxed_array(t)) {
+            clear_arrays.insert(t.shape);
+            return "@salus.clear.a" + std::to_string(t.shape);
+        }
+        invalid("expected unboxed clear target");
+    }
+};
+
 struct Context {
     const Module& module;
     std::string_view source;
     bool hits;
-    bool owning; // boxed struct, task runtime, live_io, or dynamic text requires unwind/drop runtime
+    bool owning; // boxed struct, unboxed RAII drop, task runtime, live_io, or dynamic text requires unwind/drop runtime
     bool dynamic_text;
     ConstantPool& pool;
     RuntimeUse& runtime;
     const std::vector<bool>& ahead_kernels;
     const std::vector<bool>& suspendable;
     const UnboxedInfo& unboxed;
+    const UnboxedDropUse& unboxed_uses;
     // LLVM 함수 속성은 선택적 personality 절보다 앞에 온다.
     std::string_view attributes;
     bool repl = false;
@@ -345,7 +393,7 @@ std::size_t align_up(std::size_t offset, std::size_t alignment) {
     return (offset + alignment - 1) & ~(alignment - 1);
 }
 
-UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_text) {
+UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_text, bool hits) {
     UnboxedInfo info;
     const std::size_t ns = module.structures.size();
     const std::size_t na = module.arrays.size();
@@ -360,8 +408,9 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
     std::vector<bool> array_ok(na, true);
     for (std::size_t s = 0; s < ns; ++s) {
         const auto& sh = module.structures[s];
+        // Keep ~T() structs boxed when --trace-mir hits are requested so mir.drop.* hit hooks run.
         if (sh.opaque_resource || sh.vector_element || sh.is_arc ||
-            sh.sync_kind != StructShape::SyncKind::None || sh.destructor != none) {
+            sh.sync_kind != StructShape::SyncKind::None || (hits && sh.destructor != none)) {
             struct_ok[s] = false;
         }
     }
@@ -496,8 +545,26 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
             return leaf_layout(t, bool_as_i8, sz, al, ty);
         };
 
-        for (std::size_t s = 0; s < ns; ++s) info.structs[s].llvm_type.clear();
-        for (std::size_t a = 0; a < na; ++a) info.arrays[a].llvm_type.clear();
+        auto leaf_needs_drop = [](Type) -> bool { return false; };
+        auto elem_needs_drop = [&](Type t) -> bool {
+            if (t.kind == Type::Struct) {
+                return t.shape < ns && struct_ok[t.shape] && info.structs[t.shape].needs_drop;
+            }
+            if (t.kind == Type::Array) {
+                return t.shape < na && array_ok[t.shape] && info.arrays[t.shape].needs_drop;
+            }
+            return leaf_needs_drop(t);
+        };
+
+        for (std::size_t s = 0; s < ns; ++s) {
+            info.structs[s].llvm_type.clear();
+            info.structs[s].needs_drop = false;
+            info.structs[s].live_flag_index = none;
+        }
+        for (std::size_t a = 0; a < na; ++a) {
+            info.arrays[a].llvm_type.clear();
+            info.arrays[a].needs_drop = false;
+        }
 
         // Several passes propagate bottom-up topological layout through nested unboxed types.
         for (std::size_t pass = 0; pass < ns + na + 1; ++pass) {
@@ -512,6 +579,10 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                         layout.size = 1;
                         layout.align = 1;
                         layout.llvm_type = "{ i8 }";
+                        if (sh.destructor != none) {
+                            layout.live_flag_index = 0;
+                            layout.needs_drop = true;
+                        }
                         layout.eligible = true;
                     } else {
                         std::size_t off = 0;
@@ -519,6 +590,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                         std::string fields_str = "{ ";
                         bool ok = true;
                         bool waiting = false;
+                        bool field_needs_drop = false;
                         for (std::size_t i = 0; i < sh.fields.size(); ++i) {
                             const Type ft = sh.fields[i];
                             if ((ft.kind == Type::Struct && ft.shape < ns && struct_ok[ft.shape] &&
@@ -534,6 +606,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                                 ok = false;
                                 break;
                             }
+                            if (elem_needs_drop(ft)) field_needs_drop = true;
                             off = align_up(off, fal);
                             off += fsz;
                             max_a = std::max(max_a, fal);
@@ -541,9 +614,14 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                             fields_str += fty;
                         }
                         if (waiting) continue;
+                        if (sh.destructor != none) {
+                            layout.live_flag_index = sh.fields.size();
+                            fields_str += ", i8";
+                            off = align_up(off, 1) + 1;
+                        }
                         fields_str += " }";
                         const std::size_t total_sz = align_up(off, max_a);
-                        const std::size_t cap = sh.repr_c ? 65536u : 1024u;
+                        const std::size_t cap = sh.repr_c ? 65536u : salus::kMaxUnboxedStackBytes;
                         if (!ok || total_sz > cap) {
                             struct_ok[s] = false;
                             changed = true;
@@ -552,6 +630,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                         layout.size = total_sz;
                         layout.align = max_a;
                         layout.llvm_type = std::move(fields_str);
+                        layout.needs_drop = (sh.destructor != none) || field_needs_drop;
                         layout.eligible = true;
                     }
                 } else {
@@ -560,6 +639,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                     std::size_t max_val = 4;
                     bool ok = true;
                     bool waiting = false;
+                    bool variant_needs_drop = false;
                     for (const auto& vf : sh.variants) {
                         std::size_t off = 0;
                         std::size_t val = 1;
@@ -579,6 +659,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                                 ok = false;
                                 break;
                             }
+                            if (elem_needs_drop(ft)) variant_needs_drop = true;
                             off = align_up(off, fal);
                             off += fsz;
                             val = std::max(val, fal);
@@ -593,7 +674,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                     }
                     if (waiting) continue;
                     const std::size_t total_sz = align_up(max_vsz, max_val);
-                    if (!ok || total_sz > 1024u) {
+                    if (!ok || total_sz > salus::kMaxUnboxedStackBytes) {
                         struct_ok[s] = false;
                         changed = true;
                         continue;
@@ -602,6 +683,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                     layout.size = total_sz;
                     layout.align = max_val;
                     layout.llvm_type = "[" + std::to_string(words) + " x " + (max_val >= 8 ? "i64]" : "i32]");
+                    layout.needs_drop = variant_needs_drop;
                     layout.eligible = true;
                 }
                 info.structs[s] = std::move(layout);
@@ -625,20 +707,21 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                 }
                 const std::size_t stride = align_up(esz, eal);
                 const std::size_t total_sz = stride * static_cast<std::size_t>(sh.length);
-                const std::size_t cap = repr_c_array[a] ? 4096u : 256u;
+                const std::size_t cap = salus::kMaxUnboxedStackBytes;
                 if (total_sz > cap) {
                     array_ok[a] = false;
                     changed = true;
                     continue;
                 }
                 info.arrays[a] = UnboxedArrayLayout{
-                    true, total_sz, eal, "[" + std::to_string(sh.length) + " x " + ety + "]"};
+                    true, elem_needs_drop(sh.element), total_sz, eal,
+                    "[" + std::to_string(sh.length) + " x " + ety + "]"};
                 progress = true;
             }
             if (!progress) break;
         }
 
-        // Enforce 24-byte salus::native::Cell invariant: unboxed items stored inside boxed structs/arrays must fit in 24 bytes.
+        // Enforce 24-byte salus::native::Cell invariant and keep needs_drop members boxed when stored in boxed containers.
         if (info.repr_c_structs.empty()) {
             info.repr_c_structs.resize(ns);
             for (std::size_t s = 0; s < ns; ++s) {
@@ -657,11 +740,11 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
         }
         auto check_cell_limit = [&](Type member) {
             if (member.kind == Type::Struct && member.shape < ns && struct_ok[member.shape] &&
-                info.structs[member.shape].size > 24u) {
+                (info.structs[member.shape].size > 24u || info.structs[member.shape].needs_drop)) {
                 struct_ok[member.shape] = false;
                 changed = true;
             } else if (member.kind == Type::Array && member.shape < na && array_ok[member.shape] &&
-                       info.arrays[member.shape].size > 24u) {
+                       (info.arrays[member.shape].size > 24u || info.arrays[member.shape].needs_drop)) {
                 array_ok[member.shape] = false;
                 changed = true;
             }
@@ -691,6 +774,11 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                     for (Index p = 0; p < callee.parameters && p < callee.slots.size(); ++p) {
                         check_cell_limit(callee.slots[p]);
                     }
+                } else if ((ins.op == Op::CellWrite || ins.op == Op::CellSwap) &&
+                           ins.args.size() >= 2 && ins.args[1] < fn.slots.size()) {
+                    check_cell_limit(fn.slots[ins.args[1]]);
+                } else if (ins.op == Op::CellRead && ins.dst != none && ins.dst < fn.slots.size()) {
+                    check_cell_limit(fn.slots[ins.dst]);
                 }
             }
         }
@@ -700,10 +788,13 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
         if (!struct_ok[s]) {
             info.structs[s] = UnboxedStructLayout{};
             info.has_boxed_struct = true;
+        } else if (info.structs[s].needs_drop) {
+            info.has_unboxed_drop = true;
         }
     }
     for (std::size_t a = 0; a < na; ++a) {
         if (!array_ok[a]) info.arrays[a] = UnboxedArrayLayout{};
+        else if (info.arrays[a].needs_drop) info.has_unboxed_drop = true;
     }
     return info;
 }
@@ -807,9 +898,11 @@ public:
             structure_of(ctx_.module, fn_.result);
         }
         bool has_boxed_owners = false;
+        bool has_unboxed_drop_owners = false;
         for (const Index owner : fn_.owners) {
-            if (owner < fn_.slots.size() && !ctx_.unboxed.is_unboxed(fn_.slots[owner])) {
-                has_boxed_owners = true;
+            if (owner < fn_.slots.size()) {
+                if (!ctx_.unboxed.is_unboxed(fn_.slots[owner])) has_boxed_owners = true;
+                else if (ctx_.unboxed.type_needs_drop(fn_.slots[owner])) has_unboxed_drop_owners = true;
             }
         }
         for (Type type : fn_.slots) {
@@ -817,10 +910,48 @@ public:
         }
         suspend_id_.assign(fn_.code.size(), 0);
         ffi_marshals_.clear();
+        unbox_old_allocas_.clear();
+        unbox_discard_allocas_.clear();
+        unbox_arg_allocas_.clear();
         Index next_suspend_id = 1;
         for (Index pc = 0; pc < fn_.code.size(); ++pc) {
             const Instruction& ins = fn_.code[pc];
             if (ins.op == Op::Format) format_slot_ = true;
+            if (ins.op == Op::StoreField && ins.args.size() >= 1 && ins.args[0] < fn_.slots.size()) {
+                const Type rec_ty = slot_type(ins.args[0]);
+                if (ctx_.unboxed.is_unboxed_struct(rec_ty)) {
+                    const Type ft = structure_of(ctx_.module, rec_ty).fields.at(ins.target);
+                    if (ctx_.unboxed.type_needs_drop(ft)) unbox_old_allocas_.push_back({pc, ft});
+                }
+            } else if (ins.op == Op::ArraySet && ins.args.size() >= 1 && ins.args[0] < fn_.slots.size()) {
+                const Type arr_ty = slot_type(ins.args[0]);
+                if (ctx_.unboxed.is_unboxed_array(arr_ty)) {
+                    const Type et = shape_of(ctx_.module, arr_ty).element;
+                    if (ctx_.unboxed.type_needs_drop(et)) unbox_old_allocas_.push_back({pc, et});
+                }
+            } else if (ins.op == Op::SliceSet && ins.args.size() >= 1 && ins.args[0] < fn_.slots.size()) {
+                const Type sl_ty = slot_type(ins.args[0]);
+                if (sl_ty.kind == Type::Slice && sl_ty.shape < ctx_.module.slices.size()) {
+                    const Type et = ctx_.module.slices[sl_ty.shape].element;
+                    if (ctx_.unboxed.type_needs_drop(et)) unbox_old_allocas_.push_back({pc, et});
+                }
+            } else if (ins.op == Op::Call && ins.target < ctx_.module.functions.size()) {
+                const bool repl_dispatch = ctx_.repl && !ins.local_closure_call;
+                if (!repl_dispatch) {
+                    const Function& callee = ctx_.module.functions[ins.target];
+                    if (ins.dst == none && callee.result != Type::Unit && !callee.result_borrowed &&
+                        ctx_.unboxed.is_unboxed(callee.result) &&
+                        (ctx_.unboxed.type_needs_drop(callee.result) || is_unboxed_indirect_ret(callee))) {
+                        unbox_discard_allocas_.push_back({pc, callee.result});
+                    }
+                    for (std::size_t k = 0; k < ins.args.size() && k < callee.slots.size(); ++k) {
+                        if (is_unboxed_indirect_param(callee, k) && has_owner_param(callee, k) &&
+                            ctx_.unboxed.type_needs_drop(callee.slots[k])) {
+                            unbox_arg_allocas_.push_back({pc, k, callee.slots[k]});
+                        }
+                    }
+                }
+            }
             if (ins.op == Op::ExternCall && !ctx_.repl && ins.target < ctx_.module.externs.size()) {
                 has_extern_call_ = true;
             }
@@ -853,7 +984,7 @@ public:
             }
         }
         if (format_slot_) has_counted_slots_ = true;
-        cleanup_ = ctx_.owning && (has_counted_slots_ || has_boxed_owners ||
+        cleanup_ = ctx_.owning && (has_counted_slots_ || has_boxed_owners || has_unboxed_drop_owners ||
                                    (coroutine_ && (has_child_calls_ || has_supervise_)));
         if (cleanup_) {
             ctx_.runtime.personality = true;
@@ -915,11 +1046,12 @@ public:
         out_ << "define internal " << ret_llvm_type(fn_) << ' ' << function_symbol(index_)
              << "(i32 %depth";
         if (exports_repl_bindings()) out_ << ", ptr %bindings_out";
+        if (is_unboxed_indirect_ret(fn_)) out_ << ", ptr %sret";
         for (Index p = 0; p < fn_.parameters; ++p) {
             if (fn_.slots[p] == Type::Unit) {
                 invalid("unit parameter");
             }
-            out_ << ", " << slot_llvm_type(p) << " %p" << p;
+            out_ << ", " << param_llvm_type(fn_, p) << " %p" << p;
         }
         out_ << ')' << ctx_.attributes;
         if (fn_.class_c_no_alloc && !ctx_.repl) {
@@ -949,7 +1081,7 @@ public:
         if (format_slot_) {
             line(std::string(kFormatSlot) + " = alloca ptr");
         }
-        if (has_counted_slots_ && fn_.result != Type::Unit) {
+        if (has_counted_slots_ && fn_.result != Type::Unit && !is_unboxed_indirect_ret(fn_)) {
             line("%retval = alloca " + ret_llvm_type(fn_));
         }
         if (has_sync_ops_) {
@@ -962,10 +1094,13 @@ public:
         for (const auto& m : ffi_marshals_) {
             line("%ffi.tmp." + std::to_string(m.pc) + "." + std::to_string(m.param) + " = alloca " + m.llvm_type);
         }
+        emit_unbox_temp_allocas();
         for (Index s = fn_.parameters; s < fn_.slots.size(); ++s) {
             if (is_counted(fn_.slots[s]) || (owns_type(fn_.slots[s]) && !ctx_.unboxed.is_unboxed(fn_.slots[s])) ||
                 is_unboxed_borrowed_slot(s)) {
                 line("store ptr null, ptr " + slot_name(s));
+            } else if (owner_slot_[s] && ctx_.unboxed.type_needs_drop(fn_.slots[s])) {
+                emit_clear_unboxed_at(slot_name(s), fn_.slots[s]);
             }
         }
         if (format_slot_) {
@@ -976,7 +1111,11 @@ public:
             if (is_counted(fn_.slots[p])) {
                 retain(param, fn_.slots[p]); // 인수는 빌린 상태로 도착한다.
             }
-            line("store " + slot_llvm_type(p) + ' ' + param + ", ptr " + slot_name(p));
+            if (is_unboxed_indirect_param(fn_, p)) {
+                emit_unboxed_copy(slot_name(p), param, fn_.slots[p]);
+            } else {
+                line("store " + slot_llvm_type(p) + ' ' + param + ", ptr " + slot_name(p));
+            }
         }
         open_ = true;
         for (const auto& r : fn_.param_ranges) {
@@ -1002,7 +1141,7 @@ public:
         ctx_.runtime.coro_core = true;
         slot_field_.assign(fn_.slots.size(), none);
         const std::string fty = coro_frame_type(index_);
-        const std::string res_ty = fn_.result == Type::Unit ? "i8" : ret_llvm_type(fn_);
+        const std::string res_ty = coro_result_storage_type(fn_);
         std::ostream& types_out = frame_types_out_ ? *frame_types_out_ : out_;
         types_out << fty << " = type { i32, i32, ptr, ptr, ptr, " << res_ty;
         Index field_idx = 6;
@@ -1017,7 +1156,7 @@ public:
         out_ << "define internal ptr " << coro_new_symbol(index_) << "(i32 %depth";
         for (Index p = 0; p < fn_.parameters; ++p) {
             if (fn_.slots[p] == Type::Unit) invalid("unit parameter");
-            out_ << ", " << slot_llvm_type(p) << " %p" << p;
+            out_ << ", " << param_llvm_type(fn_, p) << " %p" << p;
         }
         out_ << ')' << ctx_.attributes << " {\nentry:\n";
         forbid_class_c_alloc(fn_.pos, "coroutine frame");
@@ -1038,8 +1177,22 @@ public:
                 }
             }
             out_ << "  %pp" << p << " = getelementptr inbounds " << fty << ", ptr %frame, i32 0, i32 "
-                 << slot_field_[p] << '\n'
-                 << "  store " << slot_llvm_type(p) << ' ' << param << ", ptr %pp" << p << '\n';
+                 << slot_field_[p] << '\n';
+            if (is_unboxed_indirect_param(fn_, p)) {
+                ctx_.runtime.memmove = true;
+                out_ << "  call void @llvm.memmove.p0.p0.i64(ptr %pp" << p << ", ptr " << param << ", i64 "
+                     << ctx_.unboxed.size_of(fn_.slots[p]) << ", i1 false)\n";
+            } else {
+                out_ << "  store " << slot_llvm_type(p) << ' ' << param << ", ptr %pp" << p << '\n';
+            }
+        }
+        for (Index s = fn_.parameters; s < fn_.slots.size(); ++s) {
+            if (owner_slot_[s] && ctx_.unboxed.type_needs_drop(fn_.slots[s])) {
+                const std::string clear_sym = ctx_.unboxed_uses.record_clear(ctx_.unboxed, fn_.slots[s]);
+                out_ << "  %init" << s << " = getelementptr inbounds " << fty << ", ptr %frame, i32 0, i32 "
+                     << slot_field_[s] << '\n'
+                     << "  call void " << clear_sym << "(ptr %init" << s << ")\n";
+            }
         }
         out_ << "  ret ptr %frame\n}\n\n";
 
@@ -1075,6 +1228,7 @@ public:
         for (const auto& m : ffi_marshals_) {
             line("%ffi.tmp." + std::to_string(m.pc) + "." + std::to_string(m.param) + " = alloca " + m.llvm_type);
         }
+        emit_unbox_temp_allocas();
         for (Index s = 0; s < fn_.slots.size(); ++s) {
             if (fn_.slots[s] == Type::Unit) continue;
             line(slot_name(s) + " = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 " +
@@ -1119,7 +1273,19 @@ private:
         std::size_t param = 0;
         std::string llvm_type;
     };
+    struct UnboxOldAlloca {
+        Index pc = 0;
+        Type type{};
+    };
+    struct UnboxArgAlloca {
+        Index pc = 0;
+        std::size_t param = 0;
+        Type type{};
+    };
     std::vector<FfiMarshalAlloca> ffi_marshals_;
+    std::vector<UnboxOldAlloca> unbox_old_allocas_;
+    std::vector<UnboxOldAlloca> unbox_discard_allocas_;
+    std::vector<UnboxArgAlloca> unbox_arg_allocas_;
     std::vector<Index> suspend_id_;
     std::vector<Index> slot_field_;
     std::vector<bool> owner_slot_;
@@ -1189,15 +1355,75 @@ private:
         return p < fn.slots.size() && owns_type(fn.slots[p]) && ctx_.unboxed.is_unboxed(fn.slots[p]) && !has_owner_param(fn, p);
     }
 
+    bool is_unboxed_indirect(Type t) const {
+        return ctx_.unboxed.is_unboxed(t) && ctx_.unboxed.size_of(t) > kIndirectUnboxedThreshold;
+    }
+
+    bool is_unboxed_indirect_param(const Function& fn, Index p) const {
+        return p < fn.slots.size() && !is_unboxed_param_borrowed(fn, p) && is_unboxed_indirect(fn.slots[p]);
+    }
+
+    bool is_unboxed_indirect_ret(const Function& fn) const {
+        return fn.result != Type::Unit && !fn.result_borrowed && is_unboxed_indirect(fn.result);
+    }
+
     std::string param_llvm_type(const Function& fn, Index p) const {
-        if (is_unboxed_param_borrowed(fn, p)) return "ptr";
+        if (is_unboxed_param_borrowed(fn, p) || is_unboxed_indirect_param(fn, p)) return "ptr";
         return val_llvm_type(fn.slots[p]);
     }
 
     std::string ret_llvm_type(const Function& fn) const {
+        if (is_unboxed_indirect_ret(fn)) return "void";
         if (fn.result != Type::Unit && owns_type(fn.result) && ctx_.unboxed.is_unboxed(fn.result) && fn.result_borrowed)
             return "ptr";
         return val_llvm_type(fn.result);
+    }
+
+    std::string coro_result_storage_type(const Function& fn) const {
+        if (fn.result == Type::Unit) return "i8";
+        if (owns_type(fn.result) && ctx_.unboxed.is_unboxed(fn.result) && fn.result_borrowed)
+            return "ptr";
+        return val_llvm_type(fn.result);
+    }
+
+    void emit_unbox_temp_allocas() {
+        for (const auto& a : unbox_old_allocas_) {
+            line("%unbox.old." + std::to_string(a.pc) + " = alloca " + val_llvm_type(a.type));
+        }
+        for (const auto& a : unbox_discard_allocas_) {
+            line("%unbox.discard." + std::to_string(a.pc) + " = alloca " + val_llvm_type(a.type));
+        }
+        for (const auto& a : unbox_arg_allocas_) {
+            line("%unbox.arg." + std::to_string(a.pc) + "." + std::to_string(a.param) + " = alloca " +
+                 val_llvm_type(a.type));
+        }
+    }
+
+    void emit_unboxed_copy(std::string_view dst_ptr, std::string_view src_ptr, Type t) {
+        if (ctx_.unboxed.size_of(t) > kIndirectUnboxedThreshold) {
+            ctx_.runtime.memmove = true;
+            line("call void @llvm.memmove.p0.p0.i64(ptr " + std::string(dst_ptr) + ", ptr " +
+                 std::string(src_ptr) + ", i64 " + std::to_string(ctx_.unboxed.size_of(t)) + ", i1 false)");
+            return;
+        }
+        const std::string val = temp();
+        const std::string ty = val_llvm_type(t);
+        line(val + " = load " + ty + ", ptr " + std::string(src_ptr));
+        line("store " + ty + ' ' + val + ", ptr " + std::string(dst_ptr));
+    }
+
+    void emit_clear_unboxed_at(std::string_view ptr_val, Type t) {
+        if (!ctx_.unboxed.type_needs_drop(t)) return;
+        const std::string sym = ctx_.unboxed_uses.record_clear(ctx_.unboxed, t);
+        line("call void " + sym + "(ptr " + std::string(ptr_val) + ")");
+    }
+
+    void emit_drop_unboxed_at(std::string_view ptr_val, Type t, bool in_lpad) {
+        if (!ctx_.unboxed.type_needs_drop(t)) return;
+        const std::string sym = ctx_.unboxed_uses.record_drop(ctx_.unboxed, t);
+        const std::string args = "ptr " + std::string(ptr_val) + ", i32 %depth";
+        if (in_lpad) line("call void " + sym + "(" + args + ")");
+        else throwing_call("void", sym, args);
     }
 
     std::string unboxed_ptr(Index s) {
@@ -2308,11 +2534,19 @@ private:
             hit("mir.bind", ins.pos);
         }
         if (ctx_.unboxed.is_unboxed(type)) {
-            if (ins.dst == none || ins.dst == src) return;
+            if (ins.dst == none) {
+                if (ctx_.unboxed.type_needs_drop(type)) {
+                    emit_drop_unboxed_at(unboxed_ptr(src), type, false);
+                }
+                return;
+            }
+            if (ins.dst == src) return;
             if (is_unboxed_borrowed_slot(ins.dst)) {
                 store_borrowed_ptr(ins.dst, unboxed_ptr(src));
             } else {
-                store_unboxed_owned(ins.dst, type, load_unboxed_val(src));
+                const std::string sp = unboxed_ptr(src);
+                emit_unboxed_copy(slot_name(ins.dst), sp, type);
+                if (ctx_.unboxed.type_needs_drop(type)) emit_clear_unboxed_at(sp, type);
             }
             return;
         }
@@ -3133,6 +3367,59 @@ private:
         }
         const std::int32_t count = shape.length == 0 ? 0 : operands;
         if (ctx_.unboxed.is_unboxed_array(type)) {
+            const std::string dst_ptr = slot_name(ins.dst);
+            const std::string& arr_ty = ctx_.unboxed.arrays[type.shape].llvm_type;
+            const bool elem_unboxed = ctx_.unboxed.is_unboxed(shape.element);
+            const bool elem_drop = ctx_.unboxed.type_needs_drop(shape.element);
+            if (elem_unboxed) {
+                if (ins.op == Op::RepeatArray) {
+                    if (count > 0) {
+                        const Index src = arg(ins, 0);
+                        if (slot_type(src) != shape.element) invalid("array element type mismatch");
+                        const std::string sp = unboxed_ptr(src);
+                        if (shape.length > 16) {
+                            const std::string init_lbl = fresh_label();
+                            const std::string head_lbl = fresh_label();
+                            const std::string body_lbl = fresh_label();
+                            const std::string done_lbl = fresh_label();
+                            const std::string idx = temp(), cond = temp(), ep = temp(), next = temp();
+                            line("br label %" + init_lbl);
+                            start_block(init_lbl);
+                            line("br label %" + head_lbl);
+                            start_block(head_lbl);
+                            line(idx + " = phi i32 [ 0, %" + init_lbl + " ], [ " + next + ", %" + body_lbl + " ]");
+                            line(cond + " = icmp slt i32 " + idx + ", " + std::to_string(shape.length));
+                            line("br i1 " + cond + ", label %" + body_lbl + ", label %" + done_lbl);
+                            start_block(body_lbl);
+                            line(ep + " = getelementptr inbounds " + arr_ty + ", ptr " + dst_ptr + ", i32 0, i32 " + idx);
+                            emit_unboxed_copy(ep, sp, shape.element);
+                            line(next + " = add nuw nsw i32 " + idx + ", 1");
+                            line("br label %" + head_lbl);
+                            start_block(done_lbl);
+                        } else {
+                            for (std::int32_t i = 0; i < shape.length; ++i) {
+                                const std::string ep = temp();
+                                line(ep + " = getelementptr inbounds " + arr_ty + ", ptr " + dst_ptr + ", i32 0, i32 " +
+                                     std::to_string(i));
+                                emit_unboxed_copy(ep, sp, shape.element);
+                            }
+                        }
+                        if (elem_drop) emit_clear_unboxed_at(sp, shape.element);
+                    }
+                } else {
+                    for (std::int32_t i = 0; i < count; ++i) {
+                        const Index src = arg(ins, i);
+                        if (slot_type(src) != shape.element) invalid("array element type mismatch");
+                        const std::string sp = unboxed_ptr(src);
+                        const std::string ep = temp();
+                        line(ep + " = getelementptr inbounds " + arr_ty + ", ptr " + dst_ptr + ", i32 0, i32 " +
+                             std::to_string(i));
+                        emit_unboxed_copy(ep, sp, shape.element);
+                        if (elem_drop) emit_clear_unboxed_at(sp, shape.element);
+                    }
+                }
+                return;
+            }
             std::vector<std::string> vals;
             vals.reserve(static_cast<std::size_t>(count));
             for (std::int32_t i = 0; i < count; ++i) {
@@ -3140,8 +3427,6 @@ private:
                 if (slot_type(src) != shape.element) invalid("array element type mismatch");
                 vals.push_back(load_value(src));
             }
-            const std::string dst_ptr = slot_name(ins.dst);
-            const std::string& arr_ty = ctx_.unboxed.arrays[type.shape].llvm_type;
             const std::string elem_ty = val_llvm_type(shape.element);
             if (ins.op == Op::RepeatArray) {
                 if (shape.length > 16) {
@@ -3248,13 +3533,19 @@ private:
                 store_borrowed_ptr(ins.dst, cell);
                 return;
             }
+            if (ctx_.unboxed.is_unboxed(shape.element)) {
+                if (ins.op != Op::TakeElement && ctx_.unboxed.type_needs_drop(shape.element)) {
+                    invalid("cannot copy a needs_drop array element into an owned slot");
+                }
+                emit_unboxed_copy(slot_name(ins.dst), cell, shape.element);
+                if (ins.op == Op::TakeElement && ctx_.unboxed.type_needs_drop(shape.element)) {
+                    emit_clear_unboxed_at(cell, shape.element);
+                }
+                return;
+            }
             const std::string value = temp();
             line(value + " = load " + val_llvm_type(shape.element) + ", ptr " + cell);
-            if (ctx_.unboxed.is_unboxed(shape.element)) {
-                store_unboxed_owned(ins.dst, shape.element, value);
-            } else {
-                assign(ins.dst, shape.element, value, false);
-            }
+            assign(ins.dst, shape.element, value, false);
             return;
         }
         const std::string handle = load(array);
@@ -3317,10 +3608,8 @@ private:
         const std::string in_bounds = temp();
         line(in_bounds + " = icmp ult i32 " + position + ", " + std::to_string(shape.length));
         check(in_bounds, ins.pos, "panic.index", "array index out of bounds");
-        const std::string next = load_value(val_slot);
         if (ctx_.unboxed.is_unboxed_array(array_type)) {
             const std::string& arr_ty = ctx_.unboxed.arrays[array_type.shape].llvm_type;
-            const std::string elem_ty = val_llvm_type(shape.element);
             std::string dst_ptr;
             if (owns_type(array_type)) {
                 dst_ptr = unboxed_ptr(array);
@@ -3329,18 +3618,33 @@ private:
                     invalid("copy array set requires matching destination slot");
                 }
                 if (ins.dst != array) {
-                    const std::string copied = temp();
-                    line(copied + " = load " + arr_ty + ", ptr " + unboxed_ptr(array));
-                    line("store " + arr_ty + ' ' + copied + ", ptr " + slot_name(ins.dst));
+                    emit_unboxed_copy(slot_name(ins.dst), unboxed_ptr(array), array_type);
                 }
                 dst_ptr = slot_name(ins.dst);
             }
-            hit("mir.bind", ins.pos);
             const std::string cell = temp();
             line(cell + " = getelementptr inbounds " + arr_ty + ", ptr " + dst_ptr + ", i32 0, i32 " + position);
-            line("store " + elem_ty + ' ' + next + ", ptr " + cell);
+            if (ctx_.unboxed.type_needs_drop(shape.element)) {
+                const std::string old_ptr = "%unbox.old." + std::to_string(current_pc_);
+                emit_unboxed_copy(old_ptr, cell, shape.element);
+                hit("mir.bind", ins.pos);
+                const std::string vp = unboxed_ptr(val_slot);
+                emit_unboxed_copy(cell, vp, shape.element);
+                emit_clear_unboxed_at(vp, shape.element);
+                emit_drop_unboxed_at(old_ptr, shape.element, false);
+                return;
+            }
+            if (ctx_.unboxed.is_unboxed(shape.element)) {
+                hit("mir.bind", ins.pos);
+                emit_unboxed_copy(cell, unboxed_ptr(val_slot), shape.element);
+                return;
+            }
+            const std::string next = load_value(val_slot);
+            hit("mir.bind", ins.pos);
+            line("store " + val_llvm_type(shape.element) + ' ' + next + ", ptr " + cell);
             return;
         }
+        const std::string next = load_value(val_slot);
         const std::string handle = load(array);
         if (owns_type(array_type)) {
             const std::string cell = owned_cell(handle, position);
@@ -3399,7 +3703,7 @@ private:
         const ArrayShape& shape = shape_of(ctx_.module, arr_type);
         if (ctx_.unboxed.is_unboxed_array(arr_type)) {
             if (ins.dst != none && ins.dst != src) {
-                store_unboxed_owned(ins.dst, arr_type, load_unboxed_val(src));
+                emit_unboxed_copy(slot_name(ins.dst), unboxed_ptr(src), arr_type);
             }
             return;
         }
@@ -3594,11 +3898,13 @@ private:
             store_borrowed_ptr(ins.dst, cell);
             return;
         }
+        if (ctx_.unboxed.is_unboxed(elem)) {
+            emit_unboxed_copy(slot_name(ins.dst), cell, elem);
+            return;
+        }
         const std::string val = temp();
         line(val + " = load " + val_llvm_type(elem) + ", ptr " + cell);
-        if (ctx_.unboxed.is_unboxed(elem)) {
-            store_unboxed_owned(ins.dst, elem, val);
-        } else if (owns_type(elem)) {
+        if (owns_type(elem)) {
             store(ins.dst, elem, val);
         } else {
             assign(ins.dst, elem, val, false);
@@ -3637,6 +3943,21 @@ private:
         line(stride64 + " = zext i32 " + stride + " to i64");
         line(off + " = mul i64 " + pos64 + ", " + stride64);
         line(cell + " = getelementptr inbounds i8, ptr " + data + ", i64 " + off);
+        if (ctx_.unboxed.type_needs_drop(elem)) {
+            const std::string old_ptr = "%unbox.old." + std::to_string(current_pc_);
+            emit_unboxed_copy(old_ptr, cell, elem);
+            hit("mir.bind", ins.pos);
+            const std::string vp = unboxed_ptr(val_slot);
+            emit_unboxed_copy(cell, vp, elem);
+            emit_clear_unboxed_at(vp, elem);
+            emit_drop_unboxed_at(old_ptr, elem, false);
+            return;
+        }
+        if (ctx_.unboxed.is_unboxed(elem)) {
+            hit("mir.bind", ins.pos);
+            emit_unboxed_copy(cell, unboxed_ptr(val_slot), elem);
+            return;
+        }
         const std::string next = load_value(val_slot);
         const bool boxed_owned_elem = owns_type(elem) && !ctx_.unboxed.is_unboxed(elem);
         const bool counted_elem = is_counted(elem);
@@ -3667,13 +3988,6 @@ private:
             invalid("struct initializer count does not match its shape");
         }
         if (ctx_.unboxed.is_unboxed_struct(type)) {
-            std::vector<std::string> vals;
-            vals.reserve(fields.size());
-            for (std::size_t i = 0; i < fields.size(); ++i) {
-                const Index src = ins.args[i];
-                if (slot_type(src) != fields[i]) invalid("aggregate member type mismatch");
-                vals.push_back(load_value(src));
-            }
             const auto& st = ctx_.unboxed.structs[type.shape];
             const std::string dst_ptr = slot_name(ins.dst);
             if (st.is_enum || st.repr_c || fields.empty()) {
@@ -3682,18 +3996,34 @@ private:
             const std::string& gep_ty =
                 st.is_enum ? st.variant_types.at(static_cast<std::size_t>(ins.integer)) : st.llvm_type;
             for (std::size_t i = 0; i < fields.size(); ++i) {
-                std::string v = vals[i];
-                std::string fty = val_llvm_type(fields[i]);
-                if (st.repr_c && fields[i] == Type::Bool) {
-                    const std::string widened = temp();
-                    line(widened + " = zext i1 " + v + " to i8");
-                    v = widened;
-                    fty = "i8";
-                }
+                const Index src = ins.args[i];
+                if (slot_type(src) != fields[i]) invalid("aggregate member type mismatch");
                 const std::string fp = temp();
                 line(fp + " = getelementptr inbounds " + gep_ty + ", ptr " + dst_ptr + ", i32 0, i32 " +
                      std::to_string(i));
-                line("store " + fty + ' ' + v + ", ptr " + fp);
+                if (ctx_.unboxed.is_unboxed(fields[i])) {
+                    const std::string sp = unboxed_ptr(src);
+                    emit_unboxed_copy(fp, sp, fields[i]);
+                    if (ctx_.unboxed.type_needs_drop(fields[i])) {
+                        emit_clear_unboxed_at(sp, fields[i]);
+                    }
+                } else {
+                    std::string v = load_value(src);
+                    std::string fty = val_llvm_type(fields[i]);
+                    if (st.repr_c && fields[i] == Type::Bool) {
+                        const std::string widened = temp();
+                        line(widened + " = zext i1 " + v + " to i8");
+                        v = widened;
+                        fty = "i8";
+                    }
+                    line("store " + fty + ' ' + v + ", ptr " + fp);
+                }
+            }
+            if (shape.destructor != none) {
+                const std::string flag_ptr = temp();
+                line(flag_ptr + " = getelementptr inbounds " + st.llvm_type + ", ptr " + dst_ptr + ", i32 0, i32 " +
+                     std::to_string(st.live_flag_index));
+                line("store i8 1, ptr " + flag_ptr);
             }
             return;
         }
@@ -3865,6 +4195,16 @@ private:
             store_borrowed_ptr(ins.dst, cell);
             return;
         }
+        if (ctx_.unboxed.is_unboxed(type)) {
+            if (ins.op != Op::TakeField && ctx_.unboxed.type_needs_drop(type)) {
+                invalid("cannot copy a needs_drop field into an owned slot");
+            }
+            emit_unboxed_copy(slot_name(ins.dst), cell, type);
+            if (ins.op == Op::TakeField && ctx_.unboxed.type_needs_drop(type)) {
+                emit_clear_unboxed_at(cell, type);
+            }
+            return;
+        }
         const std::string mem_ty = repr_c_bool ? std::string("i8") : val_llvm_type(type);
         const std::string raw = temp();
         line(raw + " = load " + mem_ty + ", ptr " + cell);
@@ -3875,18 +4215,10 @@ private:
         }
         if (ins.op == Op::TakeField) {
             if (!owns_type(type)) invalid("taking a field requires a move-only type");
-            if (ctx_.unboxed.is_unboxed(type)) {
-                store_unboxed_owned(ins.dst, type, value);
-            } else {
-                line("store ptr null, ptr " + cell);
-                place_owned(ins.dst, type, value);
-            }
+            line("store ptr null, ptr " + cell);
+            place_owned(ins.dst, type, value);
         } else {
-            if (ctx_.unboxed.is_unboxed(type)) {
-                store_unboxed_owned(ins.dst, type, value);
-            } else {
-                assign(ins.dst, type, value, false); // 이동 전용 필드를 빌리거나 공유 복사 배열을 retain한다.
-            }
+            assign(ins.dst, type, value, false); // 이동 전용 필드를 빌리거나 공유 복사 배열을 retain한다.
         }
     }
 
@@ -3901,6 +4233,21 @@ private:
             const std::string cell = temp();
             line(cell + " = getelementptr inbounds " + st.llvm_type + ", ptr " + unboxed_ptr(receiver) +
                  ", i32 0, i32 " + std::to_string(ins.target));
+            if (ctx_.unboxed.type_needs_drop(type)) {
+                const std::string old_ptr = "%unbox.old." + std::to_string(current_pc_);
+                emit_unboxed_copy(old_ptr, cell, type);
+                hit("mir.bind", ins.pos);
+                const std::string sp = unboxed_ptr(source);
+                emit_unboxed_copy(cell, sp, type);
+                emit_clear_unboxed_at(sp, type);
+                emit_drop_unboxed_at(old_ptr, type, false);
+                return;
+            }
+            if (ctx_.unboxed.is_unboxed(type)) {
+                hit("mir.bind", ins.pos);
+                emit_unboxed_copy(cell, unboxed_ptr(source), type);
+                return;
+            }
             std::string next = load_value(source);
             std::string fty = val_llvm_type(type);
             if (st.repr_c && type == Type::Bool) {
@@ -3935,8 +4282,14 @@ private:
     // 소유 슬롯을 피연산자 순서대로 drop하며, 파괴 전에 각 슬롯을 비운다.
     void drop(const Instruction& ins) {
         for (Index slot : ins.args) {
-            if (!owns_type(slot_type(slot))) invalid("drop requires a move-only slot");
-            if (ctx_.unboxed.is_unboxed(slot_type(slot))) continue;
+            const Type t = slot_type(slot);
+            if (!owns_type(t)) invalid("drop requires a move-only slot");
+            if (ctx_.unboxed.is_unboxed(t)) {
+                if (ctx_.unboxed.type_needs_drop(t) && !is_unboxed_borrowed_slot(slot)) {
+                    emit_drop_unboxed_at(slot_name(slot), t, false);
+                }
+                continue;
+            }
             const std::string value = load(slot);
             clear(slot);
             drop_owned(value);
@@ -4050,13 +4403,13 @@ private:
         release_counted_slots();
         if (coroutine_) {
             if (fn_.result != Type::Unit) {
-                line("store " + ret_llvm_type(fn_) + " zeroinitializer, ptr %retval");
+                line("store " + coro_result_storage_type(fn_) + " zeroinitializer, ptr %retval");
             }
             line("ret i32 0");
             open_ = false;
             return;
         }
-        if (fn_.result == Type::Unit) {
+        if (fn_.result == Type::Unit || is_unboxed_indirect_ret(fn_)) {
             line("ret void");
         } else {
             line("ret " + ret_llvm_type(fn_) + " zeroinitializer");
@@ -4237,6 +4590,7 @@ private:
         if (ins.args.size() != callee.parameters || callee.parameters > callee.slots.size()) {
             invalid("call argument count mismatch");
         }
+        const bool repl_dispatch = ctx_.repl && !ins.local_closure_call;
         std::vector<std::string> values;
         for (std::size_t k = 0; k < ins.args.size(); ++k) {
             const Index src = arg(ins, k);
@@ -4244,13 +4598,23 @@ private:
                 invalid("call argument type mismatch");
             }
             if (ctx_.unboxed.is_unboxed(callee.slots[k])) {
-                values.push_back(is_unboxed_param_borrowed(callee, k) ? unboxed_ptr(src) : load_unboxed_val(src));
+                if (is_unboxed_param_borrowed(callee, k)) {
+                    values.push_back(unboxed_ptr(src));
+                } else if (is_unboxed_indirect_param(callee, k)) {
+                    if (!repl_dispatch && has_owner_param(callee, k) &&
+                        ctx_.unboxed.type_needs_drop(callee.slots[k])) {
+                        values.emplace_back(); // Copy and clear after recursion check succeeds.
+                    } else {
+                        values.push_back(unboxed_ptr(src));
+                    }
+                } else {
+                    values.push_back(load_unboxed_val(src));
+                }
             } else {
                 values.push_back(load(src));
             }
         }
         hit("mir.call", ins.pos);
-        const bool repl_dispatch = ctx_.repl && !ins.local_closure_call;
         if (ctx_.owning) {
             ctx_.runtime.check_call = true;
             throwing_call("void", "@salus_check_call",
@@ -4259,18 +4623,27 @@ private:
             // 직접 호출은 피호출자가 소유하는 인수만 옮긴다. REPL 디스패치는 실제 진입을 확인한 뒤 옮긴다.
             if (!repl_dispatch) {
                 for (std::size_t k = 0; k < ins.args.size(); ++k) {
-                    if (owns_type(callee.slots[k]) && !ctx_.unboxed.is_unboxed(callee.slots[k]) &&
-                        has_owner_param(callee, k)) {
+                    const Type pt = callee.slots[k];
+                    if (ctx_.unboxed.is_unboxed(pt)) {
+                        if (has_owner_param(callee, k) && ctx_.unboxed.type_needs_drop(pt)) {
+                            const std::string sp = unboxed_ptr(ins.args[k]);
+                            if (is_unboxed_indirect_param(callee, k)) {
+                                const std::string arg_ptr =
+                                    "%unbox.arg." + std::to_string(current_pc_) + "." + std::to_string(k);
+                                emit_unboxed_copy(arg_ptr, sp, pt);
+                                values[k] = arg_ptr;
+                            }
+                            emit_clear_unboxed_at(sp, pt);
+                        }
+                    } else if (owns_type(pt) && has_owner_param(callee, k)) {
                         clear(ins.args[k]);
                     }
                 }
             }
         } else {
-            const std::string within = temp();
-            line(within + " = icmp slt i32 %depth, " + std::to_string(call_limit));
-            check(within, ins.pos, "",
-                  "recursion limit of " + std::to_string(call_limit) + " nested calls exceeded in `" +
-                      callee.name + "`");
+            ctx_.runtime.check_call_fail = true;
+            line("call void @salus_check_call_fail(i32 %depth, ptr " + ctx_.pool.c_string(callee.name) + ", ptr " +
+                 ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos) + ")");
         }
         const std::string depth = temp();
         line(depth + " = add nuw nsw i32 %depth, 1");
@@ -4309,52 +4682,74 @@ private:
             line("br label %" + poll_lbl);
             start_block(done_lbl);
             std::string result;
-            std::string unboxed_loaded;
+            std::string discard_drop_ptr;
             if (callee.result != Type::Unit) {
                 const std::string res_ptr = temp();
-                result = temp();
                 line(res_ptr + " = getelementptr inbounds " + coro_frame_type(ins.target) + ", ptr " + cur +
                      ", i32 0, i32 5");
-                line(result + " = load " + ret_llvm_type(callee) + ", ptr " + res_ptr);
-                if (ctx_.unboxed.is_unboxed(callee.result) && ins.dst != none &&
-                    !is_unboxed_borrowed_slot(ins.dst) && callee.result_borrowed) {
-                    unboxed_loaded = temp();
-                    line(unboxed_loaded + " = load " + val_llvm_type(callee.result) + ", ptr " + result);
+                if (ctx_.unboxed.is_unboxed(callee.result)) {
+                    if (callee.result_borrowed) {
+                        result = temp();
+                        line(result + " = load ptr, ptr " + res_ptr);
+                        if (ins.dst != none && is_unboxed_borrowed_slot(ins.dst)) {
+                            store_borrowed_ptr(ins.dst, result);
+                        } else if (ins.dst != none) {
+                            emit_unboxed_copy(slot_name(ins.dst), result, callee.result);
+                        }
+                    } else if (ins.dst != none) {
+                        emit_unboxed_copy(slot_name(ins.dst), res_ptr, callee.result);
+                    } else if (ctx_.unboxed.type_needs_drop(callee.result)) {
+                        discard_drop_ptr = "%unbox.discard." + std::to_string(current_pc_);
+                        emit_unboxed_copy(discard_drop_ptr, res_ptr, callee.result);
+                    }
+                } else {
+                    result = temp();
+                    line(result + " = load " + coro_result_storage_type(callee) + ", ptr " + res_ptr);
                 }
             }
             line("store ptr null, ptr %child_ptr");
             line("store ptr null, ptr %child_free_ptr");
             line("call void @salus_coro_free(ptr " + cur + ")");
-            if (callee.result == Type::Unit) return;
-            if (ctx_.unboxed.is_unboxed(callee.result)) {
-                if (ins.dst == none) return;
-                if (is_unboxed_borrowed_slot(ins.dst)) {
-                    store_borrowed_ptr(ins.dst, result);
-                } else if (callee.result_borrowed) {
-                    store_unboxed_owned(ins.dst, callee.result, unboxed_loaded);
-                } else {
-                    store_unboxed_owned(ins.dst, callee.result, result);
-                }
-                return;
+            if (!discard_drop_ptr.empty()) {
+                emit_drop_unboxed_at(discard_drop_ptr, callee.result, false);
             }
+            if (callee.result == Type::Unit || ctx_.unboxed.is_unboxed(callee.result)) return;
             if (owns_type(callee.result)) place_owned(ins.dst, callee.result, result);
             else assign(ins.dst, callee.result, result, true);
             return;
         }
         std::string list = "i32 " + depth;
+        std::string indirect_sret_ptr;
+        if (is_unboxed_indirect_ret(callee)) {
+            indirect_sret_ptr =
+                ins.dst != none ? slot_name(ins.dst) : ("%unbox.discard." + std::to_string(current_pc_));
+            list += ", ptr " + indirect_sret_ptr;
+        }
         for (std::size_t k = 0; k < values.size(); ++k)
             list += ", " + param_llvm_type(callee, k) + ' ' + values[k];
+        if (!indirect_sret_ptr.empty()) {
+            throwing_call("void", function_symbol(ins.target), list);
+            if (ins.dst == none && ctx_.unboxed.type_needs_drop(callee.result)) {
+                emit_drop_unboxed_at(indirect_sret_ptr, callee.result, false);
+            }
+            return;
+        }
         const std::string res_ty = ret_llvm_type(callee);
         const std::string result = throwing_call(res_ty, function_symbol(ins.target), list);
         if (callee.result == Type::Unit) return;
         if (ctx_.unboxed.is_unboxed(callee.result)) {
-            if (ins.dst == none) return;
+            if (ins.dst == none) {
+                if (!callee.result_borrowed && ctx_.unboxed.type_needs_drop(callee.result)) {
+                    const std::string dptr = "%unbox.discard." + std::to_string(current_pc_);
+                    line("store " + res_ty + ' ' + result + ", ptr " + dptr);
+                    emit_drop_unboxed_at(dptr, callee.result, false);
+                }
+                return;
+            }
             if (is_unboxed_borrowed_slot(ins.dst)) {
                 store_borrowed_ptr(ins.dst, result);
             } else if (callee.result_borrowed) {
-                const std::string loaded = temp();
-                line(loaded + " = load " + val_llvm_type(callee.result) + ", ptr " + result);
-                store_unboxed_owned(ins.dst, callee.result, loaded);
+                emit_unboxed_copy(slot_name(ins.dst), result, callee.result);
             } else {
                 store_unboxed_owned(ins.dst, callee.result, result);
             }
@@ -4868,13 +5263,23 @@ private:
             const Index src = arg(ins, 0);
             if (!types_match(slot_type(src), fn_.result)) invalid("return type mismatch");
             if (ctx_.unboxed.is_unboxed(fn_.result)) {
-                value = fn_.result_borrowed ? unboxed_ptr(src) : load_unboxed_val(src);
+                if (is_unboxed_indirect_ret(fn_)) {
+                    const std::string sp = unboxed_ptr(src);
+                    emit_unboxed_copy(coroutine_ ? std::string("%retval") : std::string("%sret"), sp, fn_.result);
+                    if (ctx_.unboxed.type_needs_drop(fn_.result)) emit_clear_unboxed_at(sp, fn_.result);
+                } else {
+                    value = fn_.result_borrowed ? unboxed_ptr(src) : load_unboxed_val(src);
+                    if (!fn_.result_borrowed && ctx_.unboxed.type_needs_drop(fn_.result)) {
+                        emit_clear_unboxed_at(unboxed_ptr(src), fn_.result);
+                    }
+                    if (coroutine_ || has_counted_slots_) line("store " + res_ty + ' ' + value + ", ptr %retval");
+                }
             } else {
                 value = load(src);
                 if (is_counted(fn_.result)) retain(value, fn_.result); // 프레임 정리 후 호출자에게 이전된다.
                 if (owns_type(fn_.result)) clear(src);       // 호출자에게 이동된다.
+                if (coroutine_ || has_counted_slots_) line("store " + res_ty + ' ' + value + ", ptr %retval");
             }
-            if (coroutine_ || has_counted_slots_) line("store " + res_ty + ' ' + value + ", ptr %retval");
         }
         if (exports_repl_bindings()) export_repl_bindings();
         hit("mir.return", ins.pos);
@@ -4883,7 +5288,7 @@ private:
             line("br label %exit");
         } else if (coroutine_) {
             line("ret i32 0");
-        } else if (fn_.result == Type::Unit) {
+        } else if (fn_.result == Type::Unit || is_unboxed_indirect_ret(fn_)) {
             line("ret void");
         } else {
             line("ret " + res_ty + ' ' + value);
@@ -5192,7 +5597,7 @@ private:
             open_ = false;
             return;
         }
-        if (fn_.result == Type::Unit) {
+        if (fn_.result == Type::Unit || is_unboxed_indirect_ret(fn_)) {
             line("ret void");
         } else {
             const std::string res_ty = ret_llvm_type(fn_);
@@ -5225,13 +5630,21 @@ private:
             line("store ptr null, ptr %child_free_ptr");
             line("call void @salus_coro_free_with(ptr " + cp + ", ptr " + cf + ")");
         }
+        auto drop_owner_at_unwind = [&](Index slot) {
+            const Type t = fn_.slots[slot];
+            if (!ctx_.unboxed.is_unboxed(t)) {
+                unwind_drop(slot);
+            } else if (ctx_.unboxed.type_needs_drop(t) && !is_unboxed_borrowed_slot(slot)) {
+                emit_drop_unboxed_at(slot_name(slot), t, true);
+            }
+        };
         for (auto it = fn_.owners.rbegin(); it != fn_.owners.rend(); ++it) {
-            if (*it != fn_.protected_result && !ctx_.unboxed.is_unboxed(fn_.slots[*it])) {
-                unwind_drop(*it);
+            if (*it != fn_.protected_result) {
+                drop_owner_at_unwind(*it);
             }
         }
-        if (fn_.protected_result != none && !ctx_.unboxed.is_unboxed(fn_.slots[fn_.protected_result])) {
-            unwind_drop(fn_.protected_result);
+        if (fn_.protected_result != none) {
+            drop_owner_at_unwind(fn_.protected_result);
         }
         release_counted_slots();
         line("resume { ptr, i32 } %lp");
@@ -5261,6 +5674,258 @@ void emit_destructor_callback(const Context& ctx, Index function, std::ostream& 
     out << "  %depth = add nuw nsw i32 %parent, 1\n";
     out << "  call void " << function_symbol(function) << "(i32 %depth, ptr %self)\n";
     out << "  ret void\n}\n\n";
+}
+
+void emit_unboxed_drop_helpers(const Context& ctx, std::ostream& out) {
+    std::set<std::size_t> done_drop_s, done_drop_a, done_clear_s, done_clear_a;
+    for (;;) {
+        bool work_done = false;
+        for (const std::size_t s : std::vector<std::size_t>(
+                 ctx.unboxed_uses.clear_structs.begin(), ctx.unboxed_uses.clear_structs.end())) {
+            if (!done_clear_s.insert(s).second) continue;
+            work_done = true;
+            const auto& sh = ctx.module.structures.at(s);
+            const auto& st = ctx.unboxed.structs.at(s);
+            out << "define internal void @salus.clear.s" << s << "(ptr %self)" << ctx.attributes << " {\nentry:\n";
+            if (st.is_enum) {
+                out << "  store i32 -1, ptr %self\n  ret void\n}\n\n";
+                continue;
+            }
+            if (sh.destructor != none) {
+                out << "  %fp = getelementptr inbounds " << st.llvm_type << ", ptr %self, i32 0, i32 "
+                    << st.live_flag_index << '\n'
+                    << "  store i8 0, ptr %fp\n";
+            }
+            for (std::size_t i = 0; i < sh.fields.size(); ++i) {
+                if (ctx.unboxed.type_needs_drop(sh.fields[i])) {
+                    const std::string csym = ctx.unboxed_uses.record_clear(ctx.unboxed, sh.fields[i]);
+                    out << "  %f" << i << " = getelementptr inbounds " << st.llvm_type
+                        << ", ptr %self, i32 0, i32 " << i << '\n'
+                        << "  call void " << csym << "(ptr %f" << i << ")\n";
+                }
+            }
+            out << "  ret void\n}\n\n";
+        }
+        for (const std::size_t a : std::vector<std::size_t>(
+                 ctx.unboxed_uses.clear_arrays.begin(), ctx.unboxed_uses.clear_arrays.end())) {
+            if (!done_clear_a.insert(a).second) continue;
+            work_done = true;
+            const auto& ash = ctx.module.arrays.at(a);
+            const auto& al = ctx.unboxed.arrays.at(a);
+            out << "define internal void @salus.clear.a" << a << "(ptr %self)" << ctx.attributes << " {\nentry:\n";
+            if (ash.length <= 0 || !al.needs_drop) {
+                out << "  ret void\n}\n\n";
+                continue;
+            }
+            const std::string elem_clear = ctx.unboxed_uses.record_clear(ctx.unboxed, ash.element);
+            if (ash.length <= 8) {
+                for (std::int32_t i = 0; i < ash.length; ++i) {
+                    out << "  %e" << i << " = getelementptr inbounds " << al.llvm_type
+                        << ", ptr %self, i32 0, i32 " << i << '\n'
+                        << "  call void " << elem_clear << "(ptr %e" << i << ")\n";
+                }
+                out << "  ret void\n}\n\n";
+            } else {
+                out << "  br label %loop\n"
+                    << "loop:\n"
+                    << "  %i = phi i32 [ 0, %entry ], [ %next, %loop ]\n"
+                    << "  %ep = getelementptr inbounds " << al.llvm_type << ", ptr %self, i32 0, i32 %i\n"
+                    << "  call void " << elem_clear << "(ptr %ep)\n"
+                    << "  %next = add nuw nsw i32 %i, 1\n"
+                    << "  %more = icmp slt i32 %next, " << ash.length << '\n'
+                    << "  br i1 %more, label %loop, label %done\n"
+                    << "done:\n  ret void\n}\n\n";
+            }
+        }
+        for (const std::size_t s : std::vector<std::size_t>(
+                 ctx.unboxed_uses.drop_structs.begin(), ctx.unboxed_uses.drop_structs.end())) {
+            if (!done_drop_s.insert(s).second) continue;
+            work_done = true;
+            const auto& sh = ctx.module.structures.at(s);
+            const auto& st = ctx.unboxed.structs.at(s);
+            if (st.is_enum) {
+                struct ActiveVar {
+                    std::size_t v;
+                    std::vector<std::size_t> rev_fields;
+                };
+                std::vector<ActiveVar> active;
+                bool need_personality = false;
+                for (std::size_t v = 0; v < sh.variants.size(); ++v) {
+                    std::vector<std::size_t> rf;
+                    for (std::size_t i = sh.variants[v].size(); i-- > 0;) {
+                        if (ctx.unboxed.type_needs_drop(sh.variants[v][i])) rf.push_back(i);
+                    }
+                    if (!rf.empty()) {
+                        if (rf.size() >= 2) need_personality = true;
+                        active.push_back({v, std::move(rf)});
+                    }
+                }
+                if (need_personality) ctx.runtime.personality = true;
+                out << "define internal void @salus.drop.s" << s << "(ptr %self, i32 %depth)" << ctx.attributes
+                    << (need_personality ? (" personality ptr " + std::string(kPersonality)) : "")
+                    << " {\nentry:\n";
+                if (active.empty()) {
+                    out << "  ret void\n}\n\n";
+                    continue;
+                }
+                out << "  %tag = load i32, ptr %self\n"
+                    << "  switch i32 %tag, label %done [";
+                for (const auto& av : active) out << " i32 " << av.v << ", label %v" << av.v;
+                out << " ]\n";
+                for (const auto& av : active) {
+                    const std::string& gty = st.variant_types.at(av.v);
+                    out << "v" << av.v << ":\n"
+                        << "  store i32 -1, ptr %self\n";
+                    if (av.rev_fields.size() == 1) {
+                        const std::size_t fi = av.rev_fields[0];
+                        const std::string dsym = ctx.unboxed_uses.record_drop(ctx.unboxed, sh.variants[av.v][fi]);
+                        out << "  %f." << av.v << " = getelementptr inbounds " << gty << ", ptr %self, i32 0, i32 " << fi << '\n'
+                            << "  call void " << dsym << "(ptr %f." << av.v << ", i32 %depth)\n"
+                            << "  br label %done\n";
+                    } else {
+                        for (std::size_t k = 0; k < av.rev_fields.size(); ++k) {
+                            const std::size_t fi = av.rev_fields[k];
+                            const std::string dsym = ctx.unboxed_uses.record_drop(ctx.unboxed, sh.variants[av.v][fi]);
+                            out << "  %f." << av.v << '.' << k << " = getelementptr inbounds " << gty
+                                << ", ptr %self, i32 0, i32 " << fi << '\n';
+                            if (k + 1 < av.rev_fields.size()) {
+                                const std::string next_lbl = "v" + std::to_string(av.v) + ".s" + std::to_string(k + 1);
+                                out << "  invoke void " << dsym << "(ptr %f." << av.v << '.' << k
+                                    << ", i32 %depth) to label %" << next_lbl << " unwind label %lpad.v" << av.v << '\n'
+                                    << next_lbl << ":\n";
+                            } else {
+                                out << "  call void " << dsym << "(ptr %f." << av.v << '.' << k << ", i32 %depth)\n"
+                                    << "  br label %done\n";
+                            }
+                        }
+                        out << "lpad.v" << av.v << ":\n"
+                            << "  %lp.v" << av.v << " = landingpad { ptr, i32 } cleanup\n";
+                        for (std::size_t k = 0; k < av.rev_fields.size(); ++k) {
+                            const std::size_t fi = av.rev_fields[k];
+                            const std::string dsym = ctx.unboxed_uses.record_drop(ctx.unboxed, sh.variants[av.v][fi]);
+                            out << "  %uf." << av.v << '.' << k << " = getelementptr inbounds " << gty
+                                << ", ptr %self, i32 0, i32 " << fi << '\n'
+                                << "  call void " << dsym << "(ptr %uf." << av.v << '.' << k << ", i32 %depth)\n";
+                        }
+                        out << "  resume { ptr, i32 } %lp.v" << av.v << '\n';
+                    }
+                }
+                out << "done:\n  ret void\n}\n\n";
+                continue;
+            }
+
+            std::vector<std::size_t> rev_fields;
+            for (std::size_t i = sh.fields.size(); i-- > 0;) {
+                if (ctx.unboxed.type_needs_drop(sh.fields[i])) rev_fields.push_back(i);
+            }
+            const bool has_dtor = (sh.destructor != none);
+            const bool need_personality = !rev_fields.empty() && (has_dtor || rev_fields.size() >= 2);
+            if (need_personality) ctx.runtime.personality = true;
+            if (has_dtor) ctx.runtime.unboxed_dtor = true;
+            out << "define internal void @salus.drop.s" << s << "(ptr %self, i32 %depth)" << ctx.attributes
+                << (need_personality ? (" personality ptr " + std::string(kPersonality)) : "")
+                << " {\nentry:\n";
+            if (!has_dtor && rev_fields.empty()) {
+                out << "  ret void\n}\n\n";
+                continue;
+            }
+            if (has_dtor) {
+                out << "  %fp = getelementptr inbounds " << st.llvm_type << ", ptr %self, i32 0, i32 "
+                    << st.live_flag_index << '\n'
+                    << "  %fval = load i8, ptr %fp\n"
+                    << "  %live = icmp ne i8 %fval, 0\n"
+                    << "  br i1 %live, label %run, label %done\n"
+                    << "run:\n"
+                    << "  store i8 0, ptr %fp\n";
+                const std::string dtor_sym = destructor_symbol(sh.destructor);
+                if (rev_fields.empty()) {
+                    out << "  call void @salus_unboxed_dtor(ptr " << dtor_sym << ", ptr %self, i32 %depth)\n"
+                        << "  br label %done\n";
+                } else {
+                    out << "  invoke void @salus_unboxed_dtor(ptr " << dtor_sym
+                        << ", ptr %self, i32 %depth) to label %fields unwind label %lpad\n"
+                        << "fields:\n";
+                }
+            }
+            if (!rev_fields.empty()) {
+                for (std::size_t k = 0; k < rev_fields.size(); ++k) {
+                    const std::size_t fi = rev_fields[k];
+                    const std::string dsym = ctx.unboxed_uses.record_drop(ctx.unboxed, sh.fields[fi]);
+                    out << "  %f." << k << " = getelementptr inbounds " << st.llvm_type
+                        << ", ptr %self, i32 0, i32 " << fi << '\n';
+                    if (need_personality && k + 1 < rev_fields.size()) {
+                        const std::string next_lbl = "fld." + std::to_string(k + 1);
+                        out << "  invoke void " << dsym << "(ptr %f." << k
+                            << ", i32 %depth) to label %" << next_lbl << " unwind label %lpad\n"
+                            << next_lbl << ":\n";
+                    } else {
+                        out << "  call void " << dsym << "(ptr %f." << k << ", i32 %depth)\n";
+                        if (has_dtor) out << "  br label %done\n";
+                        else out << "  ret void\n";
+                    }
+                }
+                if (need_personality) {
+                    out << "lpad:\n"
+                        << "  %lp = landingpad { ptr, i32 } cleanup\n";
+                    for (std::size_t k = 0; k < rev_fields.size(); ++k) {
+                        const std::size_t fi = rev_fields[k];
+                        const std::string dsym = ctx.unboxed_uses.record_drop(ctx.unboxed, sh.fields[fi]);
+                        out << "  %uf." << k << " = getelementptr inbounds " << st.llvm_type
+                            << ", ptr %self, i32 0, i32 " << fi << '\n'
+                            << "  call void " << dsym << "(ptr %uf." << k << ", i32 %depth)\n";
+                    }
+                    out << "  resume { ptr, i32 } %lp\n";
+                }
+            }
+            if (has_dtor) out << "done:\n  ret void\n";
+            out << "}\n\n";
+        }
+        for (const std::size_t a : std::vector<std::size_t>(
+                 ctx.unboxed_uses.drop_arrays.begin(), ctx.unboxed_uses.drop_arrays.end())) {
+            if (!done_drop_a.insert(a).second) continue;
+            work_done = true;
+            const auto& ash = ctx.module.arrays.at(a);
+            const auto& al = ctx.unboxed.arrays.at(a);
+            if (ash.length <= 0 || !al.needs_drop) {
+                out << "define internal void @salus.drop.a" << a << "(ptr %self, i32 %depth)" << ctx.attributes
+                    << " {\nentry:\n  ret void\n}\n\n";
+                continue;
+            }
+            const std::string elem_drop = ctx.unboxed_uses.record_drop(ctx.unboxed, ash.element);
+            if (ash.length == 1) {
+                out << "define internal void @salus.drop.a" << a << "(ptr %self, i32 %depth)" << ctx.attributes
+                    << " {\nentry:\n"
+                    << "  %e0 = getelementptr inbounds " << al.llvm_type << ", ptr %self, i32 0, i32 0\n"
+                    << "  call void " << elem_drop << "(ptr %e0, i32 %depth)\n"
+                    << "  ret void\n}\n\n";
+            } else {
+                ctx.runtime.personality = true;
+                out << "define internal void @salus.drop.a" << a << "(ptr %self, i32 %depth)" << ctx.attributes
+                    << " personality ptr " << kPersonality << " {\nentry:\n  br label %loop\n"
+                    << "loop:\n"
+                    << "  %i = phi i32 [ " << (ash.length - 1) << ", %entry ], [ %next, %latch ]\n"
+                    << "  %ep = getelementptr inbounds " << al.llvm_type << ", ptr %self, i32 0, i32 %i\n"
+                    << "  invoke void " << elem_drop << "(ptr %ep, i32 %depth) to label %latch unwind label %lpad\n"
+                    << "latch:\n"
+                    << "  %done = icmp eq i32 %i, 0\n"
+                    << "  %next = add nsw i32 %i, -1\n"
+                    << "  br i1 %done, label %ret, label %loop\n"
+                    << "ret:\n  ret void\n"
+                    << "lpad:\n  %lp = landingpad { ptr, i32 } cleanup\n  br label %ul\n"
+                    << "ul:\n"
+                    << "  %ui = phi i32 [ " << (ash.length - 1) << ", %lpad ], [ %unext, %ulatch ]\n"
+                    << "  %uep = getelementptr inbounds " << al.llvm_type << ", ptr %self, i32 0, i32 %ui\n"
+                    << "  call void " << elem_drop << "(ptr %uep, i32 %depth)\n"
+                    << "  br label %ulatch\n"
+                    << "ulatch:\n"
+                    << "  %udone = icmp eq i32 %ui, 0\n"
+                    << "  %unext = add nsw i32 %ui, -1\n"
+                    << "  br i1 %udone, label %uresume, label %ul\n"
+                    << "uresume:\n  resume { ptr, i32 } %lp\n}\n\n";
+            }
+        }
+        if (!work_done) break;
+    }
 }
 
 // 소멸자를 부른 경로가 정상 종료인지 패닉 정리인지 관측에 남긴다. 같은 효과를 내도 잘못된 정리 경로로 실행된 경우를 구별할 수 있다.
@@ -5308,27 +5973,46 @@ void emit_trace(const Function& entry, bool result, RuntimeUse& runtime, std::os
 std::string emit_entry_call(const Context& ctx, std::ostream& out, std::uint32_t dbg_loc = 0) {
     const auto& module = ctx.module;
     auto& runtime = ctx.runtime;
-    const auto result = module.functions[module.entry].result;
+    const Function& entry = module.functions[module.entry];
+    const auto result = entry.result;
     const std::string dbg = dbg_loc != 0 ? ", !dbg !" + std::to_string(dbg_loc) : "";
     const std::string res_ty = ctx.unboxed.val_type(result);
-    const std::string invocation = "call " + res_ty + ' ' + function_symbol(module.entry) + "(i32 1)" + dbg;
     if (result == Type::Unit) {
-        out << "  " << invocation << '\n';
+        out << "  call void " << function_symbol(module.entry) << "(i32 1)" << dbg << '\n';
         return "0";
     }
-    out << "  %result = " << invocation << '\n';
+    const bool indirect =
+        !entry.result_borrowed && ctx.unboxed.is_unboxed(result) && ctx.unboxed.size_of(result) > kIndirectUnboxedThreshold;
+    bool boxed_unboxed = false;
+    if (indirect) {
+        out << "  %main.box = alloca " << res_ty << '\n'
+            << "  call void " << function_symbol(module.entry) << "(i32 1, ptr %main.box)" << dbg << '\n';
+        boxed_unboxed = true;
+    } else {
+        out << "  %result = call " << res_ty << ' ' << function_symbol(module.entry) << "(i32 1)" << dbg << '\n';
+    }
     if (module.result_main) {
         if (ctx.unboxed.is_unboxed(result)) {
-            out << "  %main.box = alloca " << res_ty << "\n"
-                   "  store " << res_ty << " %result, ptr %main.box\n"
-                   "  %main.status = load i32, ptr %main.box\n";
+            if (!boxed_unboxed) {
+                out << "  %main.box = alloca " << res_ty << "\n"
+                       "  store " << res_ty << " %result, ptr %main.box\n";
+                boxed_unboxed = true;
+            }
+            out << "  %main.status = load i32, ptr %main.box\n";
         } else {
             runtime.owned_cell = true;
             out << "  %main.tag = call ptr @salus_owned_cell(ptr %result, i32 0)\n"
                    "  %main.status = load i32, ptr %main.tag\n";
         }
     }
-    if (module.owns(result) && !ctx.unboxed.is_unboxed(result)) {
+    if (ctx.unboxed.type_needs_drop(result)) {
+        if (!boxed_unboxed) {
+            out << "  %main.box = alloca " << res_ty << "\n"
+                   "  store " << res_ty << " %result, ptr %main.box\n";
+        }
+        const std::string dsym = ctx.unboxed_uses.record_drop(ctx.unboxed, result);
+        out << "  call void " << dsym << "(ptr %main.box, i32 0)\n";
+    } else if (module.owns(result) && !ctx.unboxed.is_unboxed(result)) {
         runtime.owned_drop = true;
         out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
     } else if (is_array(result) && !ctx.unboxed.is_unboxed(result)) {
@@ -5572,13 +6256,13 @@ std::string emit_coro_entry_helpers(const Context& ctx, std::ostream& out) {
         return coro_poll_symbol(module.entry);
     }
     const std::string res_ty = ctx.unboxed.val_type(result);
-    out << "  %slot = getelementptr inbounds " << coro_frame_type(module.entry) << ", ptr %frame, i32 0, i32 5\n"
-        << "  %result = load " << res_ty << ", ptr %slot\n";
+    out << "  %slot = getelementptr inbounds " << coro_frame_type(module.entry) << ", ptr %frame, i32 0, i32 5\n";
+    if (!ctx.unboxed.is_unboxed(result)) {
+        out << "  %result = load " << res_ty << ", ptr %slot\n";
+    }
     if (module.result_main) {
         if (ctx.unboxed.is_unboxed(result)) {
-            out << "  %main.box = alloca " << res_ty << "\n"
-                << "  store " << res_ty << " %result, ptr %main.box\n"
-                << "  %main.status = load i32, ptr %main.box\n";
+            out << "  %main.status = load i32, ptr %slot\n";
         } else {
             runtime.owned_cell = true;
             out << "  %is_null = icmp eq ptr %result, null\n"
@@ -5588,8 +6272,13 @@ std::string emit_coro_entry_helpers(const Context& ctx, std::ostream& out) {
                 << "  %main.tag = call ptr @salus_owned_cell(ptr %result, i32 0)\n"
                 << "  %main.status = load i32, ptr %main.tag\n";
         }
+    } else if (ctx.unboxed.is_unboxed(result) && result == Type::I32) {
+        out << "  %result = load i32, ptr %slot\n";
     }
-    if (module.owns(result) && !ctx.unboxed.is_unboxed(result)) {
+    if (ctx.unboxed.type_needs_drop(result)) {
+        const std::string dsym = ctx.unboxed_uses.record_drop(ctx.unboxed, result);
+        out << "  call void " << dsym << "(ptr %slot, i32 0)\n";
+    } else if (module.owns(result) && !ctx.unboxed.is_unboxed(result)) {
         runtime.owned_drop = true;
         out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
     } else if (is_array(result) && !ctx.unboxed.is_unboxed(result)) {
@@ -5888,8 +6577,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
                 dynamic_text = true;
         }
     }
-    const UnboxedInfo unboxed = compute_unboxed_info(module, false, dynamic_text);
-    const bool owning = module.live_io || unboxed.has_boxed_struct || module.tasks || dynamic_text;
+    const UnboxedInfo unboxed = compute_unboxed_info(module, false, dynamic_text, hits);
+    const bool owning = module.live_io || unboxed.has_boxed_struct || unboxed.has_unboxed_drop ||
+                        module.tasks || dynamic_text;
     const std::set<Index> job_target_set(job_targets.begin(), job_targets.end());
     const auto ahead = ahead_kernels(module, std::move(job_targets));
     std::vector<bool> suspendable;
@@ -5901,8 +6591,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     std::optional<DwarfBuilder> dwarf;
     if (!release) dwarf.emplace(source);
     const bool use_c_abi_ext = target_uses_c_abi_ext(target_triple);
+    const UnboxedDropUse unboxed_uses;
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead, suspendable, unboxed,
-                          sanitize_native ? " sanitize_address" : "", false,
+                          unboxed_uses, sanitize_native ? " sanitize_address" : "", false,
                           self_contained && !explicit_nonfinite, release, release && anti_attach,
                           dwarf ? &*dwarf : nullptr, use_c_abi_ext};
 
@@ -5923,6 +6614,11 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
         emit_destructor_callback(context, shape.destructor, body);
         has_destructor = true;
     }
+    const Type entry_result = module.functions[module.entry].result;
+    if (unboxed.type_needs_drop(entry_result)) {
+        (void)unboxed_uses.record_drop(unboxed, entry_result);
+    }
+    emit_unboxed_drop_helpers(context, body);
     if (hits && has_destructor) emit_drop_hit(context, body);
     for (Index target : job_target_set) {
         emit_task_callback(context, target, body);
@@ -6065,10 +6761,11 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         module.sources.empty() ? "module" : std::string_view(module.sources.front());
     // 문자열 리터럴만 있는 판에서도 네이티브 문자열의 소유권과 언와인드 경로를 사용한다.
     const std::string_view sanitize = sanitize_native ? " sanitize_address" : "";
-    const UnboxedInfo unboxed = compute_unboxed_info(module, true, true);
+    const UnboxedInfo unboxed = compute_unboxed_info(module, true, true, false);
+    const UnboxedDropUse unboxed_uses;
     const Context context{module, entry, false, true, true, pool, runtime, ahead, suspendable, unboxed,
-                          sanitize_native ? " sanitize_address uwtable" : " uwtable", true, false, false, false,
-                          nullptr, target_uses_c_abi_ext("")};
+                          unboxed_uses, sanitize_native ? " sanitize_address uwtable" : " uwtable", true, false, false,
+                          false, nullptr, target_uses_c_abi_ext("")};
     std::ostringstream body;
     const auto value_type = [&](Type type) {
         while (is_array(type)) type = shape_of(module, type).element;

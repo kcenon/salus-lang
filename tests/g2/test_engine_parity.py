@@ -16,6 +16,7 @@
 """
 import contextlib
 import itertools
+import os
 import subprocess
 import sys
 import tempfile
@@ -722,6 +723,102 @@ DEPTH_RUNS = (
         shallow_destructor(286), 1, lines("body", limit("2:53", 288, "burn"))),
 )
 
+RAII_PARITY_SRC_PANIC = GUARDS + '''struct PanicOuter {
+    a: Guard;
+    b: Guard;
+    ~PanicOuter() {
+        trace::audit("outer-before-panic");
+        assert(false);
+        trace::audit("outer-after-panic");
+    }
+}
+fn main() {
+    let keep = make("caller-keep");
+    {
+        let p = PanicOuter { a: make("field-a"), b: make("field-b") };
+        io::println("inside");
+    }
+    io::println("after");
+}
+'''
+
+
+def _line_col(source, token):
+    idx = source.index(token)
+    prefix = source[:idx]
+    return f"{prefix.count(chr(10)) + 1}:{len(prefix.rsplit(chr(10), 1)[-1]) + 1}"
+
+
+RAII_PARITY_RUNS = (
+    Run("raii-unboxed-partial-and-enum", "언박싱 RAII 구조체·열거형·배열의 부분 이동, ? 전파, 덮어쓰기, 패닉 정리가 세 엔진에서 같다",
+        "compiler/prototype/codegen/mir_llvm.cpp", GUARDS + '''struct Pair { a: Guard; b: Guard; }
+struct Outer {
+    a: Guard;
+    b: Guard;
+    ~Outer() { trace::audit("outer-dtor"); }
+}
+enum Outcome { OkG(Guard), ErrG(Guard) }
+fn make_out(ok: bool) -> Outcome {
+    if ok { Outcome::OkG(make("ok-g")) } else { Outcome::ErrG(make("err-g")) }
+}
+fn try_res(ok: bool) -> Result<i32, Guard> {
+    let r: Result<Guard, Guard> = if ok { Ok(make("res-ok")) } else { Err(make("res-err")) };
+    let v = r?;
+    io::println(v.label);
+    Ok(7)
+}
+fn overwrite_panic() {
+    var arr = [make("arr0"), make("arr1")];
+    arr[0] = make("arr0-new");
+    let first = arr[0].label;
+    io::println(first);
+}
+fn main() {
+    {
+        var p = Pair { a: make("p-a"), b: make("p-b") };
+        let moved_a = p.a;
+        io::println(moved_a.label);
+    }
+    {
+        let o = Outer { a: make("o-a"), b: make("o-b") };
+        let chosen = if true { make("c1") } else { make("c2") };
+        io::println(chosen.label);
+    }
+    match make_out(false) {
+        Outcome::OkG(g) => io::println(g.label),
+        Outcome::ErrG(e) => io::println(e.label),
+    }
+    let _ = try_res(true);
+    let _ = try_res(false);
+    overwrite_panic();
+}
+''', 0, lines(
+        "p-a", "audit:p-a", "audit:p-b",
+        "c1", "audit:c1", "audit:outer-dtor", "audit:o-b", "audit:o-a",
+        "err-g", "audit:err-g",
+        "res-ok", "audit:res-ok",
+        "audit:res-err",
+        "audit:arr0", "arr0-new", "audit:arr1", "audit:arr0-new",
+    )),
+    Run("raii-dtor-panic-drops-children", "~Outer()가 패닉으로 언와인드해도 남은 필드 b, a가 역순으로 해제된다",
+        "compiler/prototype/codegen/mir_llvm.cpp", RAII_PARITY_SRC_PANIC,
+        1, lines("inside", "audit:outer-before-panic", "audit:field-b", "audit:field-a", "audit:caller-keep",
+                 f"$SRC:{_line_col(RAII_PARITY_SRC_PANIC, 'assert(false)')}: [E_RUNTIME] assertion failed")),
+    Run("raii-async-await-drop", "async fn 안의 언박싱 RAII 가드가 .await 경계를 넘어 살아 있다가 역순으로 해제된다",
+        "compiler/prototype/codegen/mir_llvm.cpp", GUARDS + '''async fn child() {
+    let g1 = make("async-1");
+    time::sleep_until(1).await;
+    let g2 = make("async-2");
+    io::println(g1.label);
+    io::println(g2.label);
+}
+async fn main() {
+    let root = make("main-root");
+    child().await;
+}
+''', 0, lines("async-1", "async-2", "audit:async-2", "audit:async-1", "audit:main-root"), ORDERS),
+)
+
 
 # ===== 문자열 ==============================================================================================
 TEXT_DOC = "docs/usage.md#실행-중-표준-입력에서-읽기"
@@ -1298,6 +1395,7 @@ SUITES = {
     "test_duration_rounding_and_traps_in_every_engine": (DURATION_RUNS,),
     "test_supervisor_scenarios_under_every_schedule": (SUPERVISE_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
+    "test_unboxed_raii_drop_order_and_unwind_parity": (RAII_PARITY_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
 
@@ -1353,29 +1451,30 @@ class EngineParity(unittest.TestCase):
         self.assertEqual(got, want, msg)
         self.compared += 1
 
-    def call(self, argv, stdin=b"", merged=False):
+    def call(self, argv, stdin=b"", merged=False, env=None):
+        run_env = {**os.environ, **env} if env else None
         if merged:
             r = subprocess.run([str(a) for a in argv], input=stdin, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, timeout=60)
+                               stderr=subprocess.STDOUT, env=run_env, timeout=60)
             return r.returncode, r.stdout.decode("utf-8")
-        r = subprocess.run([str(a) for a in argv], input=stdin, capture_output=True, timeout=60)
+        r = subprocess.run([str(a) for a in argv], input=stdin, capture_output=True, env=run_env, timeout=60)
         return r.returncode, r.stdout.decode("utf-8"), r.stderr.decode("utf-8")
 
-    def prepare(self, name, source):
+    def prepare(self, name, source, extra_build_flags=()):
         """소스를 쓰고 check가 조용히 통과하는지, 네이티브 빌드가 성공하는지 확인한 뒤 (소스, 실행 파일)을 준다."""
         src = self.dir / f"{name}.sal"
         src.write_text(source, encoding="utf-8")
         self.assertEqual(self.call([BINARY, "check", src]), (0, "", ""), name)
         exe = self.dir / f"{name}-exe"
-        self.assertEqual(self.call([BINARY, "build", "-o", exe, src]), (0, "", ""), name)
+        self.assertEqual(self.call([BINARY, "build", *extra_build_flags, "-o", exe, src]), (0, "", ""), name)
         return src, exe
 
-    def execute(self, engine, src, exe, order=None, stdin=b"", merged=False):
+    def execute(self, engine, src, exe, order=None, stdin=b"", merged=False, native_env=None):
         argv = {"ast": [BINARY, "run"], "mir": [BINARY, "run", "--engine", "mir"], "native": [exe]}[engine]
         argv = argv + (["--schedule", order] if order else []) + ([] if engine == "native" else [src])
-        return self.call(argv, stdin, merged)
+        return self.call(argv, stdin, merged, env=(native_env if engine == "native" else None))
 
-    def check_runs(self):
+    def check_runs(self, native_env=None):
         """등록부가 이 시험 메서드에 준 표를 모두 실행한다. 행마다 (순서 × 엔진)마다 따로 받은 두 스트림과 합친 스트림을
         한 번씩 정확 대조한다."""
         for case in (case for table in SUITES[self._testMethodName] for case in table):
@@ -1388,8 +1487,10 @@ class EngineParity(unittest.TestCase):
                     want = (case.code, text(e for e in events if not e.startswith(STDERR_PREFIXES)),
                             text(e for e in events if e.startswith(STDERR_PREFIXES)))
                     for engine in ENGINES:
-                        self.exact(self.execute(engine, src, exe, order, case.stdin), want, f"{engine} {order}")
-                        self.exact(self.execute(engine, src, exe, order, case.stdin, merged=True),
+                        self.exact(self.execute(engine, src, exe, order, case.stdin, native_env=native_env),
+                                   want, f"{engine} {order}")
+                        self.exact(self.execute(engine, src, exe, order, case.stdin, merged=True,
+                                                native_env=native_env),
                                    (case.code, text(events)), f"{engine} {order} 2>&1")
 
     # ----- 표 자체의 점검: 이 표가 공허하게 통과하지 않도록 고정 자료의 일관성을 확인한다 -----
@@ -1514,7 +1615,78 @@ class EngineParity(unittest.TestCase):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):
+        self.check_runs(native_env={"SALUS_CALL_LIMIT": "256"})
+
+    def test_unboxed_raii_drop_order_and_unwind_parity(self):
         self.check_runs()
+        # Verify unboxed RAII cases also run identically under --release and --sanitize-native, and double-panic aborts.
+        extra_flags = ["--release"]
+        if (BINARY.parent / "libsalus_rt_sanitized.a").is_file():
+            extra_flags.append("--sanitize-native")
+        for case in RAII_PARITY_RUNS:
+            for flag in extra_flags:
+                with self.subTest(case=case.id, flag=flag):
+                    src, exe = self.prepare(f"{case.id}-{flag.strip('-')}", case.source, (flag,))
+                    for order in case.orders or (None,):
+                        events = dict(case.variants).get(order, case.events)
+                        text = lambda chosen: "".join(e + "\n" for e in chosen).replace("$SRC", str(src))
+                        want_stdout = text(e for e in events if not e.startswith(STDERR_PREFIXES))
+                        want_stderr = text(e for e in events if e.startswith(STDERR_PREFIXES))
+                        code, out, err = self.execute("native", src, exe, order, case.stdin)
+                        self.assertEqual(code, case.code)
+                        self.assertEqual(out, want_stdout)
+                        if flag == "--release" and "$SRC:" in "".join(events):
+                            self.assertIn(want_stderr.replace(str(src), src.name), err)
+                        else:
+                            self.assertEqual(err, want_stderr)
+
+        dbl_src = GUARDS + '''
+struct DoubleBomb {
+    label: str;
+    ~DoubleBomb() { trace::audit(self.label); assert(false); }
+}
+fn main() {
+    let first = DoubleBomb { label: "first" };
+    let second = DoubleBomb { label: "second" };
+    assert(false);
+}
+'''
+        _, dbl_exe = self.prepare("raii-double-panic", dbl_src)
+        code, out, err = self.call([dbl_exe])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("audit:second\n", err)
+        self.assertIn("[E_RUNTIME] double panic while unwinding: assertion failed\n", err)
+
+    def test_native_exceeds_interpreter_call_limit_and_guards_stack(self):
+        scalar_src = '''module deep;
+fn count(n: i32) -> i32 { if n == 0 { 0 } else { 1 + count(n - 1) } }
+fn main() { io::println(count(1000)); }
+'''
+        _, scalar_exe = self.prepare("native-deep-scalar", scalar_src)
+        self.assertEqual(self.call([scalar_exe]), (0, "1000\n", ""))
+
+        raii_src = GUARDS + '''fn dive(n: i32) -> i32 {
+    let g = make("d");
+    if n == 0 { 0 } else { 1 + dive(n - 1) }
+}
+fn main() { io::println(dive(500)); }
+'''
+        _, raii_exe = self.prepare("native-deep-raii", raii_src)
+        code, out, err = self.call([raii_exe])
+        self.assertEqual((code, out), (0, "500\n"))
+        self.assertEqual(err.count("audit:d\n"), 501)
+
+        inf_src = GUARDS + '''fn dive_inf(n: i32) -> i32 {
+    let g = Guard { label: "live" };
+    if n == -1 { 0 } else { 1 + dive_inf(n + 1) }
+}
+fn main() { io::println(dive_inf(0)); }
+'''
+        inf_path, inf_exe = self.prepare("native-inf-guard", inf_src)
+        code, out, err = self.call([inf_exe])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("audit:live\n", err)
+        self.assertIn(f"{inf_path}:{_line_col(inf_src, 'dive_inf(n + 1)')}: [E_RUNTIME] stack overflow: call stack guard exceeded in `dive_inf`\n", err)
 
     def test_text_length_and_content_boundaries(self):
         self.check_runs()
