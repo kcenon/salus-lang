@@ -3000,6 +3000,170 @@ void test_stage4_features() {
                 "true", yes(anti_attach_ok));
 }
 
+void test_type_expr_ast() {
+    Table table("type_expr_ast",
+                "compiler/prototype/frontend/{syntax.hpp,parse.cpp}, mir/reload_interface.cpp");
+    using K = salus::TypeExpr::Kind;
+
+    const auto parsed = salus::parse(
+        "module u_type_expr;\n"
+        "struct Foo { x: i32; }\n"
+        "struct Box<T> { v: T; }\n"
+        "fn kinds(\n"
+        "    u0: (),\n"
+        "    u1: void,\n"
+        "    n0: i32,\n"
+        "    n1: task::Priority,\n"
+        "    q0: f64[mg],\n"
+        "    q1: i32[mL/h],\n"
+        "    r0: &str,\n"
+        "    r1: &Foo,\n"
+        "    r2: &mut Foo,\n"
+        "    r3: &mut Bytes,\n"
+        "    r4: &Cell<i32>,\n"
+        "    s0: &[i32],\n"
+        "    s1: &mut [u8],\n"
+        "    p0: *const u8,\n"
+        "    p1: *mut i32,\n"
+        "    a0: [f64[mg]; 3],\n"
+        "    t0: (i32,),\n"
+        "    t1: (i32, bool),\n"
+        "    g0: Vec<i32>,\n"
+        "    g1: Result<i32, Error>,\n"
+        "    g2: Point3<Lps>,\n"
+        "    g3: Affine<Ras, Lps>,\n"
+        "    g4: Code<Kcd<8>>,\n"
+        "    g5: Phi<str>,\n"
+        "    o0: i32?,\n"
+        "    o1: i32??,\n"
+        ") -> () {\n"
+        "    let _x: i32 = 1 as i32;\n"
+        "    let _v = Vec::<i32>::new();\n"
+        "    let _pt = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);\n"
+        "    let _b = Box::<i32> { v: 1 };\n"
+        "}\n"
+        "concept HasItem {\n"
+        "    type Item;\n"
+        "    fn get(&self) -> Self::Item;\n"
+        "}\n"
+        "struct Dummy { v: i32; }\n"
+        "impl HasItem for Dummy {\n"
+        "    type Item = m::Bar;\n"
+        "    fn get(&self) -> Self::Item { loop {} }\n"
+        "}\n"
+        "fn main() {}\n");
+
+    const auto& fn = parsed.functions.at(0);
+    const auto& ps = fn.params;
+    const bool unit_ok =
+        ps[0].type.kind == K::Unit && ps[0].type.name == "void" &&
+        ps[1].type.kind == K::Unit && ps[1].type.name == "void" &&
+        fn.result.kind == K::Unit && fn.result.name == "void";
+    table.check("type-expr/unit", "() and void parse to TypeExpr::Kind::Unit", "true", yes(unit_ok));
+
+    const auto& self_item = parsed.concepts.at(0).methods.at(0).result;
+    const auto& mod_bar = parsed.impls.at(0).associated_types.at(0).second;
+    const bool named_ok =
+        ps[2].type.kind == K::Named && ps[2].type.base == "i32" && ps[2].type.name == "i32" &&
+        ps[3].type.kind == K::Named && ps[3].type.base == "task::Priority" &&
+        self_item.kind == K::Named && self_item.base == "Self::Item" &&
+        mod_bar.kind == K::Named && mod_bar.base == "m::Bar";
+    table.check("type-expr/named", "primitives, qualified names, task::Priority, and Self::Item parse to Named",
+                "true", yes(named_ok));
+
+    const bool qty_ok =
+        ps[4].type.kind == K::Quantity && ps[4].type.base == "f64" && ps[4].type.unit == "mg" &&
+        ps[4].type.name == "f64[mg]" &&
+        ps[5].type.kind == K::Quantity && ps[5].type.base == "i32" && ps[5].type.unit == "mL/h" &&
+        ps[5].type.name == "i32[mL/h]";
+    table.check("type-expr/quantity", "quantity types parse to Kind::Quantity with preserved unit",
+                "true", yes(qty_ok));
+
+    const bool ref_ok =
+        ps[6].type.kind == K::Ref && !ps[6].type.is_mut && ps[6].type.is_str_ref() &&
+        !ps[6].type.is_shared_structure_param() &&
+        ps[7].type.kind == K::Ref && !ps[7].type.is_mut && ps[7].type.is_shared_structure_param() &&
+        ps[7].type.inner && ps[7].type.inner->base == "Foo" &&
+        ps[8].type.kind == K::Ref && ps[8].type.is_mut && ps[8].type.is_shared_structure_param() &&
+        ps[9].type.kind == K::Ref && ps[9].type.is_mut && ps[9].type.is_live_handle_borrow() &&
+        !ps[9].type.is_shared_structure_param() &&
+        ps[10].type.kind == K::Ref && !ps[10].type.is_mut && ps[10].type.is_shared_cell_ref() &&
+        !ps[10].type.is_shared_structure_param();
+    table.check("type-expr/ref-predicates", "Ref nodes and structural predicates classify borrows accurately",
+                "true", yes(ref_ok));
+
+    const bool slice_ptr_ok =
+        ps[11].type.kind == K::Slice && !ps[11].type.is_mut && ps[11].type.is_slice() &&
+        !ps[11].type.is_mutable_slice() && ps[11].type.inner && ps[11].type.inner->base == "i32" &&
+        ps[12].type.kind == K::Slice && ps[12].type.is_mut && ps[12].type.is_slice() &&
+        ps[12].type.is_mutable_slice() && ps[12].type.inner && ps[12].type.inner->base == "u8" &&
+        ps[13].type.kind == K::RawPtr && !ps[13].type.is_mut && ps[13].type.name == "*const u8" &&
+        ps[14].type.kind == K::RawPtr && ps[14].type.is_mut && ps[14].type.name == "*mut i32";
+    table.check("type-expr/slice-and-raw-ptr", "Slice and RawPtr parse into structured nodes",
+                "true", yes(slice_ptr_ok));
+
+    const bool array_tuple_ok =
+        ps[15].type.kind == K::Array && ps[15].type.array_length == "3" &&
+        ps[15].type.name == "[f64[mg];3]" && ps[15].type.inner &&
+        ps[15].type.inner->kind == K::Quantity && ps[15].type.inner->unit == "mg" &&
+        ps[16].type.kind == K::Tuple && ps[16].type.args.size() == 1 && ps[16].type.name == "(i32,)" &&
+        ps[17].type.kind == K::Tuple && ps[17].type.args.size() == 2 && ps[17].type.name == "(i32,bool)";
+    table.check("type-expr/array-and-tuple", "Array and Tuple parse with canonical names and child TypeExprs",
+                "true", yes(array_tuple_ok));
+
+    const bool generic_opt_ok =
+        ps[18].type.kind == K::Generic && ps[18].type.base == "Vec" && ps[18].type.args.size() == 1 &&
+        ps[19].type.kind == K::Generic && ps[19].type.base == "Result" && ps[19].type.args.size() == 2 &&
+        ps[20].type.kind == K::Generic && ps[20].type.base == "Point3" && ps[20].type.args[0].base == "Lps" &&
+        ps[21].type.kind == K::Generic && ps[21].type.base == "Affine" &&
+        ps[21].type.args.size() == 2 && ps[21].type.name == "Affine<Ras,Lps>" &&
+        ps[22].type.kind == K::Generic && ps[22].type.base == "Code" &&
+        ps[22].type.args[0].kind == K::Generic && ps[22].type.args[0].base == "Kcd" &&
+        ps[22].type.args[0].args[0].base == "8" &&
+        ps[23].type.kind == K::Generic && ps[23].type.base == "Phi" && ps[23].type.args[0].base == "str" &&
+        ps[24].type.kind == K::Optional && ps[24].type.name == "Option<i32>" &&
+        ps[24].type.inner && ps[24].type.inner->base == "i32" &&
+        ps[25].type.kind == K::Optional && ps[25].type.name == "Option<Option<i32>>" &&
+        ps[25].type.inner && ps[25].type.inner->kind == K::Optional;
+    table.check("type-expr/generics-and-optional", "Generic and Optional parse recursively with canonical spelling",
+                "true", yes(generic_opt_ok));
+
+    const auto& body = fn.body;
+    const auto& cast_expr = body.at(0).values.at(0);
+    const auto& vec_expr = body.at(1).values.at(0);
+    const auto& pt_expr = body.at(2).values.at(0);
+    const auto& box_expr = body.at(3).values.at(0);
+    const bool expr_type_ok =
+        cast_expr.cast_type && cast_expr.cast_type->kind == K::Named && cast_expr.cast_type->base == "i32" &&
+        vec_expr.path_generic && vec_expr.path_generic->base == "Vec" &&
+        vec_expr.path_generic->rest == "::new" && vec_expr.path_generic->args.size() == 1 &&
+        vec_expr.path_generic->args[0].base == "i32" &&
+        pt_expr.path_generic && pt_expr.path_generic->base == "Point3" &&
+        pt_expr.path_generic->rest == "::new" && pt_expr.path_generic->args[0].base == "Lps" &&
+        box_expr.path_generic && box_expr.path_generic->base == "Box" &&
+        box_expr.path_generic->rest.empty() && box_expr.path_generic->args[0].base == "i32";
+    table.check("type-expr/cast-and-path-generic", "Expr::cast_type and Expr::path_generic preserve parsed types",
+                "true", yes(expr_type_ok));
+
+    const salus::Position p0{1, 1, 0};
+    const auto fn_ty = salus::TypeExpr::fn_ptr(
+        p0, {salus::TypeExpr::named(p0, "i32"), salus::TypeExpr::named(p0, "str")},
+        salus::TypeExpr::named(p0, "bool"));
+    const auto fn_void = salus::TypeExpr::fn_ptr(p0, {}, salus::TypeExpr::unit_type(p0));
+    const bool fn_ptr_ok =
+        fn_ty.kind == K::FnPtr && fn_ty.args.size() == 2 && fn_ty.inner &&
+        fn_ty.inner->base == "bool" && fn_ty.name == "fn(i32, str) -> bool" &&
+        fn_void.kind == K::FnPtr && fn_void.args.empty() && fn_void.name == "fn()";
+    table.check("type-expr/fn-ptr-ast", "TypeExpr::fn_ptr formats canonical function pointer spellings",
+                "true", yes(fn_ptr_ok));
+
+    table.check("reload/optional-vs-option-and-unit-vs-void",
+                "T? vs Option<T> and () vs void are structurally identical for hot reload",
+                "compatible {}",
+                reload("module m;\nfn f(x: i32?) -> () {}\nfn main() {}\n",
+                       "module m;\nfn f(x: Option<i32>) -> void {}\nfn main() {}\n"));
+}
+
 } // namespace
 
 int main() {
@@ -3033,6 +3197,7 @@ int main() {
     test_intrusive_arc_and_iterative_array_release();
     test_test_only_and_type_aliases();
     test_stage4_features();
+    test_type_expr_ast();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

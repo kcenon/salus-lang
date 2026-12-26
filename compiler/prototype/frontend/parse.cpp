@@ -181,6 +181,12 @@ public:
         return expr;
     }
 
+    TypeExpr single_type() {
+        TypeExpr type = parse_type();
+        if (cur_.kind != Tok::End) unexpected("end of type");
+        return type;
+    }
+
     Statement repl_cell() {
         std::vector<Statement> statements;
         parse_statement(statements, true);
@@ -595,7 +601,7 @@ private:
                 advance();
                 ext.result = parse_type();
             } else {
-                ext.result = TypeRef{ext.pos, "void"};
+                ext.result = TypeExpr::unit_type(ext.pos);
             }
             expect_punct(";", "after extern function declaration");
             program.extern_functions.push_back(std::move(ext));
@@ -604,22 +610,43 @@ private:
         (void)start;
     }
 
-    static bool should_emit_derive_clone_call(const std::string& type_name) {
-        if (type_name == "i32" || type_name == "i64" || type_name == "u8" || type_name == "u16" ||
-            type_name == "u32" || type_name == "u64" || type_name == "f32" || type_name == "f64" ||
-            type_name == "bool" || type_name == "str" || type_name == "&str" || type_name == "void" ||
-            type_name == "usize" || type_name == "Duration" ||
-            type_name == "RoundingMode" || type_name == "task::Priority" ||
-            type_name == "LoincCode" || type_name == "SnomedCode" || type_name == "AtomicI32" ||
-            is_live_handle_name(type_name)) {
+    static bool should_emit_derive_clone_call(const TypeExpr& type) {
+        switch (type.kind) {
+        case TypeExpr::Kind::Empty:
+        case TypeExpr::Kind::Unit:
+        case TypeExpr::Kind::Quantity:
+        case TypeExpr::Kind::Ref:
+        case TypeExpr::Kind::Slice:
+        case TypeExpr::Kind::RawPtr:
+        case TypeExpr::Kind::Array:
+        case TypeExpr::Kind::Tuple:
+        case TypeExpr::Kind::FnPtr:
             return false;
+        case TypeExpr::Kind::Optional:
+            return true;
+        case TypeExpr::Kind::Named: {
+            const std::string_view type_name = type.base;
+            if (type_name == "i32" || type_name == "i64" || type_name == "u8" || type_name == "u16" ||
+                type_name == "u32" || type_name == "u64" || type_name == "f32" || type_name == "f64" ||
+                type_name == "bool" || type_name == "str" || type_name == "void" ||
+                type_name == "usize" || type_name == "Duration" ||
+                type_name == "RoundingMode" || type_name == "task::Priority" ||
+                type_name == "LoincCode" || type_name == "SnomedCode" || type_name == "AtomicI32" ||
+                is_live_handle_name(type_name)) {
+                return false;
+            }
+            return true;
         }
-        static constexpr std::string_view kNonClonePrefixes[] = {
-            "f64[", "f32[", "i32[", "i64[", "Code<", "Kcd<", "Point3<", "Affine<", "Range<",
-            "*const ", "*mut ", "&", "[", "(", "Cell<", "Channel<", "Weak<", "Mutex<", "RwLock<",
-            "MutexGuard<", "RwLockReadGuard<", "RwLockWriteGuard<", "Future<"};
-        for (const auto prefix : kNonClonePrefixes) {
-            if (type_name.starts_with(prefix)) return false;
+        case TypeExpr::Kind::Generic: {
+            static constexpr std::string_view kNonCloneBases[] = {
+                "Code", "Kcd", "Point3", "Affine", "Range", "Cell", "Channel", "Weak",
+                "Mutex", "RwLock", "MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Future"
+            };
+            for (const auto base : kNonCloneBases) {
+                if (type.base == base) return false;
+            }
+            return true;
+        }
         }
         return true;
     }
@@ -638,6 +665,7 @@ private:
             clone_fn.exported = structure.exported;
             const auto tps = structure.all_type_parameters();
             std::string target_spelling = structure.name;
+            std::vector<TypeExpr> tp_args;
             if (!tps.empty()) {
                 clone_fn.type_parameter = tps[0];
                 for (std::size_t i = 1; i < tps.size(); ++i) {
@@ -646,23 +674,32 @@ private:
                 }
                 clone_fn.uses_receiver_type_parameter = true;
                 target_spelling += "<";
+                tp_args.reserve(tps.size());
                 for (std::size_t i = 0; i < tps.size(); ++i) {
                     if (i) target_spelling += ", ";
                     target_spelling += tps[i].name;
+                    tp_args.push_back(TypeExpr::named(tps[i].pos, tps[i].name));
                 }
                 target_spelling += ">";
             }
+            TypeExpr target_type = tp_args.empty()
+                ? TypeExpr::named(derive.pos, structure.name)
+                : TypeExpr::generic(derive.pos, structure.name, tp_args);
             Parameter self_param;
             self_param.pos = derive.pos;
             self_param.name = "self";
-            self_param.type = TypeRef{derive.pos, "&" + target_spelling};
+            self_param.type = TypeExpr::ref(derive.pos, target_type, false);
             clone_fn.params.push_back(std::move(self_param));
-            clone_fn.result = TypeRef{derive.pos, target_spelling};
+            clone_fn.result = std::move(target_type);
 
             Expr construct;
             construct.kind = Expr::Kind::Construct;
             construct.pos = derive.pos;
             construct.text = target_spelling;
+            if (!tp_args.empty()) {
+                construct.path_generic = std::make_shared<PathGeneric>(
+                    PathGeneric{structure.name, std::move(tp_args), ""});
+            }
             for (const Parameter& field : structure.fields) {
                 construct.fields.push_back(FieldName{field.pos, field.name});
                 Expr self_ref;
@@ -676,7 +713,7 @@ private:
                 access.text = field.name;
                 access.args.push_back(std::move(self_ref));
 
-                if (should_emit_derive_clone_call(field.type.name)) {
+                if (should_emit_derive_clone_call(field.type)) {
                     Expr cloned;
                     cloned.kind = Expr::Kind::Method;
                     cloned.pos = field.pos;
@@ -757,7 +794,7 @@ private:
                 advance();
                 method.result = parse_type();
             } else {
-                method.result = TypeRef{method.pos, "void"};
+                method.result = TypeExpr::unit_type(method.pos);
             }
             expect_punct(";", "after the concept method signature");
             decl.methods.push_back(std::move(method));
@@ -825,7 +862,7 @@ private:
                 advance();
                 FieldName assoc{cur_.pos, expect_name("an associated type name")};
                 expect_punct("=", "to bind the associated type");
-                TypeRef target = parse_type();
+                TypeExpr target = parse_type();
                 expect_punct(";", "after the associated type binding");
                 decl.associated_types.emplace_back(std::move(assoc), std::move(target));
                 continue;
@@ -834,6 +871,7 @@ private:
             Function fn;
             fn.associated_type = decl.target_type;
             fn.associated_receiver_type = receiver_spelling;
+            fn.associated_receiver_type_args = decl.target_type_args;
             if (!impl_type_params.empty()) {
                 fn.type_parameter = impl_type_params[0];
                 for (std::size_t i = 1; i < impl_type_params.size(); ++i) {
@@ -1308,7 +1346,7 @@ private:
             syntax_error(cur_.pos, "a range type name must be distinct from primitive types");
         declaration.name = expect_name("a range type name");
         expect_punct("=", "after the range type name");
-        TypeRef base = parse_type();
+        TypeExpr base = parse_type();
         if (is_word("in")) {
             advance();
             Expr interval = parse_expression();
@@ -1419,14 +1457,14 @@ private:
                     structure.destructor->extra_type_parameters = structure.extra_type_parameters;
                     structure.destructor->extra_type_bounds.assign(structure.extra_type_parameters.size(), std::nullopt);
                     structure.destructor->uses_receiver_type_parameter = true;
-                    std::string self_type = structure.name + "<";
+                    std::vector<TypeExpr> tp_args;
                     const auto tps = structure.all_type_parameters();
-                    for (std::size_t idx = 0; idx < tps.size(); ++idx) {
-                        if (idx) self_type += ", ";
-                        self_type += tps[idx].name;
+                    tp_args.reserve(tps.size());
+                    for (const auto& tp : tps) {
+                        tp_args.push_back(TypeExpr::named(tp.pos, tp.name));
                     }
-                    self_type += ">";
-                    structure.destructor->params.front().type.name = std::move(self_type);
+                    structure.destructor->params.front().type =
+                        TypeExpr::generic(structure.pos, structure.name, std::move(tp_args));
                 }
                 structure.destructor->exported = exported;
                 continue;
@@ -1609,8 +1647,8 @@ private:
         Function destructor;
         destructor.pos = pos;
         destructor.name = "~" + structure.name;
-        destructor.result = TypeRef{pos, "void"};
-        destructor.params.push_back(Parameter{pos, "self", TypeRef{pos, structure.name}});
+        destructor.result = TypeExpr::unit_type(pos);
+        destructor.params.push_back(Parameter{pos, "self", TypeExpr::named(pos, structure.name)});
         extent(pos, pos, parse_block(destructor.body, "destructor body"));
         structure.destructor = std::move(destructor);
     }
@@ -1684,31 +1722,38 @@ private:
                 param.pos = cur_.pos;
                 if (!function.associated_type.empty() && (is_word("self") || is_punct("&") || is_punct("&&"))) {
                     if (!function.params.empty()) syntax_error(param.pos, "a method receiver must be the first parameter");
-                    std::string prefix;
+                    bool is_ref = false;
+                    bool is_mut = false;
                     if (is_punct("&")) {
                         mark(formatting::Role::Prefix);
                         advance();
-                        prefix = "&";
+                        is_ref = true;
                         if (is_word("mut")) {
-                            prefix = "&mut ";
+                            is_mut = true;
                             advance();
                         }
                     }
                     if (!is_word("self")) syntax_error(param.pos, "a method receiver must be self, &self or &mut self");
                     name_at(param.pos);
                     param.name = "self";
-                    param.type = {param.pos, prefix + (function.associated_receiver_type.empty()
-                                                            ? function.associated_type
-                                                            : function.associated_receiver_type)};
-                    if (function.uses_receiver_type_parameter && function.associated_receiver_type.empty()) {
-                        param.type.name += "<";
+                    TypeExpr recv_target;
+                    if (!function.associated_receiver_type_args.empty()) {
+                        recv_target = TypeExpr::generic(param.pos, function.associated_type,
+                                                        function.associated_receiver_type_args);
+                    } else if (function.uses_receiver_type_parameter && function.associated_receiver_type.empty()) {
+                        std::vector<TypeExpr> tp_args;
                         const auto tps = function.all_type_parameters();
-                        for (std::size_t idx = 0; idx < tps.size(); ++idx) {
-                            if (idx) param.type.name += ", ";
-                            param.type.name += tps[idx].name;
+                        tp_args.reserve(tps.size());
+                        for (const auto& tp : tps) {
+                            tp_args.push_back(TypeExpr::named(tp.pos, tp.name));
                         }
-                        param.type.name += ">";
+                        recv_target = TypeExpr::generic(param.pos, function.associated_type, std::move(tp_args));
+                    } else {
+                        recv_target = TypeExpr::named(param.pos, function.associated_type);
                     }
+                    param.type = is_ref
+                        ? TypeExpr::ref(param.pos, std::move(recv_target), is_mut)
+                        : std::move(recv_target);
                     advance();
                     if (is_punct("=")) syntax_error(cur_.pos, "a method receiver cannot have a default value");
                 } else {
@@ -1746,7 +1791,7 @@ private:
             advance();
             function.result = parse_type();
         } else {
-            function.result = TypeRef{function.pos, "void"};
+            function.result = TypeExpr::unit_type(function.pos);
         }
 
         while (is_word("pre") || is_word("post")) {
@@ -2186,19 +2231,16 @@ private:
         return after.kind == Tok::Punct && (after.text == ">" || after.text == ">=" || after.text == "<");
     }
 
-    TypeRef parse_type(bool in_cast = false) {
-        TypeRef type = parse_type_atom(in_cast);
+    TypeExpr parse_type(bool in_cast = false) {
+        TypeExpr type = parse_type_atom(in_cast);
         if (in_cast) return type; // 'x as T?' means '(x as T)?'.
         if (!is_punct("?") && !is_punct("??")) return type;
-        int nesting = 0, max_nesting = 0;
-        for (const char ch : type.name) {
-            if (ch == '<' || ch == '[' || ch == '(') max_nesting = std::max(max_nesting, ++nesting);
-            if (ch == '>' || ch == ']' || ch == ')') --nesting;
-        }
+        int max_nesting = type.bracket_nesting_depth();
         while (is_punct("?") || is_punct("??")) {
             for (std::size_t i = 0; i < cur_.text.size(); ++i) {
                 if (++max_nesting > kMaxNesting) syntax_error(cur_.pos, "optional type nesting is too deep");
-                type.name = "Option<" + type.name + ">";
+                const Position inner_pos = type.pos;
+                type = TypeExpr::optional(inner_pos, std::move(type));
             }
             mark(formatting::Role::OptionalTypeSuffix);
             advance();
@@ -2206,42 +2248,37 @@ private:
         return type;
     }
 
-    TypeRef parse_type_atom(bool in_cast) {
-        TypeRef type;
-        type.pos = cur_.pos;
+    TypeExpr parse_type_atom(bool in_cast) {
+        const Position pos = cur_.pos;
 
         if (is_punct("*")) {
             mark(formatting::Role::Prefix);
             advance();
-            std::string qual;
-            if (is_word("const")) { qual = "const"; advance(); }
-            else if (is_word("mut")) { qual = "mut"; advance(); }
+            bool is_mut = false;
+            if (is_word("const")) { is_mut = false; advance(); }
+            else if (is_word("mut")) { is_mut = true; advance(); }
             else unexpected("'const' or 'mut' after '*' in raw pointer type");
-            TypeRef inner = parse_type_atom(in_cast);
-            type.name = "*" + qual + " " + inner.name;
-            return type;
+            TypeExpr inner = parse_type_atom(in_cast);
+            return TypeExpr::raw_ptr(pos, std::move(inner), is_mut);
         }
 
         if (is_punct("(")) {
-            DepthGuard guard(*this, type.pos);
+            DepthGuard guard(*this, pos);
             mark(formatting::Role::GroupOpen);
             advance();
             if (is_punct(")")) {
                 advance();
-                type.name = "void";
-                return type;
+                return TypeExpr::unit_type(pos);
             }
-            type.name = "(" + parse_type().name;
-            std::size_t fields = 1;
+            std::vector<TypeExpr> elems;
+            elems.push_back(parse_type());
             while (is_punct(",")) {
                 advance();
                 if (is_punct(")")) break;
-                type.name += "," + parse_type().name;
-                ++fields;
+                elems.push_back(parse_type());
             }
             expect_punct(")", "to close the tuple type");
-            type.name += fields == 1 ? ",)" : ")";
-            return type;
+            return TypeExpr::tuple(pos, std::move(elems));
         }
 
         if (is_punct("&")) {
@@ -2251,59 +2288,55 @@ private:
             if (is_word("mut")) {
                 advance();
                 if (is_punct("[")) {
-                    DepthGuard guard(*this, type.pos);
+                    DepthGuard guard(*this, pos);
                     advance();  // '['
                     if (is_punct("]")) unexpected("an element type in the slice type &mut [T]");
-                    TypeRef element = parse_type();
+                    TypeExpr element = parse_type();
                     if (is_punct(";")) {
                         syntax_error(cur_.pos, "write a slice type '&mut [T]' instead of a fixed-array reference '&mut [T; N]'");
                     }
                     expect_punct("]", "to close the slice type");
-                    type.name = "&mut [" + element.name + "]";
-                    return type;
+                    return TypeExpr::slice(pos, std::move(element), true);
                 }
                 if (cur_.kind == Tok::Ident && is_live_handle_name(cur_.text)) {
-                    type.name = "&mut " + cur_.text;
-                } else {
-                    parse_named_type(type, in_cast, "a structure name after '&mut'");
-                    type.name = "&mut " + type.name;
-                    return type;
+                    const Position hpos = cur_.pos;
+                    std::string hname = cur_.text;
+                    advance();
+                    return TypeExpr::ref(pos, TypeExpr::named(hpos, std::move(hname)), true);
                 }
+                return TypeExpr::ref(pos, parse_named_type(in_cast, "a structure name after '&mut'"), true);
             } else if (is_punct("[")) {
-                DepthGuard guard(*this, type.pos);
+                DepthGuard guard(*this, pos);
                 advance();  // '['
                 if (is_punct("]")) unexpected("an element type in the slice type &[T]");
-                TypeRef element = parse_type();
+                TypeExpr element = parse_type();
                 if (is_punct(";")) {
                     syntax_error(cur_.pos, "write a slice type '&[T]' instead of a fixed-array reference '&[T; N]'");
                 }
                 expect_punct("]", "to close the slice type");
-                type.name = "&[" + element.name + "]";
-                return type;
+                return TypeExpr::slice(pos, std::move(element), false);
             } else if (is_word("Cell") || (is_word("Arc") && after_name.next().text == "<")) {
                 const std::string name = cur_.text;
-                DepthGuard guard(*this, type.pos);
-                TypeRef referent = parse_type_atom(in_cast);
-                if (!referent.name.starts_with(name + "<")) unexpected("a type argument after '&" + name + "'");
-                type.name = "&" + referent.name;
-                return type;
+                DepthGuard guard(*this, pos);
+                TypeExpr referent = parse_type_atom(in_cast);
+                if (referent.kind != TypeExpr::Kind::Generic || referent.base != name)
+                    unexpected("a type argument after '&" + name + "'");
+                return TypeExpr::ref(pos, std::move(referent), false);
             } else if (is_word("str")) {
-                type.name = "&str";
+                const Position spos = cur_.pos;
+                advance();
+                return TypeExpr::ref(pos, TypeExpr::named(spos, "str"), false);
             } else {
                 if (is_live_handle_name(cur_.text) && !next_is_path_separator())
                     unexpected("'str' after '&', or '&mut' for a binary I/O resource");
-                parse_named_type(type, in_cast, "a structure name after '&'");
-                type.name.insert(type.name.begin(), '&');
-                return type;
+                return TypeExpr::ref(pos, parse_named_type(in_cast, "a structure name after '&'"), false);
             }
-            advance();
-            return type;
         }
         if (is_punct("[")) {
-            DepthGuard guard(*this, type.pos);
+            DepthGuard guard(*this, pos);
             advance();  // '['
             if (is_punct("]")) unexpected("an element type in the array type [T; N]");
-            TypeRef element = parse_type();
+            TypeExpr element = parse_type();
             if (is_punct("]")) {
                 syntax_error(cur_.pos, "slice types are not supported in this prototype; "
                                        "write a fixed array type such as [i32; 3]");
@@ -2311,8 +2344,7 @@ private:
             expect_punct(";", "between the array element type and its length, e.g. [i32; 3]");
             std::string length = expect_array_length("array type");
             expect_punct("]", "to close the array type");
-            type.name = "[" + element.name + ";" + length + "]";
-            return type;
+            return TypeExpr::array(pos, std::move(element), std::move(length));
         }
         if (cur_.kind != Tok::Ident) unexpected("a type");
 
@@ -2320,101 +2352,114 @@ private:
         // `한정자::이름`은 타입 단어보다 먼저 본다. 모듈 이름의 마지막 성분은 `i32`, `Range`, `u32`처럼
         // 내장 타입 철자여도 되므로, 예약어와 내장 이름공간(`task::Priority` 등)이 아니면 모듈 경로다.
         if (next_is_path_separator() && !is_reserved(name) && !is_builtin_namespace(name)) {
-            parse_named_type(type, in_cast);
+            return parse_named_type(in_cast);
         } else if (name == "f64" || name == "f32" || name == "i32" || name == "i64") {
             advance();
-            type.name = name;
-            if (is_punct("[")) type.name += "[" + parse_unit() + "]";
+            if (is_punct("[")) return TypeExpr::quantity(pos, name, parse_unit());
+            return TypeExpr::named(pos, name);
+        } else if (name == "void") {
+            advance();
+            return TypeExpr::unit_type(pos);
         } else if (name == "i8" || name == "i16" || name == "u8" || name == "u16" || name == "u32" ||
-                   name == "u64" || name == "usize" || name == "str" || name == "String" || name == "void" ||
+                   name == "u64" || name == "usize" || name == "str" || name == "String" ||
                    name == "PatientId" || name == "bool" || name == "char" || name == "RoundingMode") {
             advance();
-            type.name = name;
             if ((name == "i8" || name == "i16" || name == "u8" || name == "u16" || name == "u32" ||
                  name == "u64" || name == "usize" || name == "bool" || name == "char" ||
                  name == "RoundingMode") && is_punct("[")) {
                 syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
             }
+            return TypeExpr::named(pos, name);
         } else if (name == "Point3") {
             advance();
             expect_punct("<", "after Point3 (write Point3<Lps> or Point3<Ras>)");
-            const std::string frame = expect_frame();
+            const Position frame_pos = cur_.pos;
+            std::string frame = expect_frame();
             skip_trailing_comma();
             expect_close_angle("to close the Point3 frame argument");
-            type.name = "Point3<" + frame + ">";
+            return TypeExpr::generic(pos, "Point3", {TypeExpr::named(frame_pos, std::move(frame))});
         } else if (name == "Phi") {
             advance();
             expect_punct("<", "after Phi (write Phi<T>)");
-            TypeRef inner = parse_type();
-            if (inner.name == "void") syntax_error(inner.pos, "Phi<T> cannot wrap void");
-            if (inner.name.starts_with("Phi<")) syntax_error(inner.pos, "nested Phi<Phi<...>> is not allowed");
+            TypeExpr inner = parse_type();
+            if (inner.kind == TypeExpr::Kind::Unit) syntax_error(inner.pos, "Phi<T> cannot wrap void");
+            if (inner.kind == TypeExpr::Kind::Generic && inner.base == "Phi")
+                syntax_error(inner.pos, "nested Phi<Phi<...>> is not allowed");
             skip_trailing_comma();
             expect_close_angle("to close Phi<T>");
-            type.name = "Phi<" + inner.name + ">";
+            return TypeExpr::generic(pos, "Phi", {std::move(inner)});
         } else if (name == "Affine") {
             advance();
             expect_punct("<", "after Affine (write Affine<Ras,Lps>)");
+            const Position from_pos = cur_.pos;
             std::string from = expect_frame();
             expect_punct(",", "between the Affine frame arguments");
+            const Position to_pos = cur_.pos;
             std::string to = expect_frame();
             skip_trailing_comma();
             expect_close_angle("to close the Affine frame arguments");
-            type.name = "Affine<" + from + "," + to + ">";
+            return TypeExpr::generic(pos, "Affine", {
+                TypeExpr::named(from_pos, std::move(from)),
+                TypeExpr::named(to_pos, std::move(to)),
+            });
         } else if (name == "Channel" || name == "Range" || name == "Cell" || name == "Vec" || name == "Option" || name == "Arc") {
             advance();
-            type.name = name;
             if (is_punct("<") && (name == "Channel" || !in_cast || single_type_cast_argument())) {
-                DepthGuard guard(*this, type.pos);
+                DepthGuard guard(*this, pos);
                 mark(formatting::Role::GenericOpen);
                 advance();  // '<'
                 if (is_punct(">") || is_punct(">=")) unexpected("an element type in " + name + "<T>");
-                TypeRef element = parse_type();
+                TypeExpr element = parse_type();
                 skip_trailing_comma();
                 expect_close_angle("to close the " + name + " element type");
-                type.name += "<" + element.name + ">";
-            } else if (name != "Channel" && locations_) {
-                locations_->type_names.push_back(FieldName{type.pos, name});
+                return TypeExpr::generic(pos, name, {std::move(element)});
             }
+            if (name != "Channel" && locations_) {
+                locations_->type_names.push_back(FieldName{pos, name});
+            }
+            return TypeExpr::named(pos, name);
         } else if (name == "Result") {
             advance();
-            type.name = name;
             if (is_punct("<") && (!in_cast || single_type_cast_argument())) {
-                DepthGuard guard(*this, type.pos);
+                DepthGuard guard(*this, pos);
                 mark(formatting::Role::GenericOpen);
                 advance();
-                type.name += "<" + parse_type().name;
+                std::vector<TypeExpr> args;
+                args.push_back(parse_type());
                 if (is_punct(",")) {
                     advance();
                     if (!is_punct(">") && !is_punct(">=")) {
-                        type.name += "," + parse_type().name;
+                        args.push_back(parse_type());
                         skip_trailing_comma();
                     }
                 }
                 expect_close_angle("to close the Result type");
-                type.name += ">";
-            } else if (locations_) {
-                locations_->type_names.push_back(FieldName{type.pos, name});
+                return TypeExpr::generic(pos, "Result", std::move(args));
             }
+            if (locations_) {
+                locations_->type_names.push_back(FieldName{pos, name});
+            }
+            return TypeExpr::named(pos, name);
         } else if (name == "task") {
             advance();
-            type.name = name;
+            std::string full_name = name;
             if (is_punct("::")) {
                 advance();
-                type.name += "::" + expect_name("a type name after 'task::'");
+                full_name += "::" + expect_name("a type name after 'task::'");
             }
+            return TypeExpr::named(pos, std::move(full_name));
         } else if (name == "Self" && next_is_path_separator()) {
             advance();
             advance();
-            type.name = "Self::" + expect_name("an associated type name after 'Self::'");
+            return TypeExpr::named(pos, "Self::" + expect_name("an associated type name after 'Self::'"));
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
-            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i8, i16, i32, i32[unit], i64, u8, u16, u32, u64, usize, f64, "
-                                   "f64[unit], &str, str, String, void, bool, char, PatientId, "
-                                   "Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
-                                   "[T; N] and struct names");
+            syntax_error(pos, "unsupported type '" + name + "'; supported types are i8, i16, i32, i32[unit], i64, u8, u16, u32, u64, usize, f64, "
+                              "f64[unit], &str, str, String, void, bool, char, PatientId, "
+                              "Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
+                              "[T; N] and struct names");
         } else {
-            parse_named_type(type, in_cast);
+            return parse_named_type(in_cast);
         }
-        return type;
     }
 
     // cur_ 다음 토큰이 '::'인지 입력을 소비하지 않고 알려 준다. cur_가 식별자일 때만 유효하다.
@@ -2442,26 +2487,32 @@ private:
         return path;
     }
 
-    void parse_named_type(TypeRef& type, bool in_cast, std::string_view context = "a type name") {
-        type.name = expect_type_path(context);
+    TypeExpr parse_named_type(bool in_cast, std::string_view context = "a type name") {
+        const Position pos = cur_.pos;
+        std::string path = expect_type_path(context);
         if (is_punct("[")) {
             syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
         }
         if (is_punct("<") && (!in_cast || single_type_cast_argument())) {
-            DepthGuard guard(*this, type.pos);
+            DepthGuard guard(*this, pos);
             mark(formatting::Role::GenericOpen);
             advance();
-            const auto argument = type.name == "Kcd" && cur_.kind == Tok::Number
-                ? expect_kcd_edition() : parse_type().name;
-            type.name += "<" + argument;
+            std::vector<TypeExpr> args;
+            if (path == "Kcd" && cur_.kind == Tok::Number) {
+                const Position ed_pos = cur_.pos;
+                args.push_back(TypeExpr::named(ed_pos, expect_kcd_edition()));
+            } else {
+                args.push_back(parse_type());
+            }
             while (is_punct(",")) {
                 advance();
                 if (is_punct(">") || is_punct(">>")) break;
-                type.name += "," + parse_type().name;
+                args.push_back(parse_type());
             }
             expect_close_angle("to close the generic type arguments");
-            type.name += ">";
+            return TypeExpr::generic(pos, std::move(path), std::move(args));
         }
+        return TypeExpr::named(pos, std::move(path));
     }
 
     std::string expect_kcd_edition() {
@@ -3316,8 +3367,9 @@ private:
         while (is_word("as")) {
             const Position pos = cur_.pos;
             advance();
-            TypeRef type = parse_type(/*in_cast=*/true);
-            Expr cast = make_node(Expr::Kind::Cast, pos, std::move(type.name));
+            TypeExpr type = parse_type(/*in_cast=*/true);
+            Expr cast = make_node(Expr::Kind::Cast, pos, type.name);
+            cast.cast_type = std::make_shared<const TypeExpr>(std::move(type));
             cast.args.push_back(std::move(value));
             seal(cast);
             value = std::move(cast);
@@ -3465,8 +3517,8 @@ private:
             return await;
         }
         std::string member = expect_name("a field or method name after '.'");
-        std::optional<TypeRef> type_argument;
-        std::vector<TypeRef> extra_type_arguments;
+        std::optional<TypeExpr> type_argument;
+        std::vector<TypeExpr> extra_type_arguments;
         if (is_punct("::")) {
             advance();
             const DepthGuard generic(*this, cur_.pos);
@@ -3590,9 +3642,9 @@ private:
             advance();
             closure.closure_result = parse_type();
         }
-        if ((!asynchronous && !closure.closure_result.name.empty()) || is_punct("{")) {
-            if (asynchronous && closure.params.size() == 1 && closure.params.front().type.name.empty() &&
-                closure.closure_result.name.empty() && !trailing_parameter_comma) {
+        if ((!asynchronous && !closure.closure_result.empty()) || is_punct("{")) {
+            if (asynchronous && closure.params.size() == 1 && closure.params.front().type.empty() &&
+                closure.closure_result.empty() && !trailing_parameter_comma) {
                 closure.task_binder_block = cur_.pos;
                 closure.omitted_block = omitted_block();
             }
@@ -3771,6 +3823,7 @@ private:
         bool qualified = false;
         bool generic = false;          // 경로에 '::<...>'가 들어 있다
         bool generic_pending = false;  // 아직 '::name'이 뒤따르지 않은 제네릭 인수
+        std::shared_ptr<PathGeneric> path_generic;
 
         while (is_punct("::")) {
             qualified = true;
@@ -3790,19 +3843,37 @@ private:
                 const DepthGuard guard(*this, argument_pos);
                 mark(formatting::Role::GenericOpen);
                 advance();
-                std::string generics = spatial ? expect_frame() : parse_type().name;
-                if (spatial && last_segment == "Affine") {
-                    expect_punct(",", "between the Affine frame arguments");
-                    generics += "," + expect_frame();
-                } else if (!spatial) {
+                std::string base_before = path;
+                std::vector<TypeExpr> parsed_args;
+                std::string generics;
+                if (spatial) {
+                    const Position fpos = cur_.pos;
+                    std::string frame = expect_frame();
+                    generics = frame;
+                    parsed_args.push_back(TypeExpr::named(fpos, std::move(frame)));
+                    if (last_segment == "Affine") {
+                        expect_punct(",", "between the Affine frame arguments");
+                        const Position fpos2 = cur_.pos;
+                        std::string frame2 = expect_frame();
+                        generics += "," + frame2;
+                        parsed_args.push_back(TypeExpr::named(fpos2, std::move(frame2)));
+                    }
+                } else {
+                    TypeExpr first_arg = parse_type();
+                    generics = first_arg.name;
+                    parsed_args.push_back(std::move(first_arg));
                     while (is_punct(",")) {
                         advance();
                         if (is_punct(">") || is_punct(">>")) break;
-                        generics += "," + parse_type().name;
+                        TypeExpr next_arg = parse_type();
+                        generics += "," + next_arg.name;
+                        parsed_args.push_back(std::move(next_arg));
                     }
                 }
                 skip_trailing_comma();
                 expect_close_angle("to close the generic arguments");
+                path_generic = std::make_shared<PathGeneric>(
+                    PathGeneric{std::move(base_before), std::move(parsed_args), ""});
                 path += "::<" + generics + ">";
                 if (structure_literal) {
                     if (is_punct("{") || is_punct("(")) break;
@@ -3817,6 +3888,7 @@ private:
                 last_pos = cur_.pos;
                 last_segment = expect_name("a path segment after '::'");
                 path += "::" + last_segment;
+                if (path_generic) path_generic->rest += "::" + last_segment;
                 generic_pending = false;
             }
         }
@@ -3828,6 +3900,7 @@ private:
             if (path == "task::scope" || path == "task::timeout_at") return parse_task_scope(pos, path, pipe_target);
             if (locations_ && qualified) locations_->names.emplace(pos, last_pos);
             Expr call = make_node(Expr::Kind::Call, pos, std::move(path));
+            call.path_generic = std::move(path_generic);
             parse_arguments(call);
             seal(call);
             return call;
@@ -3843,7 +3916,9 @@ private:
         if (is_punct("{")) {
             if (allow_struct_literal_) {
                 if (head_literal_ && !*head_literal_) *head_literal_ = pos;
-                return parse_construct(pos, std::move(path));
+                Expr node = parse_construct(pos, std::move(path));
+                node.path_generic = std::move(path_generic);
+                return node;
             }
             if (brace_opens_named_initializer()) {
                 syntax_error(pos, "a struct literal cannot appear directly in an 'if' "
@@ -3851,7 +3926,9 @@ private:
                                   " { ... })");
             }
         }
-        return make_node(Expr::Kind::Name, pos, std::move(path));
+        Expr node = make_node(Expr::Kind::Name, pos, std::move(path));
+        node.path_generic = std::move(path_generic);
+        return node;
     }
 
     static bool inline_task_binder(const Expr& expr) {
@@ -4350,6 +4427,10 @@ Program navigation::parse_document(std::string_view source, Syntax& locations) {
 
 Expr parse_expression(std::string_view source) {
     return Parser(source).single_expression();
+}
+
+TypeExpr parse_type_expr(std::string_view source) {
+    return Parser(source).single_type();
 }
 
 Statement parse_repl_cell(std::string_view source) {

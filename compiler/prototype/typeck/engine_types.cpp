@@ -168,84 +168,6 @@ std::string plural_arguments(std::size_t count) {
     return std::to_string(count) + (count == 1 ? " argument" : " arguments");
 }
 
-// "Base<A,B>rest" 또는 "Base::<A,B>rest"를 구성 요소로 나눈다.
-// 표기에 제네릭 인자 목록이 없으면 false를 반환한다.
-bool split_generic(const std::string& spelling, std::string& base,
-                   std::vector<std::string>& params, std::string& rest) {
-    if (spelling.empty() || spelling.front() == '(' || spelling.front() == '[' ||
-        spelling.front() == '*' || spelling.front() == '&') {
-        return false;
-    }
-    const auto open = spelling.find('<');
-    if (open == std::string::npos) {
-        return false;
-    }
-    for (std::size_t i = 0; i < open; ++i) {
-        if (spelling[i] == '(' || spelling[i] == '[') {
-            return false;
-        }
-    }
-    int angle_depth = 0;
-    int paren_depth = 0;
-    int bracket_depth = 0;
-    std::size_t close = std::string::npos;
-    for (std::size_t i = open; i < spelling.size(); ++i) {
-        const char ch = spelling[i];
-        if (ch == '(') {
-            ++paren_depth;
-        } else if (ch == ')') {
-            if (--paren_depth < 0) return false;
-        } else if (ch == '[') {
-            ++bracket_depth;
-        } else if (ch == ']') {
-            if (--bracket_depth < 0) return false;
-        } else if (paren_depth == 0 && bracket_depth == 0) {
-            if (ch == '<') {
-                ++angle_depth;
-            } else if (ch == '>') {
-                if (--angle_depth == 0) {
-                    close = i;
-                    break;
-                }
-            }
-        }
-    }
-    if (close == std::string::npos || paren_depth != 0 || bracket_depth != 0) {
-        return false;
-    }
-    base = spelling.substr(0, open);
-    if (base.size() >= 2 && base.compare(base.size() - 2, 2, "::") == 0) {
-        base.erase(base.size() - 2);
-    }
-    params.clear();
-    const std::string_view inside = std::string_view(spelling).substr(open + 1, close - open - 1);
-    const auto trim_ws = [](std::string_view sv) {
-        while (!sv.empty() && is_space(sv.front())) sv.remove_prefix(1);
-        while (!sv.empty() && is_space(sv.back())) sv.remove_suffix(1);
-        return std::string(sv);
-    };
-    int a_depth = 0;
-    int p_depth = 0;
-    int b_depth = 0;
-    std::size_t start = 0;
-    for (std::size_t i = 0; i < inside.size(); ++i) {
-        const char ch = inside[i];
-        if (ch == '<') ++a_depth;
-        else if (ch == '>' && a_depth > 0) --a_depth;
-        else if (ch == '(') ++p_depth;
-        else if (ch == ')' && p_depth > 0) --p_depth;
-        else if (ch == '[') ++b_depth;
-        else if (ch == ']' && b_depth > 0) --b_depth;
-        else if (ch == ',' && a_depth == 0 && p_depth == 0 && b_depth == 0) {
-            params.push_back(trim_ws(inside.substr(start, i - start)));
-            start = i + 1;
-        }
-    }
-    params.push_back(trim_ws(inside.substr(start)));
-    rest = spelling.substr(close + 1);
-    return true;
-}
-
 // ---------------------------------------------------------------------------
 // 타입
 // ---------------------------------------------------------------------------
@@ -775,202 +697,119 @@ std::string scoped_name(std::uint32_t file, std::string_view name) {
     return file == 0 ? std::string(name) : std::to_string(file) + ":" + std::string(name);
 }
 
-// 타입 표기를 파싱한다. `void`는 Kind::Void로 반환하며, 호출자가 자기 위치에서
-// void를 허용할지 결정한다. 구조체 이름은 표기가 있는 소스(pos.file)를 기준으로 named가 찾는다.
-Type parse_type(std::string_view raw, Position pos, const NamedType& named,
-                const MethodTypeBinding* binding, int rank) {
-    if (raw.starts_with('[')) {
-        if (rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
-        // 파서는 배열을 [T;N]으로 표기한다. T가 다른 배열이거나 단위 식을 포함하더라도
-        // 바깥 구분자는 항상 마지막에 있다.
-        const auto semi = raw.rfind(';');
-        if (semi == std::string_view::npos || !raw.ends_with(']')) {
-            fail(pos, "E_TYPE", "malformed array type; write `[T;N]`, e.g. `[f64[mg];3]`");
-        }
-        Type element = parse_type(raw.substr(1, semi - 1), pos, named, binding, rank + 1);
-        if (element.kind == Kind::Void) {
-            fail(pos, "E_TYPE", "array elements cannot have type void; use a value type such as f64");
-        }
-        if (leaf_type(element).kind == Kind::Slice) {
-            fail(pos, "E_TYPE", "an array cannot store slice references `" + type_text(element) + "`");
-        }
-        const auto length = parse_i32_literal(raw.substr(semi + 1, raw.size() - semi - 2), false, pos);
-        return array_type(std::move(element), length, pos);
+TypeExpr type_expr_from_type(const Type& t, Position pos) {
+    switch (t.kind) {
+    case Kind::Void:
+        return TypeExpr::unit_type(pos);
+    case Kind::Never:
+        return TypeExpr::named(pos, "never");
+    case Kind::Number:
+        return (t.quantity || !t.unit.symbols.empty())
+            ? TypeExpr::quantity(pos, "f64", unit_text(t.unit))
+            : TypeExpr::named(pos, "f64");
+    case Kind::Float32:
+        return t.quantity ? TypeExpr::quantity(pos, "f32", unit_text(t.unit)) : TypeExpr::named(pos, "f32");
+    case Kind::Int32:
+        return t.quantity ? TypeExpr::quantity(pos, "i32", unit_text(t.unit)) : TypeExpr::named(pos, "i32");
+    case Kind::Int64:
+        return t.quantity ? TypeExpr::quantity(pos, "i64", unit_text(t.unit)) : TypeExpr::named(pos, "i64");
+    case Kind::Range:
+        return TypeExpr::generic(pos, "Range", {TypeExpr::named(pos, "i32")});
+    case Kind::LoincCode:
+        return TypeExpr::generic(pos, "Code", {TypeExpr::named(pos, "Loinc")});
+    case Kind::SnomedCode:
+        return TypeExpr::generic(pos, "Code", {TypeExpr::named(pos, "Snomed")});
+    case Kind::Kcd8Code:
+        return TypeExpr::generic(pos, "Code", {TypeExpr::generic(pos, "Kcd", {TypeExpr::named(pos, "8")})});
+    case Kind::Kcd9Code:
+        return TypeExpr::generic(pos, "Code", {TypeExpr::generic(pos, "Kcd", {TypeExpr::named(pos, "9")})});
+    case Kind::Point:
+        return TypeExpr::generic(pos, "Point3", {TypeExpr::named(pos, frame_name(t.frame))});
+    case Kind::Affine:
+        return TypeExpr::generic(pos, "Affine", {
+            TypeExpr::named(pos, frame_name(t.frame)),
+            TypeExpr::named(pos, frame_name(t.target)),
+        });
+    case Kind::Text:
+        if (t.owned_text) return TypeExpr::named(pos, "String");
+        if (t.text_view) return TypeExpr::ref(pos, TypeExpr::named(pos, "str"), false);
+        return TypeExpr::named(pos, "str");
+    case Kind::Phi: {
+        TypeExpr inner = t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::named(pos, "str");
+        TypeExpr base = TypeExpr::generic(pos, "Phi", {std::move(inner)});
+        return t.shared_structure ? TypeExpr::ref(pos, std::move(base), false) : base;
     }
-
-    // 수량 타입(f64/i32/i64): 대괄호 내용은 변경 없이 parse_unit에 전달하므로, 두 원자를 구분하는
-    // 공백(예: `m L`)은 합쳐지지 않고 진단된다.
-    const std::size_t open = raw.find('[');
-    const std::size_t close = raw.rfind(']');
-    const auto quantity_kind = compact(raw.substr(0, open));
-    if (close != std::string_view::npos && open < close && (quantity_kind == "f64" || quantity_kind == "f32" || quantity_kind == "i32" || quantity_kind == "i64") &&
-        is_blank(raw.substr(close + 1))) {
-        const std::string_view inner = raw.substr(open + 1, close - open - 1);
-        if (is_blank(inner)) {
-            fail_empty_unit(pos);
-        }
-        Type type = number_type(parse_unit(inner, pos), true);
-        if (quantity_kind == "i32") type.kind = Kind::Int32;
-        else if (quantity_kind == "i64") type.kind = Kind::Int64;
-        else if (quantity_kind == "f32") type.kind = Kind::Float32;
-        return type;
+    case Kind::PatientId: {
+        TypeExpr base = TypeExpr::named(pos, "PatientId");
+        return t.shared_structure ? TypeExpr::ref(pos, std::move(base), false) : base;
     }
-
-    if (raw.starts_with("*const ") || raw.starts_with("*mut ")) {
-        const bool is_mut = raw.starts_with("*mut ");
-        const std::size_t prefix = is_mut ? 5 : 7;
-        Type pointee = parse_type(raw.substr(prefix), pos, named, binding, rank);
-        if (leaf_type(pointee).kind == Kind::Slice) {
-            fail(pos, "E_TYPE", "a raw pointer cannot point to a slice type `" + type_text(pointee) + "`");
-        }
-        if (is_protected(pointee)) {
-            fail(pos, "E_PHI", "protected type `" + type_text(pointee) + "` cannot be used behind a raw pointer");
-        }
-        return raw_ptr_type(std::move(pointee), is_mut);
-    }
-
-    if (is_slice_type(raw)) {
-        const bool is_mut = is_mutable_slice_type(raw);
-        const std::size_t prefix = is_mut ? 6 : 2;
-        Type element = parse_type(raw.substr(prefix, raw.size() - prefix - 1), pos, named, binding, rank);
-        if (!is_storable_element(element)) {
-            fail(pos, "E_TYPE", "unsupported slice element type `" + type_text(element) + "`");
-        }
-        return slice_type(std::move(element), is_mut);
-    }
-    if (is_shared_cell_reference(raw))
-        fail(pos, "E_TYPE", "&Cell<i32> is only allowed as a local let binding or synchronous parameter");
-    if (is_live_handle_borrow(raw))
-        fail(pos, "E_TYPE", "a resource borrow is only allowed as a synchronous parameter");
-    if (is_shared_structure_parameter(raw))
-        fail(pos, "E_TYPE", "a shared structure reference is only allowed as a function or method parameter");
-    const std::string s = compact(raw);
-    if (binding) {
-        if (const Type* bound = binding->find(s)) return *bound;
-    }
-    const std::string name = raw.find('<') != raw.npos || raw.starts_with('(') ? std::string(raw) : s;
-    if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) {
-        if (info->decl->type_parameter && !info->type_argument) {
-            const std::size_t need = info->decl->all_type_parameters().size();
-            fail(pos, "E_TYPE",
-                 "generic struct `" + name + "` requires " +
-                     (need == 1 ? std::string("one type argument")
-                                : std::to_string(need) + " type arguments"));
-        }
-        return struct_type(*info);
-    }
-    if (s.empty() || s == "void") {
-        return void_type();
-    }
-    if (s == "f64") {
-        return number_type(Unit{}, false);
-    }
-    if (s == "i32") {
-        return simple_type(Kind::Int32);
-    }
-    if (s == "f32") return simple_type(Kind::Float32);
-    if (s == "i64") return simple_type(Kind::Int64);
-    if (s == "Duration") return duration_type();
-    if (s == "Code<Loinc>") return simple_type(Kind::LoincCode);
-    if (s == "Code<Snomed>") return simple_type(Kind::SnomedCode);
-    constexpr std::string_view kcd_prefix = "Code<Kcd<";
-    if (s.starts_with(kcd_prefix) && s.ends_with(">>")) {
-        if (const auto kind = kcd_edition(std::string_view(s).substr(kcd_prefix.size(), s.size() - kcd_prefix.size() - 2)))
-            return simple_type(*kind);
-        fail(pos, "E_TYPE", "a KCD code type requires edition 8 or 9");
-    }
-    if (s == "Code" || s.starts_with("Code<"))
-        fail(pos, "E_TYPE", "the built-in Code type supports only Code<Loinc>, Code<Snomed>, Code<Kcd<8>> and Code<Kcd<9>>");
-    if (s == "i8") return simple_type(Kind::Int8);
-    if (s == "i16") return simple_type(Kind::Int16);
-    if (s == "u8") return simple_type(Kind::UInt8);
-    if (s == "u16") return simple_type(Kind::UInt16);
-    if (s == "u32") return simple_type(Kind::UInt32);
-    if (s == "u64") return simple_type(Kind::UInt64);
-    if (s == "usize") return simple_type(Kind::USize);
-    if (s == "char") return simple_type(Kind::Char);
-    if (s.starts_with("Cell<") && s.ends_with('>')) {
-        const auto open = raw.find('<');
-        const auto close = raw.rfind('>');
-        if (open == raw.npos || close == raw.npos || close <= open)
-            fail(pos, "E_TYPE", "`Cell` needs its element type; write Cell<i32>");
-        Type element = parse_type(raw.substr(open + 1, close - open - 1), pos, named, binding, rank);
-        if (!is_storable_element(element))
-            fail(pos, "E_TYPE", "unsupported cell type `" + s + "`; Cell requires a storable value type");
-        return cell_type(std::move(element));
-    }
-    if (s == "Cell" || s.starts_with("Cell<")) {
-        fail(pos, "E_TYPE", "`Cell` needs its element type; write Cell<i32>");
-    }
-    if (const auto kind = live_handle_type(s)) return simple_type(*kind);
-    if (s == "task::Priority") return simple_type(Kind::JobPriority);
-    if (s == "RoundingMode") return simple_type(Kind::RoundingMode);
-    if (s == "Range<i32>") return simple_type(Kind::Range);
-    if (s == "Range" || s.starts_with("Range<"))
-        fail(pos, "E_TYPE", "unsupported range type `" + s + "`; write Range<i32>");
-    if (s == "bool") {
-        return simple_type(Kind::Bool);
-    }
-    if (s == "String") return owned_string_type();
-    if (s == "&str") return string_view_type();
-    if (s == "str") {
-        return simple_type(Kind::Text);
-    }
-    if (s == "PatientId") {
-        return simple_type(Kind::PatientId);
-    }
-    if (s.starts_with("Channel<") && s.ends_with('>')) {
-        const auto open = raw.find('<');
-        const auto close = raw.rfind('>');
-        if (open == raw.npos || close == raw.npos || close <= open)
-            fail(pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
-        Type element = parse_type(raw.substr(open + 1, close - open - 1), pos, named, binding, rank);
-        if (!is_storable_element(element))
-            fail(pos, "E_TYPE", "unsupported channel type `" + s + "`; Channel requires a storable value type");
-        return channel_type(std::move(element));
-    }
-    if (s == "Channel" || s.starts_with("Channel<")) {
-        fail(pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
-    }
-    if (s == atomic_name) {
-        return simple_type(Kind::Atomic);
-    }
-    std::string base;
-    std::string rest;
-    std::vector<std::string> params;
-    if (split_generic(s, base, params, rest) && rest.empty()) {
-        if (base == "Point3" && params.size() == 1) {
-            return point_type(parse_frame(params[0], pos, named));
-        }
-        if (base == "Phi" && params.size() == 1) {
-            if (params[0] == "str" || params[0] == "&str") {
-                return simple_type(Kind::Phi);
+    case Kind::Cell:
+        return TypeExpr::generic(pos, "Cell", {type_expr_from_type(cell_element(t), pos)});
+    case Kind::CellRef:
+        return TypeExpr::ref(pos, TypeExpr::generic(pos, "Cell", {type_expr_from_type(cell_element(t), pos)}), false);
+    case Kind::Channel:
+        return TypeExpr::generic(pos, "Channel", {type_expr_from_type(channel_element(t), pos)});
+    case Kind::RawPtr:
+        return TypeExpr::raw_ptr(
+            pos, t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::unit_type(pos), t.mutable_ptr);
+    case Kind::Slice:
+        return TypeExpr::slice(
+            pos, t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::unit_type(pos), t.mutable_slice);
+    case Kind::Array:
+        return TypeExpr::array(pos, type_expr_from_type(*t.element, pos), std::to_string(t.length));
+    case Kind::Struct: {
+        if (!t.structure) return TypeExpr::named(pos, type_text(t));
+        const StructInfo& info = *t.structure;
+        TypeExpr val;
+        if (info.tuple) {
+            std::vector<TypeExpr> elems;
+            elems.reserve(info.fields.size());
+            for (const Type& f : info.fields) elems.push_back(type_expr_from_type(f, pos));
+            val = TypeExpr::tuple(pos, std::move(elems));
+        } else if (info.optional) {
+            val = TypeExpr::generic(pos, "Option", {type_expr_from_type(option_payload(info), pos)});
+        } else if (info.result_kind == StructInfo::ResultKind::Concrete) {
+            const Type& err = result_error_type(info);
+            std::vector<TypeExpr> args;
+            args.push_back(type_expr_from_type(result_success_type(info), pos));
+            if (err.structure != checked_error_type().structure) {
+                args.push_back(type_expr_from_type(err, pos));
             }
-            Type inner = parse_type(params[0], pos, named, binding, rank);
-            if (inner.kind == Kind::Void) fail(pos, "E_TYPE", "Phi<T> cannot wrap void");
-            if (inner.kind == Kind::Phi) fail(pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
-            if (inner.kind == Kind::Slice || inner.shared_structure || inner.exclusive_structure) {
-                fail(pos, "E_TYPE", "Phi<T> cannot wrap a borrowed or slice type");
+            val = TypeExpr::generic(pos, "Result", std::move(args));
+        } else if (info.vector_element) {
+            val = TypeExpr::generic(pos, "Vec", {type_expr_from_type(*info.vector_element, pos)});
+        } else if (info.arc) {
+            val = TypeExpr::generic(pos, "Arc", {type_expr_from_type(info.fields.front(), pos)});
+        } else if (info.sync_kind != StructInfo::SyncKind::None && info.sync_payload) {
+            const char* wrapper = "Mutex";
+            switch (info.sync_kind) {
+            case StructInfo::SyncKind::Mutex: wrapper = "Mutex"; break;
+            case StructInfo::SyncKind::MutexGuard: wrapper = "MutexGuard"; break;
+            case StructInfo::SyncKind::RwLock: wrapper = "RwLock"; break;
+            case StructInfo::SyncKind::RwLockReadGuard: wrapper = "RwLockReadGuard"; break;
+            case StructInfo::SyncKind::RwLockWriteGuard: wrapper = "RwLockWriteGuard"; break;
+            case StructInfo::SyncKind::None: break;
             }
-            return phi_type(std::move(inner));
-        }
-        if (base == "Affine" && params.size() == 2) {
-            const Frame from = parse_frame(params[0], pos, named);
-            const Frame to = parse_frame(params[1], pos, named);
-            require_builtin_affine(from, to, pos);
-            if (from == to) {
-                fail(pos, "E_SPACE",
-                     "Affine<" + params[0] + "," + params[1] +
-                         "> would map a frame onto itself; flip_xy transforms between "
-                         "different frames, e.g. Affine<Ras,Lps> or Affine<Lps,Ras>");
+            val = TypeExpr::generic(pos, wrapper, {type_expr_from_type(*info.sync_payload, pos)});
+        } else if (info.coordinate_marker && info.coordinate_marker->local) {
+            val = TypeExpr::named(pos, info.coordinate_marker->qualified_name);
+        } else {
+            std::string base = info.module.empty() ? info.decl->name : info.module + "::" + info.decl->name;
+            if (info.type_argument) {
+                const auto raw_args = info.all_type_arguments();
+                std::vector<TypeExpr> args;
+                args.reserve(raw_args.size());
+                for (const Type& arg : raw_args) args.push_back(type_expr_from_type(arg, pos));
+                val = TypeExpr::generic(pos, std::move(base), std::move(args));
+            } else {
+                val = TypeExpr::named(pos, std::move(base));
             }
-            return affine_type(from, to);
         }
+        return t.shared_structure ? TypeExpr::ref(pos, std::move(val), t.exclusive_structure) : val;
     }
-    fail(pos, "E_TYPE",
-         "unsupported type `" + s +
-         "`; supported types are f64, f64[unit], i8, i16, i32, i32[unit], i64, u8, u16, u32, u64, usize, bool, char, str, &str, String, void, "
-             "Point3<Frame>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
+    default:
+        return TypeExpr::named(pos, type_text(t));
+    }
 }
 
 // 진법 정수의 모든 자릿수를 한 번에 반올림한다. 2진수도 정확한 16진
