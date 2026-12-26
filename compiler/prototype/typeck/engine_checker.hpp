@@ -77,7 +77,8 @@ public:
     }
 
     FunctionSet required_pure(const Effects& loaded) const {
-        if (!uses_frozen_defaults_) return reaching_callers(loaded.callees, restricted_targets());
+        if (!uses_frozen_defaults_ && !has_cell_specializations_)
+            return reaching_callers(loaded.callees, restricted_targets());
         Callers callees = loaded.callees;
         add_callees(callees);
         return reaching_callers(callees, restricted_targets());
@@ -2087,6 +2088,8 @@ private:
     const Analysis* compiled_cell_;
     FunctionSet checking_defaults_;
     bool uses_frozen_defaults_ = false;
+    bool checking_cell_ = false;
+    bool has_cell_specializations_ = false;
     bool doc_omissions_ = false;
     bool in_cell_ = false;
     bool in_closure_ = false;

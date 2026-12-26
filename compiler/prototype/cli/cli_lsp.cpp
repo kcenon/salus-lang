@@ -2211,8 +2211,10 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
     }
     switch (type.kind) {
     case Kind::Phi:
-        push("reveal", 2, "fn reveal(self, reason: str)");
-        push("map", 2, "fn map(self, f) -> Phi");
+        if (!type.shared_structure) {
+            push("reveal", 2, "fn reveal(self, reason: str)");
+            push("map", 2, "fn map(self, f) -> Phi");
+        }
         push("clone", 2, "fn clone(&self) -> Self");
         break;
     case Kind::PatientId:
@@ -2304,6 +2306,7 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
         }
         if (type_name.empty()) return;
         std::string_view base = type_name;
+        const bool is_borrowed = base.starts_with('&');
         if (base.starts_with("&mut ")) base.remove_prefix(5);
         else if (base.starts_with('&')) base.remove_prefix(1);
         while (!base.empty() && base.front() == ' ') base.remove_prefix(1);
@@ -2334,8 +2337,10 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
             return;
         }
         if (base.starts_with("Phi<") || base == "Phi") {
-            push("reveal", 2, "fn reveal(self, reason: str)");
-            push("map", 2, "fn map(self, f) -> Phi");
+            if (!is_borrowed) {
+                push("reveal", 2, "fn reveal(self, reason: str)");
+                push("map", 2, "fn map(self, f) -> Phi");
+            }
             push("clone", 2, "fn clone(&self) -> Self");
             return;
         }

@@ -369,15 +369,10 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 ];
                 let mn = &mut names[..];
                 mn[0] = Phi::new(PersonName { tag: "new0" });
-                let last_name = mn[1].clone(); // PersonName lacks Clone? wait -> test below if needed!
+                io::println("overwrote");
             }
         }
         """
-        # Wait: PersonName without Clone can overwrite m[0] directly without calling m[1].clone()!
-        code_a = code_a.replace(
-            'let last_name = mn[1].clone(); // PersonName lacks Clone? wait -> test below if needed!',
-            'io::println("overwrote");',
-        )
         code_b = """
         module stage7c_sync_flow;
 
@@ -564,6 +559,37 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 fn main() { let p = Phi::<Evil>::new(Evil { x: 1 }); let _ = p.clone(); }
                 """,
             ),
+            (
+                "nested_phi_map_impure_clone",
+                """
+                module m;
+                struct Evil { x: i32; fn clone(&self) -> Evil { io::println("leak"); Evil { x: self.x } } }
+                fn main() {
+                    let p: Phi<i32> = Phi::new(1);
+                    let _ = p.map(|v| {
+                        let e = Phi::new(Evil { x: v });
+                        let c = e.clone();
+                        let _ = e;
+                        c.reveal("n")
+                    });
+                }
+                """,
+            ),
+            (
+                "nested_phi_map_late_decl_impure_clone",
+                """
+                module m;
+                fn main() {
+                    let p: Phi<i32> = Phi::new(1);
+                    let _ = p.map(|v| {
+                        let e = Phi::new(LateEvil { x: v });
+                        let _ = e.clone();
+                        v
+                    });
+                }
+                struct LateEvil { x: i32; fn clone(&self) -> LateEvil { log::info("late"); LateEvil { x: self.x } } }
+                """,
+            ),
         ]
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -575,27 +601,64 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                     self.assertIn("[E_PHI]", r.stderr, f"{name}: {r.stderr}")
                     self.assertIn("[CL-72]", r.stderr, f"{name}: {r.stderr}")
 
+            async_clone = self.write_case(
+                tmp,
+                "async_clone_reject.sal",
+                """
+                module async_clone_reject;
+                struct AsyncItem { x: i32; async fn clone(&self) -> AsyncItem { AsyncItem { x: self.x } } }
+                fn main() {
+                    let p = Phi::new(AsyncItem { x: 1 });
+                    let _ = p.clone();
+                }
+                """,
+            )
+            r_async = self.run_salus("check", str(async_clone))
+            self.assertNotEqual(r_async.returncode, 0)
+            self.assertIn("[E_TYPE]", r_async.stderr)
+            self.assertIn("cannot be `async`", r_async.stderr)
+
+            derive_arr = self.write_case(
+                tmp,
+                "derive_phi_array_reject.sal",
+                """
+                module derive_phi_array_reject;
+                #[derive(Clone)]
+                struct Record {
+                    ids: [Phi<i32>; 2];
+                }
+                fn main() {}
+                """,
+            )
+            r_arr = self.run_salus("check", str(derive_arr))
+            self.assertNotEqual(r_arr.returncode, 0)
+            self.assertIn("[E_MOVE]", r_arr.stderr)
+            self.assertIn("cannot derive `Clone` for non-Copy array field", r_arr.stderr)
+
     def test_phi_class_c_static_no_alloc(self):
         ok_code = """
         #![safety_class(C)]
         module class_c_ok;
 
-        #[init]
-        fn init_work() {
-            var big: [Phi<i32>; 100] = [Phi::new(0); 100]; // wait -> repeated copy of non-Copy fails!
+        struct InitBox {
+            val: i32;
+            #[init]
+            fn clone(&self) -> InitBox {
+                let tag = String::from("ok");
+                InitBox { val: self.val + text::byte_len(&tag) }
+            }
         }
-        """
-        # Use explicit element or Vec for init? Note [Phi<i32>; 100] repeat is rejected!
-        # Let's test boxed [Phi<i32>; 65]?Wait: how to construct [Phi<i32>; 65] in init without repeat?
-        #Wait: let's check Class C with Phi<String>.clone() in #[init] vs outside #[init], AND check boxed [Phi<i32>; 1] vs Vec/loop or nested array [[Phi<i32>; 4]; 17]? No, wait: [Phi<i32>; 4] is unboxed (16 bytes), while [[i32; 8]; 9] is 288 bytes (>256) ONLY if no Repeat of Phi!
-        # Wait: you can write explicit 4-element nested struct! struct Chunk16 { a: [Phi<i32>; 16]; } -> 64 bytes -> [Chunk16; 5]? No, array of non-Copy struct can't repeat, it CAN be constructed with 5 struct literals!
-        ok_code = """
-        #![safety_class(C)]
-        module class_c_ok;
 
-        struct Block32 {
-            a0: Phi<i32>; a1: Phi<i32>; a2: Phi<i32>; a3: Phi<i32>;
-            a4: Phi<i32>; a5: Phi<i32>; a6: Phi<i32>; a7: Phi<i32>;
+        #[init]
+        fn init_phi_alloc() -> i32 {
+            let ps: Phi<String> = Phi::new(String::from("hi"));
+            let pb: Phi<InitBox> = Phi::new(InitBox { val: 3 });
+            let po: Phi<Option<[i32; 65]>> = Phi::new(None);
+            let ps2 = ps.clone();
+            let pb2 = pb.clone();
+            let po2 = po.clone();
+            let _ = (ps.reveal("c-i1"), ps2.reveal("c-i2"), pb.reveal("c-i3"), po.reveal("c-i4"), po2.reveal("c-i5"));
+            pb2.reveal("c-i6").val
         }
 
         fn work(
@@ -616,12 +679,16 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
         }
 
         fn main() {
-            io::println(work(Phi::new(5), Phi::new("S"), Phi::new(true), Phi::new(1.0[mg])));
+            let a = work(Phi::new(5), Phi::new("S"), Phi::new(true), Phi::new(1.0[mg]));
+            let b = init_phi_alloc();
+            io::println(a);
+            io::println(b);
         }
         """
         reject_cases = [
             (
                 "phi_string_clone_outside_init",
+                "dynamic allocation",
                 """
                 #![safety_class(C)]
                 module c_str;
@@ -631,6 +698,7 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             ),
             (
                 "phi_vec_clone_outside_init",
+                "dynamic allocation",
                 """
                 #![safety_class(C)]
                 module c_vec;
@@ -640,6 +708,7 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             ),
             (
                 "phi_arc_clone_outside_init",
+                "dynamic allocation",
                 """
                 #![safety_class(C)]
                 module c_arc;
@@ -649,7 +718,61 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 """,
             ),
             (
+                "phi_init_clone_outside_init",
+                "calling #[init] function",
+                """
+                #![safety_class(C)]
+                module c_init_fn;
+                struct InitClone {
+                    x: i32;
+                    #[init]
+                    fn clone(&self) -> InitClone {
+                        let s = String::from("tmp");
+                        InitClone { x: self.x + text::byte_len(&s) }
+                    }
+                }
+                fn bad(p: Phi<InitClone>) { let _ = p.clone(); }
+                fn main() {}
+                """,
+            ),
+            (
+                "phi_init_clone_in_main_loop",
+                "inside a loop is forbidden",
+                """
+                #![safety_class(C)]
+                module c_init_loop;
+                struct InitClone {
+                    x: i32;
+                    #[init]
+                    fn clone(&self) -> InitClone {
+                        let s = String::from("tmp");
+                        InitClone { x: self.x + text::byte_len(&s) }
+                    }
+                }
+                fn main() {
+                    var i: i32 = 0;
+                    #[bounded(2)]
+                    while i < 2 {
+                        let p = Phi::new(InitClone { x: i });
+                        let _ = p.clone();
+                        i += 1;
+                    }
+                }
+                """,
+            ),
+            (
+                "phi_option_boxed_array_clone_outside_init",
+                "boxed object",
+                """
+                #![safety_class(C)]
+                module c_opt_box;
+                fn bad(p: Phi<Option<[i32; 65]>>) { let _ = p.clone(); }
+                fn main() {}
+                """,
+            ),
+            (
                 "boxed_phi_i32_array_cow_outside_init",
+                "array copy-on-write allocation",
                 """
                 #![safety_class(C)]
                 module c_box_i32;
@@ -657,32 +780,25 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                     [Phi::new(v), Phi::new(v), Phi::new(v), Phi::new(v), Phi::new(v),
                      Phi::new(v), Phi::new(v), Phi::new(v), Phi::new(v)]
                 }
-                fn bad() {
-                    // [[Phi<i32>; 9]; 8] is 9*4*8 = 288 bytes (>256 -> boxed!).
-                    // Indexing outer or inner COW assignment on boxed array of i32/Phi<i32> triggers E_PROFILE.
-                    var grid: [[Phi<i32>; 9]; 8] = [
-                        make9(0), make9(1), make9(2), make9(3),
-                        make9(4), make9(5), make9(6), make9(7)
-                    ];
-                    grid[0] = make9(9);
+                fn bad(grid: [[Phi<i32>; 9]; 8]) {
+                    var local = grid;
+                    local[0] = make9(9);
                 }
                 fn main() {}
                 """,
             ),
             (
                 "boxed_phi_str_array_cow_outside_init",
+                "array copy-on-write allocation",
                 """
                 #![safety_class(C)]
                 module c_box_str;
                 fn make5() -> [Phi<str>; 5] {
                     [Phi::new("a"), Phi::new("b"), Phi::new("c"), Phi::new("d"), Phi::new("e")]
                 }
-                fn bad() {
-                    // [[Phi<str>; 5]; 7] is 5*8*7 = 280 bytes (>256 -> boxed!).
-                    var grid: [[Phi<str>; 5]; 7] = [
-                        make5(), make5(), make5(), make5(), make5(), make5(), make5()
-                    ];
-                    grid[0] = make5();
+                fn bad(grid: [[Phi<str>; 5]; 7]) {
+                    var local = grid;
+                    local[0] = make5();
                 }
                 fn main() {}
                 """,
@@ -690,13 +806,14 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            self.assert_three_engines(tmp, "class_c_ok.sal", ok_code, "5\n")
-            for label, bad_src in reject_cases:
+            self.assert_three_engines(tmp, "class_c_ok.sal", ok_code, "5\n5\n")
+            for label, want_msg, bad_src in reject_cases:
                 with self.subTest(case=label):
                     p = self.write_case(tmp, f"{label}.sal", bad_src)
                     r = self.run_salus("check", str(p))
                     self.assertNotEqual(r.returncode, 0, label)
                     self.assertIn("[E_PROFILE]", r.stderr, f"{label}: {r.stderr}")
+                    self.assertIn(want_msg, r.stderr, f"{label}: {r.stderr}")
 
     def test_phi_ownership_asan_ubsan(self):
         code = """
@@ -782,6 +899,16 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 """
                 module repl_phi;
                 struct Pair { x: i32; }
+                struct ImpureBox<T> {
+                    val: T;
+                    fn clone(&self) -> ImpureBox<T> {
+                        io::println("impure-generic-clone");
+                        ImpureBox::<T> { val: self.val.clone() }
+                    }
+                }
+                export fn make_impure_phi(v: i32) -> Phi<ImpureBox<i32>> {
+                    Phi::new(ImpureBox::<i32> { val: v })
+                }
                 fn main() {}
                 """,
             )
@@ -797,6 +924,8 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 ":own n\n"
                 "let n2 = n;\n"
                 ":own n\n"
+                "let imp = make_impure_phi(1);\n"
+                "let _ = imp.clone();\n"
                 ":quit\n"
             )
             r_ast = self.run_salus("repl", str(src), input_data=ast_cmds)
@@ -815,19 +944,23 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                     "n : Phi<i32> (owned)",
                     "n2 : Phi<i32>",
                     "n : Phi<i32> (moved)",
+                    "imp : Phi<ImpureBox<i32>>",
                 ],
             )
+            self.assertIn("[E_PHI] protected data cannot be used here", r_ast.stderr)
 
             nat_cmds = (
                 'let s = Phi::new("SYN");\n'
                 "let s2 = s.clone();\n"
                 "let bad = Phi::new(Pair { x: 1 });\n"
+                "make_impure_phi(1).clone()\n"
                 ":quit\n"
             )
             r_nat = self.run_salus("repl", "--engine", "native", str(src), input_data=nat_cmds)
             self.assertEqual(r_nat.returncode, 0, r_nat.stderr)
             self.assertIn("s : Phi<str>\ns2 : Phi<str>\n", r_nat.stdout)
             self.assertIn("[E_TYPE]", r_nat.stderr)
+            self.assertIn("[E_PHI] protected data cannot be used here", r_nat.stderr)
 
     def test_lsp_phi_and_patient_id_completions(self):
         with tempfile.TemporaryDirectory() as td:
@@ -835,9 +968,10 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             path = tmp / "lsp_phi.sal"
             src = (
                 "module lsp_phi;\n"
-                "fn check_phi(p_str: Phi<str>, p_int: Phi<i32>, pid: PatientId, bpid: &PatientId) {\n"
+                "fn check_phi(p_str: Phi<str>, p_int: Phi<i32>, bphi: &Phi<str>, pid: PatientId, bpid: &PatientId) {\n"
                 "    p_str.\n"
                 "    p_int.\n"
+                "    bphi.\n"
                 "    pid.\n"
                 "    bpid.\n"
                 "}\n"
@@ -867,15 +1001,21 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                     "jsonrpc": "2.0",
                     "id": 4,
                     "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 4, "character": 8}},
+                    "params": {"textDocument": {"uri": uri}, "position": {"line": 4, "character": 9}},
                 },
                 {
                     "jsonrpc": "2.0",
                     "id": 5,
                     "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": 9}},
+                    "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": 8}},
                 },
-                {"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": None},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": uri}, "position": {"line": 6, "character": 9}},
+                },
+                {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None},
                 {"jsonrpc": "2.0", "method": "exit", "params": None},
             ]
             res = self.run_salus("lsp", input_data=b"".join(_lsp_frame(m) for m in reqs))
@@ -886,7 +1026,9 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 items = by_id[req_id]["items"] if isinstance(by_id[req_id], dict) else by_id[req_id]
                 labels = {item["label"] for item in items}
                 self.assertEqual(labels, {"clone", "map", "reveal"}, f"id={req_id}: {labels}")
-            for req_id in (4, 5):
+            bphi_items = by_id[4]["items"] if isinstance(by_id[4], dict) else by_id[4]
+            self.assertEqual({item["label"] for item in bphi_items}, {"clone"})
+            for req_id in (5, 6):
                 items = by_id[req_id]["items"] if isinstance(by_id[req_id], dict) else by_id[req_id]
                 labels = {item["label"] for item in items}
                 self.assertIn("clone", labels, f"id={req_id}: {labels}")

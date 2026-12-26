@@ -106,6 +106,12 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
 
 Type Checker::check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,
                     const Effects* loaded_effects) {
+    struct CheckingCellScope {
+        bool& flag;
+        bool previous;
+        explicit CheckingCellScope(bool& f) : flag(f), previous(std::exchange(f, true)) {}
+        ~CheckingCellScope() { flag = previous; }
+    } cell_scope(checking_cell_);
     local_declarations_.clear();
     binding_uses_.clear();
     checked_vars_.clear();
@@ -2819,6 +2825,28 @@ void Checker::check_body(const Function& fn) try {
     const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     const FunctionBodyContext boundary(*this, fn);
     const Signature& sig = analysis_.signatures.at(&fn);
+    if (&fn != probe_body_ && fn.params.size() == 1 && !fn.associated_type.empty() &&
+        (fn.name == fn.associated_type + "::clone" || fn.name.starts_with(fn.associated_type + "::clone::<")) &&
+        sig.params[0].kind == Kind::Struct && sig.params[0].structure && sig.params[0].structure->decl) {
+        const StructInfo& st = *sig.params[0].structure;
+        const bool is_derived_clone = std::ranges::any_of(st.decl->derives, [&](const FieldName& derive) {
+            return derive.name == "Clone" && derive.pos == fn.pos;
+        });
+        if (is_derived_clone) {
+            for (std::size_t i = 0; i < st.fields.size() && i < st.decl->fields.size(); ++i) {
+                const Type& field_type = st.fields[i];
+                const bool is_tuple_field =
+                    field_type.kind == Kind::Struct && field_type.structure && field_type.structure->tuple;
+                if ((field_type.kind == Kind::Array || is_tuple_field) && is_owned(field_type)) {
+                    fail(st.decl->fields[i].pos, "E_MOVE",
+                         "cannot derive `Clone` for non-Copy " +
+                             std::string(field_type.kind == Kind::Array ? "array" : "tuple") + " field `" +
+                             st.decl->fields[i].name + "` of type `" + type_text(field_type) +
+                             "`; use `Vec<...>` or implement `.clone()` manually");
+                }
+            }
+        }
+    }
     uses_owned_ = std::ranges::any_of(sig.params, [](const Type& type) {
         return is_owned(type) || type.shared_structure;
     });
@@ -2982,7 +3010,7 @@ void Checker::infer_result(const Function& fn, Position at) try {
 
 void Checker::check_effects(const Effects* loaded_effects) {
     if (restricted_calls_.empty() && supervised_children_.empty()) return;
-    const bool reuse = loaded_effects && !uses_frozen_defaults_;
+    const bool reuse = loaded_effects && !uses_frozen_defaults_ && !has_cell_specializations_;
     const auto checked = reuse ? Effects{} : module_effects(loaded_effects);
     const auto& effects = reuse ? *loaded_effects : checked;
     // 문서에서 생략한 본문은 서명으로 호출을 검사할 수 있지만, 순수하다는 근거는 없다.
@@ -2995,14 +3023,15 @@ void Checker::check_effects(const Effects* loaded_effects) {
             if (fn->omitted_body) omitted_bodies.insert(fn);
     }
     const auto unknown_effects = reaching_callers(callers_, omitted_bodies);
-    for (const auto& [pos, callee, context, name] : restricted_calls_) {
+    const auto check_restricted_call = [&](const RestrictedCall& entry) {
+        const auto& [pos, callee, context, name] = entry;
         const bool is_phi_clone = std::string_view(context) == "Phi.clone";
         const std::string target = std::string(context) + " calls `" + (name.empty() ? callee->name : name) + "`";
         const std::string who = target + ", which can ";
         if (effects.live_io.contains(callee))
             fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
                  who + (is_phi_clone ? "perform binary I/O [CL-72]" : "perform binary I/O"));
-        if (std::string_view(context) == "REPL call") continue;
+        if (std::string_view(context) == "REPL call") return;
         if (effects.output.contains(callee)) {
             fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
                  who + (is_phi_clone ? "write output [CL-72]" : "write output"));
@@ -3042,6 +3071,12 @@ void Checker::check_effects(const Effects* loaded_effects) {
             fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
                  target + ", whose effects cannot be verified because a function body is omitted" +
                      (is_phi_clone ? " [CL-72]" : ""));
+    };
+    for (const auto& entry : restricted_calls_) {
+        if (std::string_view(entry.context) == "Phi.clone") check_restricted_call(entry);
+    }
+    for (const auto& entry : restricted_calls_) {
+        if (std::string_view(entry.context) != "Phi.clone") check_restricted_call(entry);
     }
     for (const auto& [pos, callee, name] : supervised_children_) {
         if (effects.phi_maps.contains(callee)) {
@@ -3601,6 +3636,7 @@ const Function& Checker::specialize_method(const Function& declaration, std::vec
     }
     auto& instance = *analysis_.method_instances.emplace_back(std::make_unique<MethodInstance>(
         MethodInstance{&declaration, key, make_type_binding(tps, arguments), declaration}));
+    if (checking_cell_ && !definition_probe) has_cell_specializations_ = true;
     auto& fn = instance.body;
     std::string suffix;
     for (std::size_t i = 0; i < tps.size(); ++i) {
@@ -4332,6 +4368,7 @@ Type Checker::check_future_return(const Expr& e, const Scope& scope, bool tail) 
 Type Checker::check_async_move(const Expr& e, const Scope& outer) {
     if (current_function_->parameter_default || in_cell_)
         fail(e.pos, "E_TYPE", "an async move block requires a function body");
+    if (checking_cell_) has_cell_specializations_ = true;
     auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
     auto& fn = closure.body;
     fn.pos = e.pos;
@@ -4397,6 +4434,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
     if (e.closure_async) check_async_captures(e, outer);
     if (e.closure_invocation)
         require_arity(e, "closure", e.params.size(), e.args.size());
+    if (checking_cell_) has_cell_specializations_ = true;
     auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
     auto& fn = closure.body;
     fn.pos = e.pos;

@@ -667,6 +667,13 @@ bool is_runtime_owned_array(const detail::Type& type) {
            is_live_handle(leaf->kind);
 }
 
+bool contains_boxed_option_clone(StaticClassCBoxClassifier& classifier, const detail::Type& t) {
+    const detail::Type* cur = &t;
+    while (cur->kind == Kind::Phi && cur->element) cur = cur->element.get();
+    return cur->kind == Kind::Struct && cur->structure && cur->structure->optional &&
+           classifier.is_boxed(*cur);
+}
+
 void check_class_c_static_boxing_expr(StaticClassCBoxClassifier& classifier,
                                       const detail::Analysis& analysis,
                                       const std::function<char(const Position&)>& safety_class_of,
@@ -704,6 +711,15 @@ void check_class_c_static_boxing_expr(StaticClassCBoxClassifier& classifier,
         } else if (is_closure) {
             if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
                 if (classifier.is_boxed(it->second.type)) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "implicit dynamic allocation (boxed object) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                }
+            }
+        } else if (e.kind == Expr::Kind::Method) {
+            if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+                if ((it->second.method == Method::OptionClone || it->second.method == Method::PhiClone) &&
+                    contains_boxed_option_clone(classifier, it->second.type)) {
                     throw Diagnostic{
                         e.pos, "E_PROFILE",
                         "implicit dynamic allocation (boxed object) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
@@ -862,6 +878,47 @@ void enforce_function_safety_class(
     const std::unordered_map<const Function*, const Function*>& method_origins,
     std::vector<std::pair<std::string, Position>>& callees_out);
 
+template <class OriginFn>
+const Function* find_init_element_clone_callee(const detail::Type& type,
+                                               const detail::Analysis& analysis,
+                                               const OriginFn& origin_of,
+                                               std::unordered_set<const detail::StructInfo*>& seen) {
+    if (type.kind == Kind::Phi && type.element) {
+        return find_init_element_clone_callee(*type.element, analysis, origin_of, seen);
+    }
+    if (type.kind == Kind::Array && type.element) {
+        return find_init_element_clone_callee(*type.element, analysis, origin_of, seen);
+    }
+    if (type.kind != Kind::Struct || !type.structure) return nullptr;
+    const auto* s = type.structure;
+    if (!seen.insert(s).second) return nullptr;
+    if (const auto cit = analysis.element_clone_methods.find(s);
+        cit != analysis.element_clone_methods.end()) {
+        if (const Function* origin = origin_of(cit->second); origin && origin->is_init) {
+            return origin;
+        }
+    }
+    if (s->vector_element) {
+        if (const Function* hit =
+                find_init_element_clone_callee(*s->vector_element, analysis, origin_of, seen)) {
+            return hit;
+        }
+    }
+    for (const auto& f : s->fields) {
+        if (const Function* hit = find_init_element_clone_callee(f, analysis, origin_of, seen)) {
+            return hit;
+        }
+    }
+    for (const auto& v : s->variants) {
+        for (const auto& f : v.fields) {
+            if (const Function* hit = find_init_element_clone_callee(f, analysis, origin_of, seen)) {
+                return hit;
+            }
+        }
+    }
+    return nullptr;
+}
+
 void enforce_expr_and_stmt_safety_class(
     const Program& program,
     const std::vector<Statement>* stmts, const Expr* single_expr, const Statement* single_stmt,
@@ -925,6 +982,14 @@ void enforce_expr_and_stmt_safety_class(
                     if (analysis) {
                         if (const auto it = analysis->exprs.find(&e); it != analysis->exprs.end()) {
                             resolved_callee = origin_of(it->second.callee);
+                            if (!resolved_callee &&
+                                (it->second.method == Method::PhiClone ||
+                                 it->second.method == Method::OptionClone ||
+                                 it->second.method == Method::VecClone)) {
+                                std::unordered_set<const detail::StructInfo*> seen;
+                                resolved_callee =
+                                    find_init_element_clone_callee(it->second.type, *analysis, origin_of, seen);
+                            }
                         }
                     }
                     const bool target_is_init =

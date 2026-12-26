@@ -1855,6 +1855,9 @@ void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context
             clone_fn->params.size() != 1) {
             fail(pos, "E_MOVE", "cannot clone elements of type `" + type_text(t) + "`");
         }
+        if (clone_fn->is_async) {
+            fail(pos, "E_TYPE", "`.clone()` on `" + type_text(t) + "` cannot be `async`");
+        }
         const bool is_concept_impl = analysis_.concept_impl_methods.contains(clone_fn);
         if (t.structure->decl->pos.file != pos.file &&
             (!t.structure->decl->exported || (!clone_fn->exported && !is_concept_impl))) {
@@ -1881,10 +1884,10 @@ void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context
         if (sig_it == analysis_.signatures.end() || !same_type(sig_it->second.result, t)) {
             fail(pos, "E_MOVE", "`.clone()` on `" + type_text(t) + "` must return `" + type_text(t) + "`");
         }
-        note_call(*chosen, pos);
         if (phi_context) {
             restricted_calls_.push_back({pos, chosen, "Phi.clone", chosen->name});
         }
+        note_call(*chosen, pos);
         analysis_.element_clone_methods[t.structure] = chosen;
         return;
     }
