@@ -448,6 +448,29 @@ static int test_pacs_bridge(const char* dir) {
         CHECK(salus_rt_dicom_get_tag_i64(dx, "00280120") == -1024);
         CHECK(salus_rt_dicom_get_tag_i64(dx, "00200013") == -7);
         CHECK(strcmp(salus_rt_dicom_get_tag_at(dx, "00280009"), "00200013") == 0);
+        /* Checked fetch ABI: distinguish 0 / 0.0 / "" from absent (-6) and invalid VR / NaN / malformed (-1). */
+        CHECK(salus_rt_dicom_fetch_tag_i64(dx, "00280120") == SALUS_PACS_OK);
+        CHECK(salus_rt_dicom_last_i64() == -1024);
+        CHECK(salus_rt_dicom_fetch_tag_f64(dx, "00181160") == SALUS_PACS_OK);
+        CHECK(salus_rt_dicom_last_f64() > 120.2 && salus_rt_dicom_last_f64() < 120.3);
+        CHECK(salus_rt_dicom_fetch_tag_at(dx, "00280009") == SALUS_PACS_OK);
+        CHECK(strcmp(salus_rt_dicom_last_str(), "00200013") == 0);
+        CHECK(salus_rt_dicom_set_tag_i16(dx, "00280121", 0) == SALUS_PACS_OK);
+        CHECK(salus_rt_dicom_set_tag_f64(dx, "00181161", 0.0) == SALUS_PACS_OK);
+        CHECK(salus_rt_dicom_set_tag_bytes_hex(dx, "00180051", "FL", "0000c07f") == SALUS_PACS_OK);
+        CHECK(salus_rt_dicom_fetch_tag_i64(dx, "00280121") == SALUS_PACS_OK && salus_rt_dicom_last_i64() == 0);
+        CHECK(salus_rt_dicom_fetch_tag_f64(dx, "00181161") == SALUS_PACS_OK && salus_rt_dicom_last_f64() == 0.0);
+        CHECK(salus_rt_dicom_fetch_tag_f64(dx, "00180051") == SALUS_PACS_ERR_INVALID);
+        CHECK(salus_rt_dicom_fetch_tag_i64(dx, "00089999") == SALUS_PACS_ERR_NOT_FOUND);
+        CHECK(salus_rt_dicom_fetch_tag_f64(dx, "00089999") == SALUS_PACS_ERR_NOT_FOUND);
+        CHECK(salus_rt_dicom_fetch_tag_at(dx, "00089999") == SALUS_PACS_ERR_NOT_FOUND);
+        CHECK(salus_rt_dicom_fetch_tag_bytes_hex(dx, "00089999") == SALUS_PACS_ERR_NOT_FOUND);
+        CHECK(salus_rt_dicom_fetch_tag_sha256(dx, "00089999") == SALUS_PACS_ERR_NOT_FOUND);
+        CHECK(salus_rt_dicom_fetch_tag_i64(999999, "00280120") == SALUS_PACS_ERR_NOT_FOUND);
+        CHECK(salus_rt_dicom_fetch_tag_i64(dx, "00181160") == SALUS_PACS_ERR_INVALID);
+        CHECK(salus_rt_dicom_fetch_tag_f64(dx, "00280120") == SALUS_PACS_ERR_INVALID);
+        CHECK(salus_rt_dicom_fetch_tag_at(dx, "00280120") == SALUS_PACS_ERR_INVALID);
+        CHECK(salus_rt_dicom_fetch_tag_i64(dx, "BADTAG") == SALUS_PACS_ERR_INVALID);
         /* Technical SQ preserved, unsafe SQ dropped across PS3.15 deidentify. */
         int32_t sidx = salus_rt_dicom_seq_add_item(dx, "00081115");
         CHECK(sidx == 0);

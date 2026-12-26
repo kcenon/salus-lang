@@ -1,8 +1,13 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "duration.hpp"
 #include "integer_unit_convert.hpp"
 #include "native_error.hpp"
 #include "scalar_io.hpp"
 
+#include <algorithm>
 #include <cfenv>
 #include <cstdint>
 #include <cstdlib>
@@ -13,6 +18,7 @@
 #include <utility>
 
 #ifndef _WIN32
+#include <pthread.h>
 #include <sys/resource.h>
 #if defined(__linux__)
 #include <sys/prctl.h>
@@ -66,6 +72,103 @@ void restore_fp_ftz_bits(std::uint64_t saved) noexcept {
 namespace salus::native {
 
 const RecordHooks* g_record_hooks = nullptr;
+
+namespace {
+
+int parse_configured_call_limit() {
+    const char* raw = std::getenv("SALUS_CALL_LIMIT");
+    if (!raw || !*raw) return 0;
+    const std::string_view sv(raw);
+    if (sv == "0" || sv == "unlimited") return 0;
+    char* end = nullptr;
+    const long long val = std::strtoll(raw, &end, 10);
+    if (end == raw || *end != '\0' || val <= 0 || val > 100000000LL) return 0;
+    return static_cast<int>(val);
+}
+
+struct ThreadStackBounds {
+    std::uintptr_t bottom = 0;
+    std::uintptr_t real_bottom = 0;
+    std::uintptr_t top = 0;
+    std::size_t normal_margin = 0;
+    std::size_t cleanup_margin = 0;
+    bool valid = false;
+
+    ThreadStackBounds() {
+#ifndef _WIN32
+        void* addr = nullptr;
+        std::size_t size = 0;
+        std::uintptr_t stack_top = 0;
+#if defined(__APPLE__)
+        addr = pthread_get_stackaddr_np(pthread_self());
+        size = pthread_get_stacksize_np(pthread_self());
+        stack_top = reinterpret_cast<std::uintptr_t>(addr);
+#elif defined(__linux__)
+        pthread_attr_t attr{};
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            if (pthread_attr_getstack(&attr, &addr, &size) == 0 && addr != nullptr && size > 0) {
+                stack_top = reinterpret_cast<std::uintptr_t>(addr) + size;
+            }
+            (void)pthread_attr_destroy(&attr);
+        }
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+        constexpr bool is_asan = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+        constexpr bool is_asan = true;
+#else
+        constexpr bool is_asan = false;
+#endif
+#else
+        constexpr bool is_asan = false;
+#endif
+        constexpr std::size_t kMaxWindow = is_asan ? (4u << 20) : (8u << 20);
+        if (stack_top != 0 && size > 0) {
+            const std::size_t eff_size = std::min(size, kMaxWindow);
+            if (eff_size <= stack_top) {
+                top = stack_top;
+                bottom = stack_top - eff_size;
+                real_bottom = (size <= stack_top) ? (stack_top - size) : 0;
+                normal_margin = is_asan ? std::min<std::size_t>(256u << 10, eff_size / 3u)
+                                        : std::min<std::size_t>(128u << 10, eff_size / 4u);
+                cleanup_margin = is_asan ? std::min<std::size_t>(96u << 10, eff_size / 6u)
+                                         : std::min<std::size_t>(48u << 10, eff_size / 8u);
+                valid = true;
+            }
+        }
+#endif
+    }
+};
+
+} // namespace
+
+bool check_call_guard(std::int32_t depth, bool in_destructor, const char* name,
+                      const void* caller_fp, std::string& out_message) {
+    static const int configured_limit = parse_configured_call_limit();
+    if (configured_limit > 0) {
+        const int limit = configured_limit + (in_destructor ? salus::cleanup_call_reserve : 0);
+        if (depth >= limit) {
+            out_message = "recursion limit of " + std::to_string(limit) +
+                          " nested calls exceeded in `" + (name ? name : "") + "`";
+            return false;
+        }
+    }
+    thread_local const ThreadStackBounds bounds;
+    if (bounds.valid && caller_fp != nullptr) {
+        const std::uintptr_t sp = reinterpret_cast<std::uintptr_t>(caller_fp);
+        if (sp >= bounds.real_bottom && sp <= bounds.top) {
+            const std::uintptr_t floor =
+                bounds.bottom + (in_destructor ? bounds.cleanup_margin : bounds.normal_margin);
+            if (sp < floor) {
+                out_message = "stack overflow: call stack guard exceeded in `" +
+                              std::string(name ? name : "") + "`";
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 } // namespace salus::native
 
@@ -161,14 +264,14 @@ const char* salus_audit_event(const char* kind, const char* text, std::int64_t s
     const std::string_view kind_sv = kind ? std::string_view(kind) : std::string_view("trace_audit");
     const std::string_view text_sv =
         size == 0 ? std::string_view{} : std::string_view(text, static_cast<std::size_t>(size));
-    std::cout.flush();
-    std::cerr << salus::audit_line(text_sv);
-    std::cerr.flush();
     std::string sink_err;
     if (!salus::write_structured_audit_sink(kind_sv, text_sv, &sink_err)) {
         last_error = std::move(sink_err);
         return last_error.c_str();
     }
+    std::cout.flush();
+    std::cerr << salus::audit_line(text_sv);
+    std::cerr.flush();
     return nullptr;
 }
 
@@ -200,9 +303,15 @@ static bool reject_release_recording_args(int argc, const char* const* argv) {
 }
 
 void salus_release_harden() {
+    salus::set_release_audit_required(true);
 #ifndef _WIN32
     struct rlimit rl{0, 0};
     (void)::setrlimit(RLIMIT_CORE, &rl);
+#endif
+}
+
+void salus_release_harden_anti_attach() {
+#ifndef _WIN32
 #if defined(__linux__)
     (void)::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 #elif defined(__APPLE__) && defined(PT_DENY_ATTACH)
@@ -254,6 +363,14 @@ void salus_ffi_fenv_restore(void* buf, const char* fn_name) {
     if (after_round != snap.round || after_ftz != snap.ftz_bits) {
         std::cerr << "[W_FP_ENV] extern \"C\" call `" << (fn_name ? fn_name : "")
                   << "` altered floating-point rounding/FTZ mode; restored [CL-69]\n";
+    }
+}
+
+void salus_check_call_fail(std::int32_t depth, const char* name, const char* source,
+                           std::int32_t line, std::int32_t col) {
+    std::string message;
+    if (!salus::native::check_call_guard(depth, false, name, __builtin_frame_address(0), message)) {
+        salus_fail(source, line, col, message.c_str());
     }
 }
 

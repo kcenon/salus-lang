@@ -531,7 +531,8 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
                bool hits, const RunOptions& options, bool sanitize_native,
                const NativeRecording* recording = nullptr,
                const std::string& target_triple = {},
-               bool release = false);
+               bool release = false,
+               bool anti_attach = false);
 void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell = false);
 
 struct NativeReplPanic {
@@ -600,7 +601,8 @@ void build_native(const Module& module, const std::string& source, const std::st
                   const std::string& target_triple = {}, const std::string& sysroot = {},
                   const std::vector<std::string>& link_flags = {},
                   const BuildBackendOptions& backend = {},
-                  const std::string& cache_dir_override = {});
+                  const std::string& cache_dir_override = {},
+                  bool anti_attach = false);
 
 // 주어진 바이트를 실행하지 않고, 비어 있는 전용 캐시로 다시 만든 호스트 릴리스와 비교한다.
 bool matches_host_release(const Module& module, const std::string& source, const std::string& driver,

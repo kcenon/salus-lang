@@ -184,6 +184,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {audit_validate, "declare ptr @salus_audit_validate_phi_reason(ptr, i64)"},
         {text_equal, "declare i32 @salus_text_equal(ptr, i64, ptr, i64)"},
         {assume, "declare void @llvm.assume(i1)"},
+        {memmove, "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)"},
         {ffi_fenv,
          "declare void @salus_ffi_fenv_save(ptr)\n"
          "declare void @salus_ffi_fenv_restore(ptr, ptr)"},
@@ -208,6 +209,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
         {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
         {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
+        {unboxed_dtor, "declare void @salus_unboxed_dtor(ptr, ptr, i32)"},
         {object_slice,
          "declare ptr @salus_object_slice_data(ptr, i32, i32)\n"
          "declare i32 @salus_object_slice_stride()"},
@@ -223,6 +225,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {vector_retain, "declare void @salus_vector_retain_finish(ptr)"},
         {raise, "declare void @salus_raise(ptr, i32, i32, ptr) cold noreturn"},
         {check_call, "declare void @salus_check_call(i32, ptr, ptr, i32, i32)"},
+        {check_call_fail, "declare void @salus_check_call_fail(i32, ptr, ptr, i32, i32)"},
         {try_main, "declare i32 @salus_try_main(ptr)"},
         {personality, "declare i32 @__gxx_personality_v0(...)"},
         {channel_new, task("declare i32 @salus_channel_new(i32, i32, i32)")},
@@ -281,6 +284,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {native_main_release, "declare i32 @salus_native_main_release(i32, ptr, ptr)"},
         {native_main_result_release, "declare i32 @salus_native_main_result_release(i32, ptr, ptr)"},
         {release_harden, "declare void @salus_release_harden()"},
+        {release_harden_anti_attach, "declare void @salus_release_harden_anti_attach()"},
         {timed_open, task("declare i32 @salus_timed_open(i32, i32, i32)")},
         {scope_close, task("declare i32 @salus_scope_close(i32, i32, i32)")},
         {scope_expired, "declare i32 @salus_scope_expired(i32)"},

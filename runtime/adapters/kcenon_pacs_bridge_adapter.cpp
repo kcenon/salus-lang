@@ -3343,122 +3343,198 @@ int32_t salus_rt_dicom_get_tag_u16(int32_t handle, const char* tag_hex) {
     return static_cast<int32_t>(read_u16_le(sp.data()));
 }
 
-int64_t salus_rt_dicom_get_tag_i64(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return 0;
-    kcenon::pacs::core::dicom_tag tag{0, 0};
-    if (!parse_tag_hex(tag_hex, tag)) return 0;
-    auto slot = lookup_slot(handle);
-    if (!slot) return 0;
-    std::lock_guard<std::mutex> lock(slot->mu);
-    const auto* elem = slot->ds.get(tag);
-    if (!elem) return 0;
-    const auto sp = elem->raw_data();
-    using kcenon::pacs::encoding::vr_type;
-    if (elem->vr() == vr_type::US && sp.size() >= 2u) return static_cast<int64_t>(read_u16_le(sp.data()));
-    if (elem->vr() == vr_type::SS && sp.size() >= 2u) return static_cast<int64_t>(static_cast<int16_t>(read_u16_le(sp.data())));
-    if (elem->vr() == vr_type::UL && sp.size() >= 4u) return static_cast<int64_t>(read_u32_le(sp.data()));
-    if (elem->vr() == vr_type::SL && sp.size() >= 4u) return static_cast<int64_t>(static_cast<int32_t>(read_u32_le(sp.data())));
-    return 0;
-}
+namespace {
+thread_local int64_t g_tls_last_i64 = 0;
+thread_local double g_tls_last_f64 = 0.0;
+thread_local std::string g_tls_last_str;
+} // namespace
 
-double salus_rt_dicom_get_tag_f64(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return 0.0;
+int32_t salus_rt_dicom_fetch_tag_i64(int32_t handle, const char* tag_hex) {
+    g_tls_last_i64 = 0;
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
     kcenon::pacs::core::dicom_tag tag{0, 0};
-    if (!parse_tag_hex(tag_hex, tag)) return 0.0;
+    if (!parse_tag_hex(tag_hex, tag)) return SALUS_PACS_ERR_INVALID;
     auto slot = lookup_slot(handle);
-    if (!slot) return 0.0;
-    std::lock_guard<std::mutex> lock(slot->mu);
-    const auto* elem = slot->ds.get(tag);
-    if (!elem) return 0.0;
-    const auto sp = elem->raw_data();
-    using kcenon::pacs::encoding::vr_type;
-    if (elem->vr() == vr_type::FL && sp.size() >= 4u) {
-        const uint32_t bits = read_u32_le(sp.data());
-        float f = 0.0f;
-        std::memcpy(&f, &bits, 4u);
-        return std::isfinite(f) ? static_cast<double>(f) : 0.0;
-    }
-    if (elem->vr() == vr_type::FD && sp.size() >= 8u) {
-        const uint64_t bits = read_u64_le(sp.data());
-        double d = 0.0;
-        std::memcpy(&d, &bits, 8u);
-        return std::isfinite(d) ? d : 0.0;
-    }
-    return 0.0;
-}
-
-const char* salus_rt_dicom_get_tag_at(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return "";
-    kcenon::pacs::core::dicom_tag tag{0, 0};
-    if (!parse_tag_hex(tag_hex, tag)) return "";
-    auto slot = lookup_slot(handle);
-    if (!slot) return "";
+    if (!slot) return SALUS_PACS_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
         const auto* elem = slot->ds.get(tag);
-        if (!elem || elem->vr() != kcenon::pacs::encoding::vr_type::AT || elem->raw_data().size() < 4u) {
-            return "";
-        }
+        if (!elem) return SALUS_PACS_ERR_NOT_FOUND;
         const auto sp = elem->raw_data();
+        using kcenon::pacs::encoding::vr_type;
+        if (elem->vr() == vr_type::US && sp.size() >= 2u && (sp.size() % 2u) == 0u) {
+            g_tls_last_i64 = static_cast<int64_t>(read_u16_le(sp.data()));
+            return SALUS_PACS_OK;
+        }
+        if (elem->vr() == vr_type::SS && sp.size() >= 2u && (sp.size() % 2u) == 0u) {
+            g_tls_last_i64 = static_cast<int64_t>(static_cast<int16_t>(read_u16_le(sp.data())));
+            return SALUS_PACS_OK;
+        }
+        if (elem->vr() == vr_type::UL && sp.size() >= 4u && (sp.size() % 4u) == 0u) {
+            g_tls_last_i64 = static_cast<int64_t>(read_u32_le(sp.data()));
+            return SALUS_PACS_OK;
+        }
+        if (elem->vr() == vr_type::SL && sp.size() >= 4u && (sp.size() % 4u) == 0u) {
+            g_tls_last_i64 = static_cast<int64_t>(static_cast<int32_t>(read_u32_le(sp.data())));
+            return SALUS_PACS_OK;
+        }
+        return SALUS_PACS_ERR_INVALID;
+    } catch (...) {
+        return SALUS_PACS_ERR_IO;
+    }
+}
+
+int64_t salus_rt_dicom_last_i64(void) {
+    return g_tls_last_i64;
+}
+
+int64_t salus_rt_dicom_get_tag_i64(int32_t handle, const char* tag_hex) {
+    if (salus_rt_dicom_fetch_tag_i64(handle, tag_hex) != SALUS_PACS_OK) return 0;
+    return g_tls_last_i64;
+}
+
+int32_t salus_rt_dicom_fetch_tag_f64(int32_t handle, const char* tag_hex) {
+    g_tls_last_f64 = 0.0;
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
+    kcenon::pacs::core::dicom_tag tag{0, 0};
+    if (!parse_tag_hex(tag_hex, tag)) return SALUS_PACS_ERR_INVALID;
+    auto slot = lookup_slot(handle);
+    if (!slot) return SALUS_PACS_ERR_NOT_FOUND;
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        const auto* elem = slot->ds.get(tag);
+        if (!elem) return SALUS_PACS_ERR_NOT_FOUND;
+        const auto sp = elem->raw_data();
+        using kcenon::pacs::encoding::vr_type;
+        if (elem->vr() == vr_type::FL && sp.size() >= 4u && (sp.size() % 4u) == 0u) {
+            const uint32_t bits = read_u32_le(sp.data());
+            float f = 0.0f;
+            std::memcpy(&f, &bits, 4u);
+            if (!std::isfinite(f)) return SALUS_PACS_ERR_INVALID;
+            g_tls_last_f64 = static_cast<double>(f);
+            return SALUS_PACS_OK;
+        }
+        if (elem->vr() == vr_type::FD && sp.size() >= 8u && (sp.size() % 8u) == 0u) {
+            const uint64_t bits = read_u64_le(sp.data());
+            double d = 0.0;
+            std::memcpy(&d, &bits, 8u);
+            if (!std::isfinite(d)) return SALUS_PACS_ERR_INVALID;
+            g_tls_last_f64 = d;
+            return SALUS_PACS_OK;
+        }
+        return SALUS_PACS_ERR_INVALID;
+    } catch (...) {
+        return SALUS_PACS_ERR_IO;
+    }
+}
+
+double salus_rt_dicom_last_f64(void) {
+    return g_tls_last_f64;
+}
+
+double salus_rt_dicom_get_tag_f64(int32_t handle, const char* tag_hex) {
+    if (salus_rt_dicom_fetch_tag_f64(handle, tag_hex) != SALUS_PACS_OK) return 0.0;
+    return g_tls_last_f64;
+}
+
+const char* salus_rt_dicom_last_str(void) {
+    return g_tls_last_str.c_str();
+}
+
+int32_t salus_rt_dicom_fetch_tag_at(int32_t handle, const char* tag_hex) {
+    g_tls_last_str.clear();
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
+    kcenon::pacs::core::dicom_tag tag{0, 0};
+    if (!parse_tag_hex(tag_hex, tag)) return SALUS_PACS_ERR_INVALID;
+    auto slot = lookup_slot(handle);
+    if (!slot) return SALUS_PACS_ERR_NOT_FOUND;
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        const auto* elem = slot->ds.get(tag);
+        if (!elem) return SALUS_PACS_ERR_NOT_FOUND;
+        const auto sp = elem->raw_data();
+        if (elem->vr() != kcenon::pacs::encoding::vr_type::AT || sp.size() < 4u || (sp.size() % 4u) != 0u) {
+            return SALUS_PACS_ERR_INVALID;
+        }
         char buf[9];
         std::snprintf(buf, sizeof(buf), "%04X%04X",
                       static_cast<unsigned>(read_u16_le(sp.data())),
                       static_cast<unsigned>(read_u16_le(sp.data() + 2)));
-        static thread_local std::string tls_at;
-        tls_at.assign(buf, 8u);
-        return tls_at.c_str();
+        g_tls_last_str.assign(buf, 8u);
+        return SALUS_PACS_OK;
     } catch (...) {
-        return "";
+        g_tls_last_str.clear();
+        return SALUS_PACS_ERR_IO;
+    }
+}
+
+const char* salus_rt_dicom_get_tag_at(int32_t handle, const char* tag_hex) {
+    if (salus_rt_dicom_fetch_tag_at(handle, tag_hex) != SALUS_PACS_OK) return "";
+    return g_tls_last_str.c_str();
+}
+
+int32_t salus_rt_dicom_fetch_tag_bytes_hex(int32_t handle, const char* tag_hex) {
+    g_tls_last_str.clear();
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
+    kcenon::pacs::core::dicom_tag tag{0, 0};
+    if (!parse_tag_hex(tag_hex, tag)) return SALUS_PACS_ERR_INVALID;
+    auto slot = lookup_slot(handle);
+    if (!slot) return SALUS_PACS_ERR_NOT_FOUND;
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        const auto* elem = slot->ds.get(tag);
+        if (!elem) return SALUS_PACS_ERR_NOT_FOUND;
+        if (elem->is_sequence()) return SALUS_PACS_ERR_INVALID;
+        const auto sp = trimmed_raw_span(*elem);
+        if (sp.size() > (1024u * 1024u)) return SALUS_PACS_ERR_INVALID;
+        if (sp.empty()) return SALUS_PACS_OK;
+        static constexpr char kHex[] = "0123456789abcdef";
+        g_tls_last_str.resize(sp.size() * 2u);
+        for (std::size_t i = 0; i < sp.size(); ++i) {
+            const uint8_t b = sp[i];
+            g_tls_last_str[i * 2u] = kHex[(b >> 4) & 0x0Fu];
+            g_tls_last_str[i * 2u + 1u] = kHex[b & 0x0Fu];
+        }
+        return SALUS_PACS_OK;
+    } catch (...) {
+        g_tls_last_str.clear();
+        return SALUS_PACS_ERR_IO;
     }
 }
 
 const char* salus_rt_dicom_get_tag_bytes_hex(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return "";
-    kcenon::pacs::core::dicom_tag tag{0, 0};
-    if (!parse_tag_hex(tag_hex, tag)) return "";
-    auto slot = lookup_slot(handle);
-    if (!slot) return "";
-    try {
-        std::lock_guard<std::mutex> lock(slot->mu);
-        const auto* elem = slot->ds.get(tag);
-        if (!elem || elem->is_sequence()) return "";
-        const auto sp = trimmed_raw_span(*elem);
-        if (sp.empty() || sp.size() > (1024u * 1024u)) return "";
-        static constexpr char kHex[] = "0123456789abcdef";
-        static thread_local std::string tls_hex;
-        tls_hex.resize(sp.size() * 2u);
-        for (std::size_t i = 0; i < sp.size(); ++i) {
-            const uint8_t b = sp[i];
-            tls_hex[i * 2u] = kHex[(b >> 4) & 0x0Fu];
-            tls_hex[i * 2u + 1u] = kHex[b & 0x0Fu];
-        }
-        return tls_hex.c_str();
-    } catch (...) {
-        return "";
-    }
+    if (salus_rt_dicom_fetch_tag_bytes_hex(handle, tag_hex) != SALUS_PACS_OK) return "";
+    return g_tls_last_str.c_str();
 }
 
-const char* salus_rt_dicom_get_tag_sha256(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return "";
+int32_t salus_rt_dicom_fetch_tag_sha256(int32_t handle, const char* tag_hex) {
+    g_tls_last_str.clear();
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
     kcenon::pacs::core::dicom_tag tag{0, 0};
-    if (!parse_tag_hex(tag_hex, tag)) return "";
+    if (!parse_tag_hex(tag_hex, tag)) return SALUS_PACS_ERR_INVALID;
     auto slot = lookup_slot(handle);
-    if (!slot) return "";
+    if (!slot) return SALUS_PACS_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
         const auto* elem = slot->ds.get(tag);
-        if (!elem || elem->is_sequence()) return "";
+        if (!elem) return SALUS_PACS_ERR_NOT_FOUND;
+        if (elem->is_sequence()) return SALUS_PACS_ERR_INVALID;
         const auto sp = trimmed_raw_span(*elem);
         uint8_t digest[32];
         salus_sha256_oneshot(sp.data(), sp.size(), digest);
         char hex[65];
         salus_sha256_to_hex(digest, 32u, hex);
-        static thread_local std::string tls_sha;
-        tls_sha.assign(hex, 64u);
-        return tls_sha.c_str();
+        g_tls_last_str.assign(hex, 64u);
+        return SALUS_PACS_OK;
     } catch (...) {
-        return "";
+        g_tls_last_str.clear();
+        return SALUS_PACS_ERR_IO;
     }
+}
+
+const char* salus_rt_dicom_get_tag_sha256(int32_t handle, const char* tag_hex) {
+    if (salus_rt_dicom_fetch_tag_sha256(handle, tag_hex) != SALUS_PACS_OK) return "";
+    return g_tls_last_str.c_str();
 }
 
 int32_t salus_rt_dicom_seq_count(int32_t handle, const char* seq_tag_hex) {

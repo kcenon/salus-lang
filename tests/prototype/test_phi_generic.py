@@ -585,6 +585,152 @@ class TestPhiRevealPolicyAndAuditSink(unittest.TestCase):
                     self.assertEqual(res.returncode, 0, f"{label}: {res.stderr}")
                     self.assertEqual(res.stdout, "SYN-A\nSYN-B\n", f"{label} stdout mismatch")
 
+    def test_phi_reveal_audit_required_env_all_engines(self) -> None:
+        import json
+        import os
+
+        salus = self._salus_bin()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prog = tmp / "phi_req.sal"
+            prog.write_text(
+                "module m;\n"
+                "fn main() {\n"
+                "    let p = Phi::new(\"SYN-ENV-PHI\");\n"
+                "    let shown = p.reveal(\"clinical-review\");\n"
+                "    io::println(shown);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            exe = tmp / "phi_req_native"
+            bld = subprocess.run([str(salus), "build", "-o", str(exe), str(prog)], capture_output=True, text=True)
+            self.assertEqual(bld.returncode, 0, bld.stderr)
+
+            base_env = dict(os.environ)
+            base_env.pop("SALUS_AUDIT_LOG", None)
+            base_env["SALUS_AUDIT_REQUIRED"] = "1"
+
+            for log_val in (None, ""):
+                for label, cmd in (
+                    ("ast", [str(salus), "run", "--engine", "ast", str(prog)]),
+                    ("mir", [str(salus), "run", "--engine", "mir", str(prog)]),
+                    ("native", [str(exe)]),
+                ):
+                    with self.subTest(engine=label, log_val=log_val):
+                        env = dict(base_env)
+                        if log_val is not None:
+                            env["SALUS_AUDIT_LOG"] = log_val
+                        res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+                        self.assertNotEqual(res.returncode, 0, f"{label}: expected failure")
+                        self.assertEqual(res.stdout, "", f"{label}: PHI leaked on stdout")
+                        self.assertIn("SALUS_AUDIT_LOG", res.stderr)
+                        self.assertNotIn("audit:clinical-review", res.stderr)
+                        self.assertNotIn("SYN-ENV-PHI", res.stdout + res.stderr)
+
+            log_path = tmp / "env_req.jsonl"
+            ok_env = dict(base_env, SALUS_AUDIT_LOG=str(log_path))
+            for label, cmd in (
+                ("ast", [str(salus), "run", "--engine", "ast", str(prog)]),
+                ("mir", [str(salus), "run", "--engine", "mir", str(prog)]),
+                ("native", [str(exe)]),
+            ):
+                with self.subTest(engine=label, status="ok"):
+                    res = subprocess.run(cmd, env=ok_env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(res.returncode, 0, f"{label}: {res.stderr}")
+                    self.assertEqual(res.stdout, "SYN-ENV-PHI\n")
+                    self.assertIn("audit:clinical-review\n", res.stderr)
+            lines = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertEqual([json.loads(ln)["seq"] for ln in lines], [1, 2, 3])
+
+    def test_phi_reveal_audit_cached_append_scaling_and_tamper_detection(self) -> None:
+        import hashlib
+        import json
+        import os
+
+        salus = self._salus_bin()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prog = tmp / "loop_audit.sal"
+            prog.write_text(
+                "module m;\n"
+                "fn main() {\n"
+                "    var i: i32 = 0;\n"
+                "    while i < 500 {\n"
+                "        let p = Phi::new(\"SYN-LOOP\");\n"
+                "        let _ = p.reveal(\"loop-audit-reason\");\n"
+                "        i += 1;\n"
+                "    }\n"
+                "    io::println(i);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            exe = tmp / "loop_audit_native"
+            bld = subprocess.run([str(salus), "build", "-o", str(exe), str(prog)], capture_output=True, text=True)
+            self.assertEqual(bld.returncode, 0, bld.stderr)
+
+            log_path = tmp / "loop_audit.jsonl"
+            env = dict(os.environ, SALUS_AUDIT_LOG=str(log_path))
+            res = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, "500\n")
+
+            lines = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 500)
+            expected_prev = "0" * 64
+            for idx, line in enumerate(lines, start=1):
+                rec = json.loads(line)
+                self.assertEqual(rec["seq"], idx)
+                self.assertEqual(rec["event"], "phi_reveal")
+                self.assertEqual(rec["detail"], "loop-audit-reason")
+                self.assertEqual(rec["prev"], expected_prev)
+                core = json.dumps(
+                    {"seq": rec["seq"], "event": rec["event"], "detail": rec["detail"], "prev": rec["prev"]},
+                    separators=(",", ":"),
+                )
+                self.assertEqual(rec["hash"], hashlib.sha256(core.encode("utf-8")).hexdigest())
+                expected_prev = rec["hash"]
+
+            one_prog = tmp / "one_audit.sal"
+            one_prog.write_text(
+                "module m;\n"
+                "fn main() {\n"
+                "    let p = Phi::new(\"SYN-ONE\");\n"
+                "    io::println(p.reveal(\"single-audit-check\"));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            one_exe = tmp / "one_audit_native"
+            bld_one = subprocess.run(
+                [str(salus), "build", "-o", str(one_exe), str(one_prog)], capture_output=True, text=True
+            )
+            self.assertEqual(bld_one.returncode, 0, bld_one.stderr)
+
+            # In-place byte tamper in middle record (same file size) must fail verification on next open.
+            raw = bytearray(log_path.read_bytes())
+            pos = 0
+            for _ in range(250):
+                pos = raw.index(b"loop-audit-reason", pos) + 1
+            raw[pos] = ord("X")
+            log_path.write_bytes(bytes(raw))
+
+            tamper_res = subprocess.run([str(one_exe)], env=env, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(tamper_res.returncode, 0)
+            self.assertEqual(tamper_res.stdout, "")
+            self.assertIn("hash chain verification failed", tamper_res.stderr)
+
+            # Trailing truncation (missing newline) must also fail verification.
+            trunc_log = tmp / "trunc_audit.jsonl"
+            trunc_env = dict(os.environ, SALUS_AUDIT_LOG=str(trunc_log))
+            ok_one = subprocess.run([str(one_exe)], env=trunc_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(ok_one.returncode, 0, ok_one.stderr)
+            trunc_bytes = trunc_log.read_bytes()
+            trunc_log.write_bytes(trunc_bytes[:-1])
+            trunc_res = subprocess.run([str(one_exe)], env=trunc_env, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(trunc_res.returncode, 0)
+            self.assertEqual(trunc_res.stdout, "")
+            self.assertIn("hash chain verification failed", trunc_res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

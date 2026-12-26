@@ -2156,8 +2156,8 @@ void Checker::collect_signatures() {
                 info_ptr->state = StructInfo::State::Ready;
                 info_ptr->depth = 1;
                 dummy_args.push_back(struct_type(*info_ptr));
-                probe_dummy_decls_.push_back(std::move(decl_ptr));
-                probe_dummy_infos_.push_back(std::move(info_ptr));
+                analysis_.probe_dummy_decls.push_back(std::move(decl_ptr));
+                analysis_.probe_dummy_infos.push_back(std::move(info_ptr));
             }
             generic_probe_binding = make_type_binding(impl_decl.type_parameters, dummy_args);
             std::vector<Type> dummy_target_args;

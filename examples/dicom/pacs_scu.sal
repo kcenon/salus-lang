@@ -40,7 +40,7 @@ fn run_store(
             if ok {
                 let modality = ds.get_raw(dicom::tag_modality());
                 let pixel_len = ds.tag_len("7FE00010").unwrap_or(0);
-                let pixel_sha = ds.get_sha256("7FE00010");
+                let pixel_sha = ds.get_sha256("7FE00010").unwrap_or("");
                 if use_tls {
                     match ds.c_store_tls(
                         "127.0.0.1", port, calling_ae, called_ae, ca_pem, cli_cert, cli_key, 10000,

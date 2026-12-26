@@ -20,11 +20,14 @@ extern "C" {
     fn salus_rt_dicom_set_tag_bytes_hex(handle: i32, tag_hex: str, vr: str, hex_bytes: str) -> i32;
     fn salus_rt_dicom_set_tag_bytes_from_file(handle: i32, tag_hex: str, vr: str, raw_path: str) -> i32;
     fn salus_rt_dicom_get_tag_u16(handle: i32, tag_hex: str) -> i32;
-    fn salus_rt_dicom_get_tag_i64(handle: i32, tag_hex: str) -> i64;
-    fn salus_rt_dicom_get_tag_f64(handle: i32, tag_hex: str) -> f64;
-    fn salus_rt_dicom_get_tag_at(handle: i32, tag_hex: str) -> str;
-    fn salus_rt_dicom_get_tag_bytes_hex(handle: i32, tag_hex: str) -> str;
-    fn salus_rt_dicom_get_tag_sha256(handle: i32, tag_hex: str) -> str;
+    fn salus_rt_dicom_fetch_tag_i64(handle: i32, tag_hex: str) -> i32;
+    fn salus_rt_dicom_last_i64() -> i64;
+    fn salus_rt_dicom_fetch_tag_f64(handle: i32, tag_hex: str) -> i32;
+    fn salus_rt_dicom_last_f64() -> f64;
+    fn salus_rt_dicom_fetch_tag_at(handle: i32, tag_hex: str) -> i32;
+    fn salus_rt_dicom_fetch_tag_bytes_hex(handle: i32, tag_hex: str) -> i32;
+    fn salus_rt_dicom_fetch_tag_sha256(handle: i32, tag_hex: str) -> i32;
+    fn salus_rt_dicom_last_str() -> str;
     fn salus_rt_dicom_seq_count(handle: i32, seq_tag_hex: str) -> i32;
     fn salus_rt_dicom_seq_add_item(handle: i32, seq_tag_hex: str) -> i32;
     fn salus_rt_dicom_seq_set_tag(handle: i32, seq_tag_hex: str, item_idx: i32, item_tag_hex: str, vr: str, value: str) -> i32;
@@ -335,6 +338,11 @@ export fn set_tag_bytes_from_file(handle: i32, tag_hex: str, vr: str, raw_path: 
     }
 }
 
+export struct DicomError {
+    export code: i32;
+    export op: str;
+}
+
 #[req("REQ-MED-DICOM")]
 export fn get_tag_u16(handle: i32, tag_hex: str) -> i32 {
     if has_nul(tag_hex) {
@@ -346,59 +354,120 @@ export fn get_tag_u16(handle: i32, tag_hex: str) -> i32 {
     }
 }
 
-#[req("REQ-MED-DICOM")]
-export fn get_tag_i64(handle: i32, tag_hex: str) -> i64 {
-    if has_nul(tag_hex) {
-        return 0;
-    }
-    #[safety("salus_rt_dicom_get_tag_i64 reads validated integer numeric VR (US/SS/UL/SL)")]
+fn call_fetch_tag_i64(handle: i32, tag_hex: str) -> i32 {
+    #[safety("salus_rt_dicom_fetch_tag_i64 validates handle/tag/VR (US/SS/UL/SL) and populates thread-local value")]
     unsafe {
-        salus_rt_dicom_get_tag_i64(handle, tag_hex)
+        salus_rt_dicom_fetch_tag_i64(handle, tag_hex)
+    }
+}
+
+fn call_last_i64() -> i64 {
+    #[safety("salus_rt_dicom_last_i64 returns validated value populated by salus_rt_dicom_fetch_tag_i64")]
+    unsafe {
+        salus_rt_dicom_last_i64()
+    }
+}
+
+fn call_fetch_tag_f64(handle: i32, tag_hex: str) -> i32 {
+    #[safety("salus_rt_dicom_fetch_tag_f64 validates handle/tag/VR (FL/FD) and finite floating-point value")]
+    unsafe {
+        salus_rt_dicom_fetch_tag_f64(handle, tag_hex)
+    }
+}
+
+fn call_last_f64() -> f64 {
+    #[safety("salus_rt_dicom_last_f64 returns finite f64 populated by salus_rt_dicom_fetch_tag_f64")]
+    unsafe {
+        salus_rt_dicom_last_f64()
+    }
+}
+
+fn call_fetch_tag_at(handle: i32, tag_hex: str) -> i32 {
+    #[safety("salus_rt_dicom_fetch_tag_at validates AT element and stores 8-char uppercase hex in thread-local buffer")]
+    unsafe {
+        salus_rt_dicom_fetch_tag_at(handle, tag_hex)
+    }
+}
+
+fn call_fetch_tag_bytes_hex(handle: i32, tag_hex: str) -> i32 {
+    #[safety("salus_rt_dicom_fetch_tag_bytes_hex encodes bounded non-SQ tag payload into thread-local lowercase hex buffer")]
+    unsafe {
+        salus_rt_dicom_fetch_tag_bytes_hex(handle, tag_hex)
+    }
+}
+
+fn call_fetch_tag_sha256(handle: i32, tag_hex: str) -> i32 {
+    #[safety("salus_rt_dicom_fetch_tag_sha256 hashes non-SQ tag payload into thread-local 64-char hex digest")]
+    unsafe {
+        salus_rt_dicom_fetch_tag_sha256(handle, tag_hex)
+    }
+}
+
+fn call_last_str() -> str {
+    #[safety("salus_rt_dicom_last_str returns NUL-terminated string populated by salus_rt_dicom_fetch_tag_*")]
+    unsafe {
+        salus_rt_dicom_last_str()
     }
 }
 
 #[req("REQ-MED-DICOM")]
-export fn get_tag_f64(handle: i32, tag_hex: str) -> f64 {
+export fn get_tag_i64(handle: i32, tag_hex: str) -> Result<i64, DicomError> {
     if has_nul(tag_hex) {
-        return 0.0;
+        return Err(DicomError { code: -7, op: "get_tag_i64" });
     }
-    #[safety("salus_rt_dicom_get_tag_f64 reads finite FL/FD numeric VR value")]
-    unsafe {
-        salus_rt_dicom_get_tag_f64(handle, tag_hex)
+    let rc = call_fetch_tag_i64(handle, tag_hex);
+    if rc != 0 {
+        return Err(DicomError { code: rc, op: "get_tag_i64" });
     }
+    return Ok(call_last_i64());
 }
 
 #[req("REQ-MED-DICOM")]
-export fn get_tag_at(handle: i32, tag_hex: str) -> str {
+export fn get_tag_f64(handle: i32, tag_hex: str) -> Result<f64, DicomError> {
     if has_nul(tag_hex) {
-        return "";
+        return Err(DicomError { code: -7, op: "get_tag_f64" });
     }
-    #[safety("salus_rt_dicom_get_tag_at returns 8-char uppercase hex tag for AT element")]
-    unsafe {
-        salus_rt_dicom_get_tag_at(handle, tag_hex)
+    let rc = call_fetch_tag_f64(handle, tag_hex);
+    if rc != 0 {
+        return Err(DicomError { code: rc, op: "get_tag_f64" });
     }
+    return Ok(call_last_f64());
 }
 
 #[req("REQ-MED-DICOM")]
-export fn get_tag_bytes_hex(handle: i32, tag_hex: str) -> str {
+export fn get_tag_at(handle: i32, tag_hex: str) -> Result<str, DicomError> {
     if has_nul(tag_hex) {
-        return "";
+        return Err(DicomError { code: -7, op: "get_tag_at" });
     }
-    #[safety("salus_rt_dicom_get_tag_bytes_hex encodes bounded non-SQ tag payload as lowercase hex")]
-    unsafe {
-        salus_rt_dicom_get_tag_bytes_hex(handle, tag_hex)
+    let rc = call_fetch_tag_at(handle, tag_hex);
+    if rc != 0 {
+        return Err(DicomError { code: rc, op: "get_tag_at" });
     }
+    return Ok(call_last_str());
 }
 
 #[req("REQ-MED-DICOM")]
-export fn get_tag_sha256(handle: i32, tag_hex: str) -> str {
+export fn get_tag_bytes_hex(handle: i32, tag_hex: str) -> Result<str, DicomError> {
     if has_nul(tag_hex) {
-        return "";
+        return Err(DicomError { code: -7, op: "get_tag_bytes_hex" });
     }
-    #[safety("salus_rt_dicom_get_tag_sha256 hashes non-SQ tag payload using SHA-256")]
-    unsafe {
-        salus_rt_dicom_get_tag_sha256(handle, tag_hex)
+    let rc = call_fetch_tag_bytes_hex(handle, tag_hex);
+    if rc != 0 {
+        return Err(DicomError { code: rc, op: "get_tag_bytes_hex" });
     }
+    return Ok(call_last_str());
+}
+
+#[req("REQ-MED-DICOM")]
+export fn get_tag_sha256(handle: i32, tag_hex: str) -> Result<str, DicomError> {
+    if has_nul(tag_hex) {
+        return Err(DicomError { code: -7, op: "get_tag_sha256" });
+    }
+    let rc = call_fetch_tag_sha256(handle, tag_hex);
+    if rc != 0 {
+        return Err(DicomError { code: rc, op: "get_tag_sha256" });
+    }
+    return Ok(call_last_str());
 }
 
 #[req("REQ-MED-DICOM")]
@@ -626,11 +695,6 @@ export enum AttrValue {
     Value(str),
 }
 
-export struct DicomError {
-    export code: i32;
-    export op: str;
-}
-
 /// RAII-managed DICOM dataset handle that automatically frees native resources on drop.
 export struct DicomDataset {
     handle: i32;
@@ -799,27 +863,27 @@ export struct DicomDataset {
     }
 
     #[req("REQ-MED-DICOM")]
-    export fn get_i64(&self, tag_hex: str) -> i64 {
+    export fn get_i64(&self, tag_hex: str) -> Result<i64, DicomError> {
         get_tag_i64(self.handle, tag_hex)
     }
 
     #[req("REQ-MED-DICOM")]
-    export fn get_f64(&self, tag_hex: str) -> f64 {
+    export fn get_f64(&self, tag_hex: str) -> Result<f64, DicomError> {
         get_tag_f64(self.handle, tag_hex)
     }
 
     #[req("REQ-MED-DICOM")]
-    export fn get_at(&self, tag_hex: str) -> str {
+    export fn get_at(&self, tag_hex: str) -> Result<str, DicomError> {
         get_tag_at(self.handle, tag_hex)
     }
 
     #[req("REQ-MED-DICOM")]
-    export fn get_bytes_hex(&self, tag_hex: str) -> str {
+    export fn get_bytes_hex(&self, tag_hex: str) -> Result<str, DicomError> {
         get_tag_bytes_hex(self.handle, tag_hex)
     }
 
     #[req("REQ-MED-DICOM")]
-    export fn get_sha256(&self, tag_hex: str) -> str {
+    export fn get_sha256(&self, tag_hex: str) -> Result<str, DicomError> {
         get_tag_sha256(self.handle, tag_hex)
     }
 

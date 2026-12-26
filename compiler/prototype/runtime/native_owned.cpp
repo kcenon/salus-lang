@@ -101,12 +101,19 @@ void salus_owned_drop(Object* ptr, std::int32_t depth) {
     if (pending_panic) std::rethrow_exception(pending_panic);
 }
 
+void salus_unboxed_dtor(salus::native::Destructor dtor, void* self, std::int32_t depth) {
+    if (!dtor || salus::coop::is_hard_stopping()) return;
+    Depth cleanup(destructor_depth);
+    salus::coop::detail::SyncRegion synchronous;
+    dtor(depth, self);
+}
+
 void salus_check_call(std::int32_t depth, const char* name, const char* source,
                       std::int32_t line, std::int32_t col) {
-    const int limit = salus::call_limit + (destructor_depth ? salus::cleanup_call_reserve : 0);
-    if (depth >= limit)
-        raise(source, line, col, "recursion limit of " + std::to_string(limit) +
-              " nested calls exceeded in `" + name + "`");
+    std::string message;
+    if (!salus::native::check_call_guard(depth, destructor_depth != 0, name, __builtin_frame_address(0), message)) {
+        raise(source, line, col, std::move(message));
+    }
 }
 
 [[noreturn]] void salus_raise(const char* source, std::int32_t line, std::int32_t col, const char* message) {

@@ -789,7 +789,7 @@ workdir=$(mktemp -d)
 
 `run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. RAS·LPS 좌표 변환과 거리 계산, 문자열 보간, 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.ko.md)
 
-실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. 파일 하나인 프로그램은 `hit 지점 행:열`을 쓰고, 로컬 모듈을 연결한 프로그램은 파일 번호와 경로가 있는 JSON 줄을 쓴다. [연결한 프로그램의 적중](#연결한-프로그램의-mir-적중-추적) `--trace-result`는 패닉 없이 돌아온 `main`의 결과를 표준 오류에 쓴다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다(`emit-llvm --release`는 `CL-01`에 따라 디버그·트레이스·기록 훅을 제거하며 `--sanitize-native`·`--trace-mir`·`--trace-tasks`·`--trace-result`와 함께 쓸 수 없다). 그 IR을 `clang++ -pthread -Wno-override-module 파일.ll compiler/prototype/build/libsalus_rt.a -o 프로그램`으로 직접 링크한 실행 파일은 `build`의 결과와 같은 진입점(`@main(i32 %argc, ptr %argv)`)을 가지며 같은 기록을 남긴다. 출력·입력·패닉·태스크·추적을 쓰지 않아 런타임을 부르지 않는 프로그램만 `emit-llvm --no-salus-runtime`으로 아카이브 없이 링크되는 IR을 낼 수 있다. 그 실행 파일은 기록할 수 없으므로 `--record`·`--embed-input`을 받으면 운영체제 C 런타임만으로 이유를 쓰고 종료 코드 2로 끝난다. 런타임이 필요한 프로그램에 이 옵션을 주면 IR을 내지 않고 종료 코드 2다. [빌드한 실행 파일의 기록](#빌드한-실행-파일의-실행-기록)
+실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. 파일 하나인 프로그램은 `hit 지점 행:열`을 쓰고, 로컬 모듈을 연결한 프로그램은 파일 번호와 경로가 있는 JSON 줄을 쓴다. [연결한 프로그램의 적중](#연결한-프로그램의-mir-적중-추적) `--trace-result`는 패닉 없이 돌아온 `main`의 결과를 표준 오류에 쓴다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다(`emit-llvm --release`는 `CL-01`에 따라 디버그·트레이스·기록 훅을 제거하며 `--sanitize-native`·`--trace-mir`·`--trace-tasks`·`--trace-result`와 함께 쓸 수 없고, `ADR-001`·B10에 따라 `--anti-attach`를 함께 주면 `ptrace(PT_DENY_ATTACH)` / `prctl(PR_SET_DUMPABLE, 0)`를 선택적으로 활성화한다). 그 IR을 `clang++ -pthread -Wno-override-module 파일.ll compiler/prototype/build/libsalus_rt.a -o 프로그램`으로 직접 링크한 실행 파일은 `build`의 결과와 같은 진입점(`@main(i32 %argc, ptr %argv)`)을 가지며 같은 기록을 남긴다. 출력·입력·패닉·태스크·추적을 쓰지 않아 런타임을 부르지 않는 프로그램만 `emit-llvm --no-salus-runtime`으로 아카이브 없이 링크되는 IR을 낼 수 있다. 그 실행 파일은 기록할 수 없으므로 `--record`·`--embed-input`을 받으면 운영체제 C 런타임만으로 이유를 쓰고 종료 코드 2로 끝난다. 런타임이 필요한 프로그램에 이 옵션을 주면 IR을 내지 않고 종료 코드 2다. [빌드한 실행 파일의 기록](#빌드한-실행-파일의-실행-기록)
 
 ```sh
 "$salus" run --engine mir --trace-mir --trace-result examples/contracts.sal
@@ -2064,7 +2064,7 @@ printf 'notes\n' > "$WORK/kept/README"
 
 ### 빌드한 실행 파일의 실행 기록
 
-`live_io` 바이너리 I/O를 쓰지 않는 프로그램은 비-`--release` `salus build`로 만든 실행 파일(또는 `emit-llvm` 출력을 `libsalus_rt.a`와 직접 링크한 실행 파일)에서 `--record R.salrec`으로 자기 실행을 기록할 수 있다. `--release` 실행 파일은 `CL-01`에 따라 기록 기능을 제거하며 `--record`나 `--embed-input`을 주면 종료 코드 2로 종료한다. 기록 가능한 실행 파일은 인터프리터를 부르거나 실행을 흉내 내지 않으며 컴파일러와 소스가 없어도 되고, 실제로 소비한 입력, 스케줄러가 고른 태스크 배정과 가상 시계, 결과(반환값 또는 패닉의 파일·행·열)를 `run --record`와 같은 형식에 담는다. 저장소 루트에서 다음 명령을 실행한다. 기존 기록은 덮어쓰지 않으므로 매번 새 `mktemp -d` 디렉터리를 쓴다.
+`live_io` 바이너리 I/O를 쓰지 않는 프로그램은 비-`--release` `salus build`로 만든 실행 파일(또는 `emit-llvm` 출력을 `libsalus_rt.a`와 직접 링크한 실행 파일)에서 `--record R.salrec`으로 자기 실행을 기록할 수 있다. `--release` 실행 파일은 `CL-01`에 따라 기록 기능을 제거하고 `RLIMIT_CORE=0` 및 fail-closed `Phi::reveal` 감사 로그(`SALUS_AUDIT_LOG`)를 강제하며 `--record`나 `--embed-input`을 주면 종료 코드 2로 종료한다(`ADR-001`·B10에 따라 dump/attach 차단을 적용하려면 `--release --anti-attach`를 함께 사용한다). 기록 가능한 실행 파일은 인터프리터를 부르거나 실행을 흉내 내지 않으며 컴파일러와 소스가 없어도 되고, 실제로 소비한 입력, 스케줄러가 고른 태스크 배정과 가상 시계, 결과(반환값 또는 패닉의 파일·행·열)를 `run --record`와 같은 형식에 담는다. 저장소 루트에서 다음 명령을 실행한다. 기존 기록은 덮어쓰지 않으므로 매번 새 `mktemp -d` 디렉터리를 쓴다.
 
 ```sh
 SALUS=./compiler/prototype/build/salus

@@ -60,6 +60,9 @@ int run_tasks_entry(int argc, const char* const* argv, std::int32_t (*entry)(), 
                     const char* default_path, const char* fingerprint_text, std::string_view recording, bool checked,
                     const TaskRecordHooks* hooks);
 
+bool check_call_guard(std::int32_t depth, bool in_destructor, const char* name,
+                      const void* caller_fp, std::string& out_message);
+
 } // namespace salus::native
 
 extern "C" void salus_report_error(const char*, std::int32_t, std::int32_t, const char*);

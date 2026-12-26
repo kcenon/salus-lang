@@ -1855,14 +1855,14 @@ private:
         }
         case Builtin::TraceAudit: {
             const Value label = co_await eval(e.args[0], env);
-            out_.flush(); // 앞선 출력이 먼저 온다.
             const std::string recorded = mask_output_ ? std::string("<masked>") : label.text;
-            audit_ << audit_line(recorded);
-            audit_.flush();
             std::string sink_err;
             if (!salus::write_structured_audit_sink("trace_audit", recorded, &sink_err)) {
                 fail(e.pos, "E_RUNTIME", sink_err);
             }
+            out_.flush(); // 앞선 출력이 먼저 온다.
+            audit_ << audit_line(recorded);
+            audit_.flush();
             co_return Value{};
         }
         case Builtin::DevBreakpointIf: {
@@ -2769,13 +2769,13 @@ private:
             if (const char* err = salus::validate_phi_reveal_reason(args.at(0).text)) {
                 fail(e.pos, "E_RUNTIME", err);
             }
-            out_.flush();
-            audit_ << salus::audit_line(args.at(0).text);
-            audit_.flush();
             std::string sink_err;
             if (!salus::write_structured_audit_sink("phi_reveal", args.at(0).text, &sink_err)) {
                 fail(e.pos, "E_RUNTIME", sink_err);
             }
+            out_.flush();
+            audit_ << salus::audit_line(args.at(0).text);
+            audit_.flush();
             co_return receiver;
         }
         case Method::Clone:

@@ -34,8 +34,9 @@ inline std::optional<JobPriority> job_priority_named(std::string_view variant) {
     return std::nullopt;
 }
 
-inline constexpr int call_limit = 256; // 모든 실행 엔진에서 진입 프레임을 포함한다.
-inline constexpr int cleanup_call_reserve = 32; // 소멸자와 그 피호출자가 쓸 수 있는 추가 프레임이다.
+inline constexpr int call_limit = 256; // AST/MIR/REPL frame limit including the entry frame.
+inline constexpr int cleanup_call_reserve = 32; // Reserved cleanup frames for destructors and their callees.
+inline constexpr std::size_t kMaxUnboxedStackBytes = 8192u; // Unboxed aggregate stack budget matching Class C warn-stack-size.
 inline constexpr std::string_view vector_growth_error = "cannot grow Vec";
 inline constexpr std::string_view vector_index_error = "Vec index out of bounds";
 inline constexpr std::string_view slice_index_error = "slice index out of bounds";

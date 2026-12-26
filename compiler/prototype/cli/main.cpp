@@ -90,7 +90,7 @@ constexpr std::string_view usage_text =
     "Core CLI Commands:\n"
     "  salus new [--template basic|minimal|service|gateway] [--backend standalone|kcenon] DIR\n"
     "  salus run [--engine ast|mir|native] [--input FILE] [options] FILE [-- ARGS...]\n"
-    "  salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [--report DIR] [options] FILE\n"
+    "  salus build [-o OUTPUT] [--release [--anti-attach]] [--backend standalone|kcenon] [--report DIR] [options] FILE\n"
     "  salus check [--library] [--max-errors N] [--project FILE.salproj] FILE | --stdin NAME\n"
     "  salus test [--list] [--json] [--filter NAME] [--verifies ID] [--test-id ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]\n"
     "  salus fmt [--check | --write | --editor] [--indent-width N | --use-tabs] FILE | --stdin\n"
@@ -112,7 +112,7 @@ constexpr std::string_view usage_text =
     "  salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--require-source-auth] [--prune]\n"
     "  salus project FILE.salproj | --check (FILE.salproj | --stdin NAME)\n"
     "  salus inspect [--project FILE.salproj] (FILE | --stdin [NAME])\n"
-    "  salus emit-llvm [--release] [--no-salus-runtime] [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
+    "  salus emit-llvm [--release [--anti-attach]] [--no-salus-runtime] [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "  salus audit [options] FILE|FILE.salproj\n"
     "  salus lint [options] FILE|FILE.salproj\n"
     "  salus bindgen [options] HEADER.h\n"
@@ -214,6 +214,7 @@ constexpr std::string_view usage_text =
     "         (output, input, panics, tasks or traces need the runtime and are refused); that executable cannot record\n"
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
     "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime (libsalus_rt_sanitized.a)\n"
+    "         --release [--anti-attach] enables release hardening (RLIMIT_CORE=0 and fail-closed Phi::reveal audit by default; --anti-attach opts into ptrace(PT_DENY_ATTACH)/PR_SET_DUMPABLE=0)\n"
     "         a task executable accepts --schedule ORDER or --schedule-path TOKEN at launch, and --input FILE\n"
     "         an executable (or emit-llvm output linked with libsalus_rt.a) accepts --record SESSION.salrec\n"
     "         [--embed-input] [--input FILE] [--schedule ORDER]: it saves the same encrypted recording as run --record\n"
@@ -466,6 +467,7 @@ struct Command {
     bool hits = false;
     bool sanitize_native = false;
     bool release_build = false;
+    bool anti_attach = false;
     // emit-llvm --no-salus-runtime: Salus 런타임 아카이브 없이 링크되는 진입점이다. 그 실행 파일은 기록하지 않는다.
     bool no_runtime = false;
     bool editor = false;
@@ -802,7 +804,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             try {
                 salus::mir::emit_llvm(module, path, std::cout, command.release_build ? false : command.hits, options,
                                       command.sanitize_native, &recordable,
-                                      command.target_triple, command.release_build);
+                                      command.target_triple, command.release_build, command.anti_attach);
             } catch (const salus::mir::NoSalusRuntime& refused) {
                 std::cerr << "salus: " << refused.what() << '\n';
                 return exit_usage;
@@ -817,7 +819,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
                 salus::mir::build_native(module, path, command.output, driver, command.hits, options,
                                          command.sanitize_native, &recordable, command.release_build,
                                          command.target_triple, command.sysroot, command.link_flags,
-                                         command.backend);
+                                         command.backend, {}, command.anti_attach);
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
@@ -1979,6 +1981,8 @@ int main(int argc, char** argv) try {
                 settings.sanitize_native = true;
             } else if (arg == "--release" && native && !settings.release_build) {
                 settings.release_build = true;
+            } else if (arg == "--anti-attach" && native && !settings.anti_attach) {
+                settings.anti_attach = true;
             } else if (arg == "--report" && command == "build" && !settings.report_dir && i + 1 < option_end - 1 && argv[i + 1][0]) {
                 settings.report_dir = argv[++i];
             } else if (arg.starts_with("--report=") && command == "build" && !settings.report_dir && arg.size() > 9) {
@@ -2103,6 +2107,10 @@ int main(int argc, char** argv) try {
                 return usage_error("unknown, incomplete or repeated option '" + std::string(arg) + "'");
             }
         }
+        if (settings.anti_attach && !settings.release_build)
+            return usage_error("--anti-attach requires --release");
+        if (settings.anti_attach && settings.no_runtime)
+            return usage_error("--anti-attach cannot be combined with --no-salus-runtime");
         if (settings.record && (settings.explore || settings.schedule_path))
             return usage_error("--record requires an ordinary run with an optional named schedule");
         if (options.debug_show_strings && settings.record)
