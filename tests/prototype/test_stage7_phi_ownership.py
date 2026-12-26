@@ -1205,6 +1205,42 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "        WrapperGen::<T> { slot: Slot::<T> { value: self.slot.value } }\n"
                 "    }\n"
                 "}\n"
+                "struct FieldGenOuter<T> {\n"
+                "    slot: Slot<InnerImpure>;\n"
+                "    val: T;\n"
+                "    fn clone(&self) -> FieldGenOuter<T> {\n"
+                "        self.slot.value.poke();\n"
+                "        FieldGenOuter::<T> { slot: Slot::<InnerImpure> { value: InnerImpure { x: self.slot.value.x } }, val: self.val }\n"
+                "    }\n"
+                "}\n"
+                "struct SlotHelper<T> {\n"
+                "    value: T;\n"
+                "    fn touch(&self) { self.value.poke(); }\n"
+                "}\n"
+                "struct SharedWalkImpure {\n"
+                "    good: SlotHelper<InnerPure>;\n"
+                "    bad: SlotHelper<InnerImpure>;\n"
+                "    fn clone(&self) -> SharedWalkImpure {\n"
+                "        self.good.touch();\n"
+                "        self.bad.touch();\n"
+                "        SharedWalkImpure {\n"
+                "            good: SlotHelper::<InnerPure> { value: InnerPure { x: self.good.value.x } },\n"
+                "            bad: SlotHelper::<InnerImpure> { value: InnerImpure { x: self.bad.value.x } }\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+                "struct SharedWalkPure {\n"
+                "    a: SlotHelper<InnerPure>;\n"
+                "    b: SlotHelper<InnerPure>;\n"
+                "    fn clone(&self) -> SharedWalkPure {\n"
+                "        self.a.touch();\n"
+                "        self.b.touch();\n"
+                "        SharedWalkPure {\n"
+                "            a: SlotHelper::<InnerPure> { value: InnerPure { x: self.a.value.x } },\n"
+                "            b: SlotHelper::<InnerPure> { value: InnerPure { x: self.b.value.x } }\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
                 "struct WrapBox<T> { val: T; }\n"
                 "impl<T> AssocClone for WrapBox<(T, i32)> {\n"
                 "    type Cloned = WrapBox<(T, i32)>;\n"
@@ -1251,6 +1287,9 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    p_field_gen: Phi<FieldGenImpure>,\n"
                 "    p_wrapper_gen_impure: Phi<WrapperGen<InnerImpure>>,\n"
                 "    p_wrapper_gen_pure: Phi<WrapperGen<InnerPure>>,\n"
+                "    p_field_gen_outer: Phi<FieldGenOuter<i32>>,\n"
+                "    p_shared_walk_impure: Phi<SharedWalkImpure>,\n"
+                "    p_shared_walk_pure: Phi<SharedWalkPure>,\n"
                 "    p_wrap_tup_ok: Phi<WrapBox<(bool, i32)>>,\n"
                 "    p_wrap_tup_bad: Phi<WrapBox<(bool, bool)>>,\n"
                 "    p_local_shadow: Phi<LocalShadow>,\n"
@@ -1288,6 +1327,9 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    p_field_gen.\n"
                 "    p_wrapper_gen_impure.\n"
                 "    p_wrapper_gen_pure.\n"
+                "    p_field_gen_outer.\n"
+                "    p_shared_walk_impure.\n"
+                "    p_shared_walk_pure.\n"
                 "    p_wrap_tup_ok.\n"
                 "    p_wrap_tup_bad.\n"
                 "    p_local_shadow.\n"
@@ -1328,6 +1370,9 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "p_field_gen.",
                 "p_wrapper_gen_impure.",
                 "p_wrapper_gen_pure.",
+                "p_field_gen_outer.",
+                "p_shared_walk_impure.",
+                "p_shared_walk_pure.",
                 "p_wrap_tup_ok.",
                 "p_wrap_tup_bad.",
                 "p_local_shadow.",
@@ -1409,6 +1454,9 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             self.assertEqual(by_tok["p_field_gen."], {"map", "reveal"})
             self.assertEqual(by_tok["p_wrapper_gen_impure."], {"map", "reveal"})
             self.assertEqual(by_tok["p_wrapper_gen_pure."], {"clone", "map", "reveal"})
+            self.assertEqual(by_tok["p_field_gen_outer."], {"map", "reveal"})
+            self.assertEqual(by_tok["p_shared_walk_impure."], {"map", "reveal"})
+            self.assertEqual(by_tok["p_shared_walk_pure."], {"clone", "map", "reveal"})
             self.assertEqual(by_tok["p_wrap_tup_ok."], {"clone", "map", "reveal"})
             self.assertEqual(by_tok["p_wrap_tup_bad."], {"map", "reveal"})
             self.assertEqual(by_tok["p_local_shadow."], {"map", "reveal"})

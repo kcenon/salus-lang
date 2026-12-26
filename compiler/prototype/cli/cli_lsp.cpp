@@ -2485,7 +2485,7 @@ inline bool fn_has_obvious_phi_impurity(const salus::Function& fn, const salus::
                 if (!st) return {};
                 for (const auto& field : st->fields) {
                     if (field.name == expr.text && !field.type.name.empty()) {
-                        std::string field_ty = apply_active_subst(field.type.name);
+                        std::string field_ty = full_type_of_annotation(field.type.name);
                         if (st->type_parameter && owner.full_type.find('<') != std::string::npos) {
                             const auto tps = st->all_type_parameters();
                             std::string pattern = st->name + "<";
