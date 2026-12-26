@@ -2999,14 +2999,22 @@ private:
             return cached->second;
 
         struct SyncClassifier {
+            struct Frame {
+                const Function* node = nullptr;
+                std::size_t idx = 0;
+                std::size_t low = 0;
+                bool ok = true;
+                std::vector<const Function*> edges;
+                std::size_t edge_pos = 0;
+            };
+
             Interpreter& self_;
             std::size_t next_index_ = 0;
             std::unordered_map<const Function*, std::size_t> index_;
-            std::unordered_map<const Function*, std::size_t> lowlink_;
             std::unordered_map<const Function*, bool> node_ok_;
-            std::vector<const Function*> stack_;
+            std::vector<const Function*> tarjan_stack_;
             std::unordered_set<const Function*> on_stack_;
-            std::unordered_set<const Function*> active_defaults_;
+            std::vector<Frame> dfs_frames_;
 
             explicit SyncClassifier(Interpreter& self) : self_(self) {}
 
@@ -3075,86 +3083,14 @@ private:
                 }
             }
 
-            void scan_expr(const Expr& e, bool& ok, std::size_t& low) {
-                if (e.closure_async) ok = false;
-                switch (e.kind) {
-                case Expr::Kind::Scope:
-                case Expr::Kind::Timeout:
-                case Expr::Kind::Await:
-                case Expr::Kind::AsyncMove:
-                    ok = false;
-                    break;
-                case Expr::Kind::For:
-                    if (e.for_await) ok = false;
-                    break;
-                default:
-                    break;
-                }
-                const auto it = self_.analysis_.exprs.find(&e);
-                if (it != self_.analysis_.exprs.end()) {
-                    const ExprInfo& meta = it->second;
-                    if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise ||
-                        meta.builtin == Builtin::CellNew || meta.builtin == Builtin::MutexNew ||
-                        meta.builtin == Builtin::RwLockNew ||
-                        (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) {
-                        ok = false;
-                    }
-                    if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef ||
-                        meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice ||
-                        meta.slice_source != ExprInfo::SliceSource::None) {
-                        ok = false;
-                    }
-                    if (is_async_method(meta.method)) ok = false;
-                    if (meta.callee != nullptr) visit_edge(*meta.callee, ok, low);
-                    for (const auto& entry : meta.default_arguments) {
-                        const Function* def_fn = entry.second;
-                        if (active_defaults_.insert(def_fn).second) {
-                            scan_expr(def_fn->default_expression(), ok, low);
-                            active_defaults_.erase(def_fn);
-                        } else {
-                            ok = false;
-                        }
-                    }
-                }
-                for (const Expr& arg : e.args) scan_expr(arg, ok, low);
-                for (const Statement& st : e.body) {
-                    for (const Expr& v : st.values) scan_expr(v, ok, low);
-                }
-            }
-
-            void visit_edge(const Function& callee, bool& ok, std::size_t& low) {
-                if (callee.is_async) {
-                    ok = false;
-                    return;
-                }
-                if (const auto cached = self_.sync_fn_cache_.find(&callee);
-                    cached != self_.sync_fn_cache_.end()) {
-                    if (!cached->second) ok = false;
-                    return;
-                }
-                if (!index_.contains(&callee)) {
-                    dfs(callee);
-                    low = std::min(low, lowlink_.at(&callee));
-                    if (const auto cached = self_.sync_fn_cache_.find(&callee);
-                        cached != self_.sync_fn_cache_.end()) {
-                        if (!cached->second) ok = false;
-                    } else if (!node_ok_.at(&callee)) {
-                        ok = false;
-                    }
-                } else if (on_stack_.contains(&callee)) {
-                    low = std::min(low, index_.at(&callee));
-                }
-            }
-
-            void dfs(const Function& node) {
+            void push_frame(const Function* node) {
                 const std::size_t idx = next_index_++;
-                index_.emplace(&node, idx);
-                lowlink_.emplace(&node, idx);
-                stack_.push_back(&node);
-                on_stack_.insert(&node);
+                index_.emplace(node, idx);
+                tarjan_stack_.push_back(node);
+                on_stack_.insert(node);
 
-                bool ok = !node.is_async;
-                if (const auto sig_it = self_.analysis_.signatures.find(&node);
+                bool ok = !node->is_async;
+                if (const auto sig_it = self_.analysis_.signatures.find(node);
                     sig_it != self_.analysis_.signatures.end()) {
                     if (sig_it->second.result.kind == Kind::Slice ||
                         std::ranges::any_of(sig_it->second.params,
@@ -3162,31 +3098,125 @@ private:
                         ok = false;
                     }
                 }
-                std::size_t low = idx;
-                for (const Statement& st : node.body) {
-                    for (const Expr& v : st.values) scan_expr(v, ok, low);
-                }
-                lowlink_[&node] = low;
-                node_ok_[&node] = ok;
 
-                if (low == idx) {
-                    std::vector<const Function*> scc;
-                    bool scc_ok = true;
-                    for (;;) {
-                        const Function* member = stack_.back();
-                        stack_.pop_back();
-                        on_stack_.erase(member);
-                        scc.push_back(member);
-                        if (!node_ok_.at(member)) scc_ok = false;
-                        if (member == &node) break;
+                std::vector<const Function*> edges;
+                std::unordered_set<const Function*> seen_edges;
+                auto add_edge = [&](const Function* dep) {
+                    if (dep == nullptr) return;
+                    if (dep->is_async) {
+                        ok = false;
+                        return;
                     }
-                    for (const Function* member : scc) self_.sync_fn_cache_.emplace(member, scc_ok);
+                    if (const auto cached = self_.sync_fn_cache_.find(dep);
+                        cached != self_.sync_fn_cache_.end()) {
+                        if (!cached->second) ok = false;
+                        return;
+                    }
+                    if (seen_edges.insert(dep).second) edges.push_back(dep);
+                };
+
+                std::vector<const Expr*> expr_worklist;
+                for (const Statement& st : node->body) {
+                    for (const Expr& v : st.values) expr_worklist.push_back(&v);
+                }
+                while (!expr_worklist.empty()) {
+                    const Expr* e = expr_worklist.back();
+                    expr_worklist.pop_back();
+                    if (e->closure_async) ok = false;
+                    switch (e->kind) {
+                    case Expr::Kind::Scope:
+                    case Expr::Kind::Timeout:
+                    case Expr::Kind::Await:
+                    case Expr::Kind::AsyncMove:
+                        ok = false;
+                        break;
+                    case Expr::Kind::For:
+                        if (e->for_await) ok = false;
+                        break;
+                    default:
+                        break;
+                    }
+                    const auto it = self_.analysis_.exprs.find(e);
+                    if (it != self_.analysis_.exprs.end()) {
+                        const ExprInfo& meta = it->second;
+                        if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise ||
+                            meta.builtin == Builtin::CellNew || meta.builtin == Builtin::MutexNew ||
+                            meta.builtin == Builtin::RwLockNew ||
+                            (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) {
+                            ok = false;
+                        }
+                        if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef ||
+                            meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice ||
+                            meta.slice_source != ExprInfo::SliceSource::None) {
+                            ok = false;
+                        }
+                        if (is_async_method(meta.method)) ok = false;
+                        add_edge(meta.callee);
+                        for (const auto& entry : meta.default_arguments) add_edge(entry.second);
+                    }
+                    for (const Expr& arg : e->args) expr_worklist.push_back(&arg);
+                    for (const Statement& st : e->body) {
+                        for (const Expr& v : st.values) expr_worklist.push_back(&v);
+                    }
+                }
+                dfs_frames_.push_back(Frame{node, idx, idx, ok, std::move(edges), 0});
+            }
+
+            void run(const Function& root) {
+                push_frame(&root);
+                while (!dfs_frames_.empty()) {
+                    Frame& top = dfs_frames_.back();
+                    if (top.edge_pos < top.edges.size()) {
+                        const Function* dep = top.edges[top.edge_pos++];
+                        if (const auto cached = self_.sync_fn_cache_.find(dep);
+                            cached != self_.sync_fn_cache_.end()) {
+                            if (!cached->second) top.ok = false;
+                            continue;
+                        }
+                        if (!index_.contains(dep)) {
+                            push_frame(dep);
+                            continue;
+                        }
+                        if (on_stack_.contains(dep)) {
+                            top.low = std::min(top.low, index_.at(dep));
+                        }
+                        continue;
+                    }
+                    const Function* node = top.node;
+                    const std::size_t idx = top.idx;
+                    const std::size_t low = top.low;
+                    const bool ok = top.ok;
+                    node_ok_[node] = ok;
+                    dfs_frames_.pop_back();
+                    if (low == idx) {
+                        std::vector<const Function*> scc;
+                        bool scc_ok = true;
+                        for (;;) {
+                            const Function* member = tarjan_stack_.back();
+                            tarjan_stack_.pop_back();
+                            on_stack_.erase(member);
+                            scc.push_back(member);
+                            if (!node_ok_.at(member)) scc_ok = false;
+                            if (member == node) break;
+                        }
+                        for (const Function* member : scc) self_.sync_fn_cache_.emplace(member, scc_ok);
+                    }
+                    if (!dfs_frames_.empty()) {
+                        Frame& parent = dfs_frames_.back();
+                        parent.low = std::min(parent.low, low);
+                        if (const auto cached = self_.sync_fn_cache_.find(node);
+                            cached != self_.sync_fn_cache_.end()) {
+                            if (!cached->second) parent.ok = false;
+                        } else if (!ok) {
+                            parent.ok = false;
+                        }
+                    }
                 }
             }
         };
 
         SyncClassifier classifier(*this);
-        classifier.dfs(fn);
+        classifier.run(fn);
         return sync_fn_cache_.at(&fn);
     }
 
@@ -3599,8 +3629,9 @@ private:
             const Value input = eval_sync(e.args.front(), env);
             return eval_bounded_range_from_str(meta, input.text);
         }
-        if (meta.builtin == Builtin::None && meta.callee != nullptr && !meta.closure &&
-            meta.default_arguments.empty() && !meta.arc_receiver && !meta.discarded_async_call) {
+        if (sync_eval_depth_ < sync_expression_limit && meta.builtin == Builtin::None &&
+            meta.callee != nullptr && !meta.closure && meta.default_arguments.empty() &&
+            !meta.arc_receiver && !meta.discarded_async_call) {
             std::vector<Value> args(e.args.size());
             for (std::size_t i = 0; i < e.args.size(); ++i) {
                 const Expr& arg = e.args[i];
