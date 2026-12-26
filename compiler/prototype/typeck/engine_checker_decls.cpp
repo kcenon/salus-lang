@@ -3073,11 +3073,12 @@ void Checker::check_body(const Function& fn) try {
     const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     const FunctionBodyContext boundary(*this, fn);
     const Signature& sig = analysis_.signatures.at(&fn);
-    const Type& self_param_val = !sig.params.empty() ? sig.params[0].referent() : sig.params[0];
+    const Type* self_param_val = !sig.params.empty() ? &sig.params[0].referent() : nullptr;
     if (&fn != probe_body_ && fn.params.size() == 1 && !fn.associated_type.empty() &&
         (fn.name == fn.associated_type + "::clone" || fn.name.starts_with(fn.associated_type + "::clone::<")) &&
-        self_param_val.kind == Kind::Struct && self_param_val.structure && self_param_val.structure->decl) {
-        const StructInfo& st = *self_param_val.structure;
+        self_param_val && self_param_val->kind == Kind::Struct && self_param_val->structure &&
+        self_param_val->structure->decl) {
+        const StructInfo& st = *self_param_val->structure;
         const bool is_derived_clone = std::ranges::any_of(st.decl->derives, [&](const FieldName& derive) {
             return derive.name == "Clone" && derive.pos == fn.pos;
         });
