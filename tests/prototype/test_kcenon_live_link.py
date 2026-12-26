@@ -2479,7 +2479,7 @@ export fn main() -> i32 {
             if ds.set_bytes_from_file("7FE00010", "OW", f"{tmp_dir}/px.raw").is_err() { return 18; }
             if ds.deidentify().is_err() { return 19; }
             if ds.seq_get("00081115", 0, "00100010") != "" { return 20; }
-            if ds.get_sha256("7FE00010") != px_sha { return 21; }
+            if ds.get_sha256("7FE00010").unwrap_or("") != px_sha { return 21; }
 
             let srv = dicom::store_scp_start_tls("KC_SCP", 0, f"{tmp_dir}/store", srv_c, srv_k, ca);
             if srv < 1 { return 22; }

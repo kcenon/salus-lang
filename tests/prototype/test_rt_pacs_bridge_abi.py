@@ -422,10 +422,29 @@ export fn main() -> i32 {
             if ds.set_f32("00180050", 1.25).is_err() { return 32; }
             if ds.set_f64("00181160", 120.5).is_err() { return 33; }
             if ds.set_at("00280009", "00200013").is_err() { return 34; }
-            if ds.get_i64("00280120") != -1024 { return 35; }
-            if ds.get_i64("00200013") != -9 { return 36; }
-            if ds.get_f64("00181160") < 120.4 || ds.get_f64("00181160") > 120.6 { return 37; }
-            if ds.get_at("00280009") != "00200013" { return 38; }
+            match ds.get_i64("00280120") { Ok(v) => { if v != -1024 { return 35; } }, Err(_) => return 35, }
+            match ds.get_i64("00200013") { Ok(v) => { if v != -9 { return 36; } }, Err(_) => return 36, }
+            match ds.get_f64("00181160") {
+                Ok(v) => { if v < 120.4 || v > 120.6 { return 37; } },
+                Err(_) => return 37,
+            }
+            match ds.get_at("00280009") { Ok(v) => { if v != "00200013" { return 38; } }, Err(_) => return 38, }
+            // Checked getter error vs valid-zero discrimination
+            if ds.set_i16("00280121", 0).is_err() { return 79; }
+            if ds.set_f64("00181161", 0.0).is_err() { return 80; }
+            if ds.set_bytes_hex("00180051", "FL", "0000c07f").is_err() { return 81; }
+            match ds.get_i64("00280121") { Ok(v) => { if v != 0 { return 82; } }, Err(_) => return 82, }
+            match ds.get_f64("00181161") { Ok(v) => { if v != 0.0 { return 83; } }, Err(_) => return 83, }
+            match ds.get_i64("00089999") { Err(e) => { if e.code != -6 { return 84; } }, Ok(_) => return 84, }
+            match ds.get_f64("00089999") { Err(e) => { if e.code != -6 { return 85; } }, Ok(_) => return 85, }
+            match ds.get_at("00089999") { Err(e) => { if e.code != -6 { return 86; } }, Ok(_) => return 86, }
+            match ds.get_bytes_hex("00089999") { Err(e) => { if e.code != -6 { return 87; } }, Ok(_) => return 87, }
+            match ds.get_sha256("00089999") { Err(e) => { if e.code != -6 { return 88; } }, Ok(_) => return 88, }
+            match ds.get_i64("00181160") { Err(e) => { if e.code != -1 { return 89; } }, Ok(_) => return 89, }
+            match ds.get_f64("00180051") { Err(e) => { if e.code != -1 { return 90; } }, Ok(_) => return 90, }
+            match ds.get_at("00280120") { Err(e) => { if e.code != -1 { return 91; } }, Ok(_) => return 91, }
+            match dicom::get_tag_i64(999999, "00280120") { Err(e) => { if e.code != -6 { return 92; } }, Ok(_) => return 92, }
+            match dicom::get_tag_f64(ds.raw_handle(), "BAD") { Err(e) => { if e.code != -1 { return 93; } }, Ok(_) => return 93, }
 
             let sq1 = ds.seq_add_item("00081115").unwrap_or(-1);
             if sq1 != 0 { return 39; }
@@ -435,26 +454,28 @@ export fn main() -> i32 {
             if ds.seq_add_item("00400275").unwrap_or(-1) != 0 { return 43; }
             if ds.seq_set("00400275", 0, "00400007", "LO", "PHI-ORDER").is_err() { return 44; }
             if ds.set_bytes_from_file("7FE00010", "OW", f"{tmp_dir}/pixel_2m.raw").is_err() { return 45; }
-            if ds.get_sha256("7FE00010") != expected_px_sha { return 46; }
+            if ds.get_sha256("7FE00010").unwrap_or("") != expected_px_sha { return 46; }
             if ds.set("00100010", "PN", "Lee^Sun").is_err() { return 47; }
             if ds.set("00100020", "LO", "MRN-EXT-1").is_err() { return 48; }
             if ds.set("00280301", "CS", "NO").is_err() { return 49; }
 
             if ds.deidentify().is_err() { return 50; }
-            if ds.get_sha256("7FE00010") != expected_px_sha { return 51; }
+            if ds.get_sha256("7FE00010").unwrap_or("") != expected_px_sha { return 51; }
             if ds.get_u16("00280010").unwrap_or(0) != 512 { return 52; }
             if ds.seq_get("00081115", 0, "00081150") != "1.2.840.10008.5.1.4.1.1.2" { return 53; }
             if ds.seq_get("00081115", 0, "00100010") != "" { return 54; }
             let remapped_sq_uid = ds.seq_get("00081115", 0, "00081155");
             if remapped_sq_uid == "" || remapped_sq_uid == "1.2.840.99.77" { return 55; }
             if ds.seq_count("00400275").unwrap_or(-1) != 0 { return 56; }
+            match ds.get_bytes_hex("00081115") { Err(e) => { if e.code != -1 { return 94; } }, Ok(_) => return 94, }
+            match ds.get_sha256("00081115") { Err(e) => { if e.code != -1 { return 95; } }, Ok(_) => return 95, }
 
             let imp_dcm = f"{tmp_dir}/imp_out.dcm";
             if ds.write_with_ts(imp_dcm, dicom::ts_implicit_vr_le()).is_err() { return 57; }
             match dicom::open_part10(imp_dcm) {
                 Ok(ds_imp) => {
                     if ds_imp.get_u16("00280010").unwrap_or(0) != 512 { return 58; }
-                    if ds_imp.get_sha256("7FE00010") != expected_px_sha { return 59; }
+                    if ds_imp.get_sha256("7FE00010").unwrap_or("") != expected_px_sha { return 59; }
                 },
                 Err(_) => return 60,
             }

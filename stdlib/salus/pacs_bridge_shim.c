@@ -93,32 +93,72 @@ static pthread_key_t g_pacs_tls_key;
 static pthread_once_t g_pacs_tls_once = PTHREAD_ONCE_INIT;
 static int g_pacs_tls_ready = 0;
 
+typedef struct {
+    char* ret_str;
+    char* fetched_str;
+    int64_t last_i64;
+    double last_f64;
+} SalusPacsTlsState;
+
+static void pacs_tls_state_free(void* ptr) {
+    SalusPacsTlsState* st = (SalusPacsTlsState*)ptr;
+    if (!st) return;
+    free(st->ret_str);
+    free(st->fetched_str);
+    free(st);
+}
+
 static void pacs_tls_key_init(void) {
-    if (pthread_key_create(&g_pacs_tls_key, free) == 0) {
+    if (pthread_key_create(&g_pacs_tls_key, pacs_tls_state_free) == 0) {
         g_pacs_tls_ready = 1;
     }
 }
 
+static SalusPacsTlsState* get_pacs_tls_state(int create) {
+    (void)pthread_once(&g_pacs_tls_once, pacs_tls_key_init);
+    if (!g_pacs_tls_ready) return NULL;
+    SalusPacsTlsState* st = (SalusPacsTlsState*)pthread_getspecific(g_pacs_tls_key);
+    if (!st && create) {
+        st = (SalusPacsTlsState*)calloc(1u, sizeof(SalusPacsTlsState));
+        if (!st) return NULL;
+        if (pthread_setspecific(g_pacs_tls_key, st) != 0) {
+            free(st);
+            return NULL;
+        }
+    }
+    return st;
+}
+
 static const char* pacs_copy_thread_local_n(const char* src, size_t len) {
     if (!src || len == 0u) return "";
-    (void)pthread_once(&g_pacs_tls_once, pacs_tls_key_init);
-    if (!g_pacs_tls_ready) return "";
-    char* prev = (char*)pthread_getspecific(g_pacs_tls_key);
+    SalusPacsTlsState* st = get_pacs_tls_state(1);
+    if (!st) return "";
     char* copy = (char*)malloc(len + 1u);
     if (!copy) return "";
     memcpy(copy, src, len);
     copy[len] = '\0';
-    if (pthread_setspecific(g_pacs_tls_key, copy) != 0) {
-        free(copy);
-        return "";
-    }
-    free(prev);
+    free(st->ret_str);
+    st->ret_str = copy;
     return copy;
 }
 
 static const char* pacs_copy_thread_local(const char* src) {
     if (!src || src[0] == '\0') return "";
     return pacs_copy_thread_local_n(src, strlen(src));
+}
+
+static int32_t pacs_store_fetched_str_n(const char* src, size_t len) {
+    SalusPacsTlsState* st = get_pacs_tls_state(1);
+    if (!st) return SALUS_PACS_ERR_IO;
+    free(st->fetched_str);
+    st->fetched_str = NULL;
+    if (!src || len == 0u) return SALUS_PACS_OK;
+    char* copy = (char*)malloc(len + 1u);
+    if (!copy) return SALUS_PACS_ERR_IO;
+    memcpy(copy, src, len);
+    copy[len] = '\0';
+    st->fetched_str = copy;
+    return SALUS_PACS_OK;
 }
 
 /* ---------------- Handle & Tag Helpers ---------------- */
@@ -935,116 +975,232 @@ int32_t salus_rt_dicom_get_tag_u16(int32_t handle, const char* tag_hex) {
     return val;
 }
 
-int64_t salus_rt_dicom_get_tag_i64(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return 0;
+int32_t salus_rt_dicom_fetch_tag_i64(int32_t handle, const char* tag_hex) {
+    SalusPacsTlsState* st = get_pacs_tls_state(1);
+    if (!st) return SALUS_PACS_ERR_IO;
+    st->last_i64 = 0;
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
     uint16_t g = 0, e = 0;
     char norm[9];
-    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return 0;
+    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return SALUS_PACS_ERR_INVALID;
     pthread_mutex_lock(&g_pacs_mu);
     DicomDataset* ds = get_ds_locked(handle);
-    const DicomTag* t = ds ? find_tag_locked(ds, g, e) : NULL;
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    const DicomTag* t = find_tag_locked(ds, g, e);
+    if (!t) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    int32_t rc = SALUS_PACS_ERR_INVALID;
     int64_t out = 0;
-    if (t && t->value) {
-        if (vr_eq(t->vr, "US") && t->len >= 2u) out = (int64_t)read_u16_le_mem(t->value);
-        else if (vr_eq(t->vr, "SS") && t->len >= 2u) out = (int64_t)(int16_t)read_u16_le_mem(t->value);
-        else if (vr_eq(t->vr, "UL") && t->len >= 4u) out = (int64_t)read_u32_le_mem(t->value);
-        else if (vr_eq(t->vr, "SL") && t->len >= 4u) out = (int64_t)(int32_t)read_u32_le_mem(t->value);
+    if (t->value) {
+        if (vr_eq(t->vr, "US") && t->len >= 2u && (t->len % 2u) == 0u) {
+            out = (int64_t)read_u16_le_mem(t->value);
+            rc = SALUS_PACS_OK;
+        } else if (vr_eq(t->vr, "SS") && t->len >= 2u && (t->len % 2u) == 0u) {
+            out = (int64_t)(int16_t)read_u16_le_mem(t->value);
+            rc = SALUS_PACS_OK;
+        } else if (vr_eq(t->vr, "UL") && t->len >= 4u && (t->len % 4u) == 0u) {
+            out = (int64_t)read_u32_le_mem(t->value);
+            rc = SALUS_PACS_OK;
+        } else if (vr_eq(t->vr, "SL") && t->len >= 4u && (t->len % 4u) == 0u) {
+            out = (int64_t)(int32_t)read_u32_le_mem(t->value);
+            rc = SALUS_PACS_OK;
+        }
     }
     pthread_mutex_unlock(&g_pacs_mu);
-    return out;
+    if (rc == SALUS_PACS_OK) st->last_i64 = out;
+    return rc;
 }
 
-double salus_rt_dicom_get_tag_f64(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return 0.0;
+int64_t salus_rt_dicom_last_i64(void) {
+    SalusPacsTlsState* st = get_pacs_tls_state(0);
+    return st ? st->last_i64 : 0;
+}
+
+int64_t salus_rt_dicom_get_tag_i64(int32_t handle, const char* tag_hex) {
+    if (salus_rt_dicom_fetch_tag_i64(handle, tag_hex) != SALUS_PACS_OK) return 0;
+    return salus_rt_dicom_last_i64();
+}
+
+int32_t salus_rt_dicom_fetch_tag_f64(int32_t handle, const char* tag_hex) {
+    SalusPacsTlsState* st = get_pacs_tls_state(1);
+    if (!st) return SALUS_PACS_ERR_IO;
+    st->last_f64 = 0.0;
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
     uint16_t g = 0, e = 0;
     char norm[9];
-    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return 0.0;
+    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return SALUS_PACS_ERR_INVALID;
     pthread_mutex_lock(&g_pacs_mu);
     DicomDataset* ds = get_ds_locked(handle);
-    const DicomTag* t = ds ? find_tag_locked(ds, g, e) : NULL;
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    const DicomTag* t = find_tag_locked(ds, g, e);
+    if (!t) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    int32_t rc = SALUS_PACS_ERR_INVALID;
     double out = 0.0;
-    if (t && t->value) {
-        if (vr_eq(t->vr, "FL") && t->len >= 4u) {
+    if (t->value) {
+        if (vr_eq(t->vr, "FL") && t->len >= 4u && (t->len % 4u) == 0u) {
             uint32_t bits = read_u32_le_mem(t->value);
             float f = 0.0f;
             memcpy(&f, &bits, 4u);
-            if (isfinite(f)) out = (double)f;
-        } else if (vr_eq(t->vr, "FD") && t->len >= 8u) {
+            if (isfinite(f)) {
+                out = (double)f;
+                rc = SALUS_PACS_OK;
+            }
+        } else if (vr_eq(t->vr, "FD") && t->len >= 8u && (t->len % 8u) == 0u) {
             uint64_t bits = read_u64_le_mem(t->value);
             double d = 0.0;
             memcpy(&d, &bits, 8u);
-            if (isfinite(d)) out = d;
+            if (isfinite(d)) {
+                out = d;
+                rc = SALUS_PACS_OK;
+            }
         }
     }
     pthread_mutex_unlock(&g_pacs_mu);
-    return out;
+    if (rc == SALUS_PACS_OK) st->last_f64 = out;
+    return rc;
+}
+
+double salus_rt_dicom_last_f64(void) {
+    SalusPacsTlsState* st = get_pacs_tls_state(0);
+    return st ? st->last_f64 : 0.0;
+}
+
+double salus_rt_dicom_get_tag_f64(int32_t handle, const char* tag_hex) {
+    if (salus_rt_dicom_fetch_tag_f64(handle, tag_hex) != SALUS_PACS_OK) return 0.0;
+    return salus_rt_dicom_last_f64();
+}
+
+const char* salus_rt_dicom_last_str(void) {
+    SalusPacsTlsState* st = get_pacs_tls_state(0);
+    return (st && st->fetched_str) ? st->fetched_str : "";
+}
+
+int32_t salus_rt_dicom_fetch_tag_at(int32_t handle, const char* tag_hex) {
+    (void)pacs_store_fetched_str_n(NULL, 0u);
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
+    uint16_t g = 0, e = 0;
+    char norm[9];
+    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return SALUS_PACS_ERR_INVALID;
+    pthread_mutex_lock(&g_pacs_mu);
+    DicomDataset* ds = get_ds_locked(handle);
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    const DicomTag* t = find_tag_locked(ds, g, e);
+    if (!t) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    if (!vr_eq(t->vr, "AT") || t->len < 4u || (t->len % 4u) != 0u || !t->value) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_INVALID;
+    }
+    uint16_t tg = read_u16_le_mem(t->value);
+    uint16_t te = read_u16_le_mem(t->value + 2);
+    pthread_mutex_unlock(&g_pacs_mu);
+    char buf[9];
+    snprintf(buf, sizeof(buf), "%04X%04X", (unsigned)tg, (unsigned)te);
+    return pacs_store_fetched_str_n(buf, 8u);
 }
 
 const char* salus_rt_dicom_get_tag_at(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return "";
+    if (salus_rt_dicom_fetch_tag_at(handle, tag_hex) != SALUS_PACS_OK) return "";
+    return salus_rt_dicom_last_str();
+}
+
+int32_t salus_rt_dicom_fetch_tag_bytes_hex(int32_t handle, const char* tag_hex) {
+    (void)pacs_store_fetched_str_n(NULL, 0u);
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
     uint16_t g = 0, e = 0;
     char norm[9];
-    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return "";
+    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return SALUS_PACS_ERR_INVALID;
     pthread_mutex_lock(&g_pacs_mu);
     DicomDataset* ds = get_ds_locked(handle);
-    const DicomTag* t = ds ? find_tag_locked(ds, g, e) : NULL;
-    const char* res = "";
-    if (t && vr_eq(t->vr, "AT") && t->len >= 4u && t->value) {
-        uint16_t tg = read_u16_le_mem(t->value);
-        uint16_t te = read_u16_le_mem(t->value + 2);
-        char buf[9];
-        snprintf(buf, sizeof(buf), "%04X%04X", (unsigned)tg, (unsigned)te);
-        res = pacs_copy_thread_local(buf);
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
     }
+    const DicomTag* t = find_tag_locked(ds, g, e);
+    if (!t) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    if (vr_eq(t->vr, "SQ") || t->len > (1024u * 1024u)) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_INVALID;
+    }
+    if (t->len == 0u || !t->value) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return pacs_store_fetched_str_n(NULL, 0u);
+    }
+    char* hex = (char*)malloc(t->len * 2u + 1u);
+    if (!hex) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_IO;
+    }
+    static const char kHex[] = "0123456789abcdef";
+    for (size_t i = 0; i < t->len; ++i) {
+        uint8_t b = (uint8_t)t->value[i];
+        hex[i * 2u] = kHex[(b >> 4) & 0x0Fu];
+        hex[i * 2u + 1u] = kHex[b & 0x0Fu];
+    }
+    size_t out_len = t->len * 2u;
+    hex[out_len] = '\0';
     pthread_mutex_unlock(&g_pacs_mu);
-    return res;
+    int32_t rc = pacs_store_fetched_str_n(hex, out_len);
+    free(hex);
+    return rc;
 }
 
 const char* salus_rt_dicom_get_tag_bytes_hex(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return "";
+    if (salus_rt_dicom_fetch_tag_bytes_hex(handle, tag_hex) != SALUS_PACS_OK) return "";
+    return salus_rt_dicom_last_str();
+}
+
+int32_t salus_rt_dicom_fetch_tag_sha256(int32_t handle, const char* tag_hex) {
+    (void)pacs_store_fetched_str_n(NULL, 0u);
+    if (!tag_hex) return SALUS_PACS_ERR_INVALID;
     uint16_t g = 0, e = 0;
     char norm[9];
-    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return "";
+    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return SALUS_PACS_ERR_INVALID;
     pthread_mutex_lock(&g_pacs_mu);
     DicomDataset* ds = get_ds_locked(handle);
-    const DicomTag* t = ds ? find_tag_locked(ds, g, e) : NULL;
-    const char* res = "";
-    if (t && !vr_eq(t->vr, "SQ") && t->value && t->len > 0u && t->len <= (1024u * 1024u)) {
-        char* hex = (char*)malloc(t->len * 2u + 1u);
-        if (hex) {
-            static const char kHex[] = "0123456789abcdef";
-            for (size_t i = 0; i < t->len; ++i) {
-                uint8_t b = (uint8_t)t->value[i];
-                hex[i * 2u] = kHex[(b >> 4) & 0x0Fu];
-                hex[i * 2u + 1u] = kHex[b & 0x0Fu];
-            }
-            hex[t->len * 2u] = '\0';
-            res = pacs_copy_thread_local_n(hex, t->len * 2u);
-            free(hex);
-        }
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
     }
+    const DicomTag* t = find_tag_locked(ds, g, e);
+    if (!t) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    if (vr_eq(t->vr, "SQ")) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_INVALID;
+    }
+    uint8_t digest[32];
+    char hex[65];
+    salus_sha256_oneshot((const uint8_t*)(t->value ? t->value : ""), t->len, digest);
     pthread_mutex_unlock(&g_pacs_mu);
-    return res;
+    salus_sha256_to_hex(digest, 32u, hex);
+    return pacs_store_fetched_str_n(hex, 64u);
 }
 
 const char* salus_rt_dicom_get_tag_sha256(int32_t handle, const char* tag_hex) {
-    if (!tag_hex) return "";
-    uint16_t g = 0, e = 0;
-    char norm[9];
-    if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return "";
-    pthread_mutex_lock(&g_pacs_mu);
-    DicomDataset* ds = get_ds_locked(handle);
-    const DicomTag* t = ds ? find_tag_locked(ds, g, e) : NULL;
-    const char* res = "";
-    if (t && !vr_eq(t->vr, "SQ")) {
-        uint8_t digest[32];
-        char hex[65];
-        salus_sha256_oneshot((const uint8_t*)(t->value ? t->value : ""), t->len, digest);
-        salus_sha256_to_hex(digest, 32u, hex);
-        res = pacs_copy_thread_local_n(hex, 64u);
-    }
-    pthread_mutex_unlock(&g_pacs_mu);
-    return res;
+    if (salus_rt_dicom_fetch_tag_sha256(handle, tag_hex) != SALUS_PACS_OK) return "";
+    return salus_rt_dicom_last_str();
 }
 
 /* ---------------- SQ Accessors ---------------- */

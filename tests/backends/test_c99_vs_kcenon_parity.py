@@ -803,16 +803,41 @@ export fn main() -> i32 {
     io::println(dicom::get_tag_vr(ds, "00280010"));
     io::println(dicom::get_tag_len(ds, "00280010"));
     let _s32: i32 = dicom::set_tag_i32(ds, "00200013", -11);
+    let _sz0: i32 = dicom::set_tag_i16(ds, "00280121", 0);
+    let _sf0: i32 = dicom::set_tag_f64(ds, "00181161", 0.0);
+    let _sfnan: i32 = dicom::set_tag_bytes_hex(ds, "00180051", "FL", "0000c07f");
     let _sat: i32 = dicom::set_tag_at(ds, "00280009", "00200013");
-    io::println(dicom::get_tag_i64(ds, "00200013"));
-    io::println(dicom::get_tag_at(ds, "00280009"));
+    match dicom::get_tag_i64(ds, "00200013") {
+        Ok(v) => io::println(v),
+        Err(e) => io::println(f"err:{e.code}"),
+    }
+    match dicom::get_tag_i64(ds, "00280121") {
+        Ok(v) => io::println(v),
+        Err(e) => io::println(f"err:{e.code}"),
+    }
+    match dicom::get_tag_f64(ds, "00181161") {
+        Ok(v) => io::println(v == 0.0),
+        Err(e) => io::println(f"err:{e.code}"),
+    }
+    match dicom::get_tag_i64(ds, "00089999") {
+        Ok(v) => io::println(f"unexpected:{v}"),
+        Err(e) => io::println(f"absent:{e.code}"),
+    }
+    match dicom::get_tag_f64(ds, "00180051") {
+        Ok(_) => io::println("unexpected-nan"),
+        Err(e) => io::println(f"nan:{e.code}"),
+    }
+    match dicom::get_tag_at(ds, "00280009") {
+        Ok(v) => io::println(v),
+        Err(e) => io::println(f"err:{e.code}"),
+    }
     let _q1: i32 = dicom::seq_add_item(ds, "00081115");
     let _qs1: i32 = dicom::seq_set_tag(ds, "00081115", 0, "00081150", "UI", "1.2.840.10008.5.1.4.1.1.2");
     let _qs2: i32 = dicom::seq_set_tag(ds, "00081115", 0, "00100010", "PN", "LEAK^PHI");
     let _q2: i32 = dicom::seq_add_item(ds, "00400275");
     let _qs3: i32 = dicom::seq_set_tag(ds, "00400275", 0, "00400007", "LO", "PHI-REQ");
     let _spx: i32 = dicom::set_tag_bytes_from_file(ds, "7FE00010", "OW", f"{run_dir}/px.raw");
-    io::println(dicom::get_tag_sha256(ds, "7FE00010") == expected_sha);
+    io::println(dicom::get_tag_sha256(ds, "7FE00010").unwrap_or("") == expected_sha);
     let _sn: i32 = dicom::set_tag(ds, "00100010", "PN", "Choi^Yuna");
     let _sb: i32 = dicom::set_tag(ds, "00280301", "CS", "NO");
     io::println(dicom::deidentify_ps315(ds));
@@ -820,13 +845,13 @@ export fn main() -> i32 {
     io::println(dicom::seq_get_tag(ds, "00081115", 0, "00100010") == "");
     io::println(dicom::seq_count(ds, "00400275"));
     io::println(dicom::get_tag_u16(ds, "00280010"));
-    io::println(dicom::get_tag_sha256(ds, "7FE00010") == expected_sha);
+    io::println(dicom::get_tag_sha256(ds, "7FE00010").unwrap_or("") == expected_sha);
 
     let imp_p: str = f"{run_dir}/imp.dcm";
     io::println(dicom::write_part10_ts(ds, imp_p, dicom::ts_implicit_vr_le()));
     let imp_ds: i32 = dicom::read_part10(imp_p);
     io::println(dicom::get_tag_u16(imp_ds, "00280010"));
-    io::println(dicom::get_tag_sha256(imp_ds, "7FE00010") == expected_sha);
+    io::println(dicom::get_tag_sha256(imp_ds, "7FE00010").unwrap_or("") == expected_sha);
     let _fi3: i32 = dicom::free_dataset(imp_ds);
 
     // 4. Raw hex EUC-KR ORM -> MWL
@@ -891,6 +916,7 @@ export fn main() -> i32 {
                 ]
                 res = fn(sal_path, td / f"bin_{label}", args)
                 self.assertIn("WAVE5A_PARITY_OK", res.stdout)
+                self.assertIn("-11\n0\ntrue\nabsent:-6\nnan:-1\n00200013\n", res.stdout)
                 outs.append(res.stdout)
                 if certs:
                     self.assertEqual(len(list((rdir / "store").glob("*.dcm"))), 1)
