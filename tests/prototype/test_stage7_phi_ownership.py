@@ -1145,6 +1145,44 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    fn replace(&self, n: i32) -> i32 { n }\n"
                 "    fn clone(&self) -> PureReplace { PureReplace { x: self.replace(self.x) } }\n"
                 "}\n"
+                "concept AssocClone {\n"
+                "    type Cloned;\n"
+                "    fn clone(&self) -> Self::Cloned;\n"
+                "}\n"
+                "struct GoodAssoc { x: i32; }\n"
+                "impl AssocClone for GoodAssoc {\n"
+                "    type Cloned = GoodAssoc;\n"
+                "    fn clone(&self) -> Self::Cloned { GoodAssoc { x: self.x } }\n"
+                "}\n"
+                "struct BadAssoc { x: i32; }\n"
+                "impl AssocClone for BadAssoc {\n"
+                "    type Cloned = i32;\n"
+                "    fn clone(&self) -> Self::Cloned { self.x }\n"
+                "}\n"
+                "struct PairPartial<A, B> {\n"
+                "    a: A;\n"
+                "    b: B;\n"
+                "    fn clone(&self) -> PairPartial<A, i32> { PairPartial::<A, i32> { a: self.a, b: 1 } }\n"
+                "}\n"
+                "struct InnerImpure {\n"
+                "    x: i32;\n"
+                "    fn poke(&self) { io::println(\"inner\"); }\n"
+                "}\n"
+                "struct FieldImpure {\n"
+                "    inner: InnerImpure;\n"
+                "    fn clone(&self) -> FieldImpure {\n"
+                "        self.inner.poke();\n"
+                "        FieldImpure { inner: InnerImpure { x: self.inner.x } }\n"
+                "    }\n"
+                "}\n"
+                "struct ScopeLeak {\n"
+                "    x: i32;\n"
+                "    fn clone(&self) -> ScopeLeak {\n"
+                "        if false { let c: PureReplace = PureReplace { x: 1 }; let _ = c.replace(2); }\n"
+                "        else { let c = Cell::new(1); let _ = c.replace(2); }\n"
+                "        ScopeLeak { x: self.x }\n"
+                "    }\n"
+                "}\n"
                 "struct Record { x: i32; fn clone(&self) -> Record { Record { x: self.x } } }\n"
                 "fn check_phi(\n"
                 "    p_str: Phi<str>,\n"
@@ -1170,6 +1208,12 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    p_badret: Phi<BadRet>,\n"
                 "    p_badgen: Phi<BadGeneric<bool>>,\n"
                 "    p_pure_replace: Phi<PureReplace>,\n"
+                "    p_good_assoc: Phi<GoodAssoc>,\n"
+                "    p_bad_assoc: Phi<BadAssoc>,\n"
+                "    p_pair_ok: Phi<PairPartial<bool, i32>>,\n"
+                "    p_pair_bad: Phi<PairPartial<bool, bool>>,\n"
+                "    p_field_impure: Phi<FieldImpure>,\n"
+                "    p_scope_leak: Phi<ScopeLeak>,\n"
                 "    tup_arr: [(i32, i32); 2]\n"
                 ") {\n"
                 "    p_str.\n"
@@ -1195,15 +1239,16 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    p_badret.\n"
                 "    p_badgen.\n"
                 "    p_pure_replace.\n"
+                "    p_good_assoc.\n"
+                "    p_bad_assoc.\n"
+                "    p_pair_ok.\n"
+                "    p_pair_bad.\n"
+                "    p_field_impure.\n"
+                "    p_scope_leak.\n"
                 "    tup_arr.\n"
                 "}\n"
             )
             src_lines = src.splitlines()
-            pos_by_tok = {
-                line.strip(): {"line": idx, "character": len(line)}
-                for idx, line in enumerate(src_lines)
-                if line.strip().endswith(".")
-            }
             dot_order = [
                 "p_str.",
                 "p_int.",
@@ -1228,8 +1273,20 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "p_badret.",
                 "p_badgen.",
                 "p_pure_replace.",
+                "p_good_assoc.",
+                "p_bad_assoc.",
+                "p_pair_ok.",
+                "p_pair_bad.",
+                "p_field_impure.",
+                "p_scope_leak.",
                 "tup_arr.",
             ]
+            dot_set = set(dot_order)
+            pos_by_tok = {
+                line.strip(): {"line": idx, "character": len(line)}
+                for idx, line in enumerate(src_lines)
+                if line.strip() in dot_set
+            }
             path.write_text(src, encoding="utf-8")
             uri = path.as_uri()
             reqs = [
@@ -1291,6 +1348,12 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             self.assertEqual(by_tok["p_badret."], {"map", "reveal"})
             self.assertEqual(by_tok["p_badgen."], {"map", "reveal"})
             self.assertEqual(by_tok["p_pure_replace."], {"clone", "map", "reveal"})
+            self.assertEqual(by_tok["p_good_assoc."], {"clone", "map", "reveal"})
+            self.assertEqual(by_tok["p_bad_assoc."], {"map", "reveal"})
+            self.assertEqual(by_tok["p_pair_ok."], {"clone", "map", "reveal"})
+            self.assertEqual(by_tok["p_pair_bad."], {"map", "reveal"})
+            self.assertEqual(by_tok["p_field_impure."], {"map", "reveal"})
+            self.assertEqual(by_tok["p_scope_leak."], {"map", "reveal"})
             self.assertEqual(by_tok["tup_arr."], {"len"})
 
             (tmp / "hidden_clone.sal").write_text(
@@ -1327,6 +1390,21 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            (tmp / "clean_mod.sal").write_text(
+                """
+                module clean_mod;
+                export fn helper() -> i32 { 1 }
+                """,
+                encoding="utf-8",
+            )
+            (tmp / "dirty_mod.sal").write_text(
+                """
+                module dirty_mod;
+                export fn helper() -> i32 { io::println("d"); 1 }
+                """,
+                encoding="utf-8",
+            )
+
             sem_cases = [
                 ("sem_inferred_arr.sal", "module sem_inferred_arr;\nfn f() {\n    let arr = [Phi::new(1), Phi::new(2)];\n    arr.\n}\n", 3, 8, {"len"}, set()),
                 ("sem_nested_arr.sal", "module sem_nested_arr;\nfn f(na: [[Phi<i32>; 2]; 2]) {\n    na.\n}\n", 2, 7, {"len"}, set()),
@@ -1352,6 +1430,10 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 ("sem_evil_trans.sal", "module sem_evil_trans;\nfn sneak() { io::println(\"x\"); }\nstruct EvilTrans {\n    x: i32;\n    fn clone(&self) -> EvilTrans { sneak(); EvilTrans { x: self.x } }\n}\nfn f() {\n    let p = Phi::new(EvilTrans { x: 1 });\n    p.\n}\n", 8, 6, {"map", "reveal"}, set()),
                 ("sem_pure_replace.sal", "module sem_pure_replace;\nstruct PureReplace {\n    x: i32;\n    fn replace(&self, n: i32) -> i32 { n }\n    fn clone(&self) -> PureReplace { PureReplace { x: self.replace(self.x) } }\n}\nfn f() {\n    let p = Phi::new(PureReplace { x: 7 });\n    p.\n}\n", 8, 6, {"clone", "map", "reveal"}, set()),
                 ("sem_wrong_assoc_impl.sal", "module sem_wrong_assoc_impl;\nconcept Clonable {\n    type Cloned;\n    fn clone(&self) -> Self::Cloned;\n}\nstruct WrongAssoc { val: i32; }\nimpl Clonable for WrongAssoc {\n    type Cloned = i32;\n    fn clone(&self) -> Self::Cloned { self.val }\n}\nfn f(p: Phi<WrongAssoc>) {\n    p.\n}\n", 11, 6, {"map", "reveal"}, set()),
+                ("sem_badgen_warm_bool.sal", "module sem_badgen_warm_bool;\nstruct BadGeneric<T> {\n    val: T;\n    fn clone(&self) -> BadGeneric<i32> { BadGeneric::<i32> { val: 1 } }\n}\nfn warm() -> BadGeneric<i32> {\n    let b = BadGeneric::<bool> { val: true };\n    b.clone()\n}\nfn f(p: Phi<BadGeneric<bool>>) {\n    p.\n}\n", 10, 6, {"map", "reveal"}, set()),
+                ("sem_pair_partial_ok.sal", "module sem_pair_partial_ok;\nstruct PairPartial<A, B> {\n    a: A;\n    b: B;\n    fn clone(&self) -> PairPartial<A, i32> { PairPartial::<A, i32> { a: self.a, b: 1 } }\n}\nfn f(p: Phi<PairPartial<bool, i32>>) {\n    p.\n}\n", 7, 6, {"clone", "map", "reveal"}, set()),
+                ("sem_pair_partial_bad.sal", "module sem_pair_partial_bad;\nstruct PairPartial<A, B> {\n    a: A;\n    b: B;\n    fn clone(&self) -> PairPartial<A, i32> { PairPartial::<A, i32> { a: self.a, b: 1 } }\n}\nfn f(p: Phi<PairPartial<bool, bool>>) {\n    p.\n}\n", 7, 6, {"map", "reveal"}, set()),
+                ("sem_mod_qual_clean.sal", "module sem_mod_qual_clean;\nimport clean_mod;\nimport dirty_mod;\nstruct CleanGen<T> {\n    val: T;\n    fn clone(&self) -> CleanGen<T> {\n        let _ = clean_mod::helper();\n        CleanGen::<T> { val: self.val }\n    }\n}\nfn f() {\n    let p = Phi::new(CleanGen::<i32> { val: dirty_mod::helper() });\n    p.\n}\n", 12, 6, {"clone", "map", "reveal"}, set()),
             ]
             sem_reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": tmp.as_uri(), "capabilities": {}}}]
             for idx, (fname, code, line, ch, _, _) in enumerate(sem_cases, start=2):
