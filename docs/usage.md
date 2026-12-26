@@ -543,7 +543,7 @@ Errors in call inputs report the cell location and error category without echoin
 |---|---|
 | `:load path` | If checking, compiling, and loading the `.sal` source or `.salproj` project all succeed, opens a new binding scope from that path and clears breakpoints; subsequent `:reload` uses this path. On failure, keeps the existing source, bindings, and breakpoints. Paths with spaces are entered without quotes. |
 | `:reset` | Clears stored bindings. Keeps the accepted module and breakpoints without re-reading disk changes. |
-| `:own name` | Displays the type and static ownership state of a stored binding. Bindings supported in this mode are `copy`. |
+| `:own name` | Displays the type and static ownership state of a stored binding (`copy` for copyable scalar/text bindings; `owned` or `moved` for `Phi<T>` and other non-`Copy` bindings). |
 | `:{` / `:}` | Place each delimiter on its own line to submit multiple lines as one cell. Group multiple statements in a Salus block `{ ... }`. Reaching EOF before closing discards the cell. |
 
 The program input file's read position persists across `:load` and `:reset`. Multi-line cells are checked as source, with line and column numbers counted from the first line of the cell. These commands are used at the normal prompt; commands available while paused before a call can be viewed with `:help` in the paused state.
