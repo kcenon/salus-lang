@@ -142,11 +142,6 @@ struct UnboxedInfo {
         if (is_unboxed_array(t)) return arrays[t.shape].size;
         return 0;
     }
-    std::size_t align_of(Type t) const {
-        if (is_unboxed_struct(t)) return structs[t.shape].align;
-        if (is_unboxed_array(t)) return arrays[t.shape].align;
-        return 1;
-    }
     std::string val_type(Type t) const {
         if (is_unboxed_struct(t)) return structs[t.shape].llvm_type;
         if (is_unboxed_array(t)) return arrays[t.shape].llvm_type;
