@@ -26,6 +26,7 @@
 | ADR-014 | `compiler/prototype/`를 6개 계층(`frontend`, `typeck`, `mir`, `codegen`, `runtime`, `cli`)으로 분리하고 CMake `OBJECT` 라이브러리 및 표준 `GNUInstallDirs` `install()`/`CPack` 패키징을 도입했습니다. | [ADR-014](adr-014-compiler-layered-modularization.ko.md) · [Issue #525](https://github.com/kcenon/salus-lang/issues/525) |
 | ADR-015 | 중립 `salus::rt::GenSlotTable`을 `runtime/abi/salus_rt_handle_table.hpp`로 추출하고 풀·실행기·DICOM SCP 프로세스 종료 정리와 `salus.pool` RAII `WorkerPool` 역할 재정립을 확정했습니다. | [ADR-015](adr-015-runtime-lifecycle-and-pool-boundary.ko.md) · [런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
 | ADR-016 | 비동기 코루틴 실행을 `CoroTasks`·`Scheduler`·`IoReactor`로, CPU 작업 풀을 `salus_rt_pool_*`로 표준화하고 미연결 `salus_rt_exec_*` C ABI 헤더와 shim을 폐기해 flat C ABI를 9종에서 8종으로 축소했습니다. | [ADR-016](adr-016-async-executor-and-coro-runtime.ko.md) · [런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
+| ADR-017 | AST 인터프리터(`engine_interpreter.cpp`, 4,016 LOC) 호출 지점과 `salus repl` 이관 비용(`MirReplSession` 600~900 LOC + CLI/테스트 전환 400~600 LOC)을 전수 실사하고, 필수 `mir::verify`(`CL-02`)·`CL-62` 갱신 게이트 통과 후 MIR VM 단일화·은퇴를 권고합니다(`제안됨`, 코드 삭제 없음). | [ADR-017](adr-017-execution-engine-consolidation.ko.md) · [04 §4.2](../04-dual-execution.ko.md#42-왜-mir에서-갈라지는가) |
 
 ## 프로젝트 결정의 인덱스
 
