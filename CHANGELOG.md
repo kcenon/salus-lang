@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Language Primitives, Slices & PHI Ownership
+- **Scalar Primitives (`i8`, `i16`, `usize`, `char`) (`#575`)**: Implemented `i8`, `i16`, `usize`, and UTF-8 Unicode scalar `char` literals, checked arithmetic/shifts, lossless vs. lossy casts, surrogate-gap-aware pattern exhaustiveness, C ABI sign/zero-extension attributes, bindgen/LSP support, and paired EN/KO docs across AST, MIR VM, and LLVM native engines.
+- **Zero-Copy Slices (`&[T]`, `&mut [T]`) (`#576`)**: Implemented borrowed array/`Vec`/sub-slice views (`&a[lo..hi]`, `..=`, open bounds, array/`Vec` coercion), in-place non-`Copy` slice reads/writes, return-borrow parameter origin tracking and mutable-slice aliasing checks (`E_BORROW`), 3-engine runtime parity, and paired EN/KO docs.
+- **Non-`Copy` `Phi<T>` & `PatientId` Ownership with Pure `.clone()` (`#577`)**: Enforced move-only ownership for all `Phi<T>` instantiations and `PatientId` (`E_MOVE`), added pure `.clone()` enforcement (`E_PHI` `[CL-72]`), aligned `#[derive(Clone)]`, Class C static checks, REPL, compiler-delegated semantic LSP (`editor_clone_methods`) plus hardened single-file syntax fallback, and synchronized paired EN/KO guides (`safety`, `status`, `cheatsheet`, `usage`, `README`).
+
 ### Safety, Runtime Parity & Tooling Alignment
 - **AST/MIR/LLVM Safety-Class & Primitive Parity**: Enforced pre-typecheck safety profile bans uniformly across AST, MIR, LLVM, and REPL paths alongside Class C static boxed-array/object and heap-clone checks; widened unary `!` / `-` overload resolution to local bindings and structs/enums; aligned unsigned `u8`/`u16`/`u32`/`u64` integer behavior, nested variant pattern binding, and `#[test_only]` / general `type` alias validation across all three engines.
 - **Native Runtime & Adapter Hardening**: Enforced deterministic `atexit` teardown and handle-table cleanup across all six `kcenon` adapter registries, single-process exclusive WAL locking (`SALUS_DB_ERR_LOCKED = -9`) in `salus.db`, and atomic non-overwriting C-STORE SCP conflict rejection (`0xC001`) in `salus.dicom`.
