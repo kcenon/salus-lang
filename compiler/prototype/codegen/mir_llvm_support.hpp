@@ -146,6 +146,7 @@ struct RuntimeUse {
     bool native_main_release = false;
     bool native_main_result_release = false;
     bool release_harden = false;
+    bool release_harden_anti_attach = false;
     bool result_checked = false;
     bool located = false;
     bool timed_open = false;

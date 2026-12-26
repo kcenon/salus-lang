@@ -2944,26 +2944,30 @@ void test_stage4_features() {
                 "true", yes(outside_quote_err.find("[E_SYNTAX]") != std::string::npos));
 
     const auto sync_mir = salus::mir::lower(salus::parse("module u_sync;\nfn main() { io::println(1); }\n"));
-    std::ostringstream sync_dev, sync_rel;
+    std::ostringstream sync_dev, sync_rel, sync_anti;
     salus::mir::emit_llvm(sync_mir, "sync.sal", sync_dev, false, salus::RunOptions{}, false, nullptr, {}, false);
     salus::mir::emit_llvm(sync_mir, "sync.sal", sync_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    salus::mir::emit_llvm(sync_mir, "sync.sal", sync_anti, false, salus::RunOptions{}, false, nullptr, {}, true, true);
     const bool sync_ok =
         sync_dev.str().find("salus_native_main_release") == std::string::npos &&
         sync_dev.str().find("salus_release_harden") == std::string::npos &&
-        sync_rel.str().find("@salus_native_main_release(") != std::string::npos;
+        sync_rel.str().find("@salus_native_main_release(") != std::string::npos &&
+        sync_rel.str().find("salus_release_harden_anti_attach") == std::string::npos;
     table.check("codegen/sync-release-hardening-entry",
-                "release emit_llvm routes sync main through @salus_native_main_release",
+                "release emit_llvm routes sync main through @salus_native_main_release without anti-attach by default",
                 "true", yes(sync_ok));
 
     const auto async_mir = salus::mir::lower(salus::parse("module u_async;\nasync fn main() { io::println(1); }\n"));
-    std::ostringstream async_dev, async_rel;
+    std::ostringstream async_dev, async_rel, async_anti;
     salus::mir::emit_llvm(async_mir, "async.sal", async_dev, false, salus::RunOptions{}, false, nullptr, {}, false);
     salus::mir::emit_llvm(async_mir, "async.sal", async_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    salus::mir::emit_llvm(async_mir, "async.sal", async_anti, false, salus::RunOptions{}, false, nullptr, {}, true, true);
     const bool async_ok =
         async_dev.str().find("@salus_release_harden") == std::string::npos &&
-        async_rel.str().find("@salus_release_harden()") != std::string::npos;
+        async_rel.str().find("@salus_release_harden()") != std::string::npos &&
+        async_rel.str().find("salus_release_harden_anti_attach") == std::string::npos;
     table.check("codegen/async-release-hardening-call",
-                "release emit_llvm emits @salus_release_harden() in async @main and omits it in dev IR",
+                "release emit_llvm emits @salus_release_harden() in async @main without anti-attach by default",
                 "true", yes(async_ok));
 
     const auto async_res_mir = salus::mir::lower(salus::parse(
@@ -2972,18 +2976,28 @@ void test_stage4_features() {
         "    if env::arg_count() < 0 { return Err(Error::OutOfRange(0, 0, 1)); }\n"
         "    return Ok(());\n"
         "}\n"));
-    std::ostringstream async_res_dev, async_res_rel;
+    std::ostringstream async_res_dev, async_res_rel, async_res_anti;
     salus::mir::emit_llvm(async_res_mir, "async_res.sal", async_res_dev, false, salus::RunOptions{}, false, nullptr, {}, false);
     salus::mir::emit_llvm(async_res_mir, "async_res.sal", async_res_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    salus::mir::emit_llvm(async_res_mir, "async_res.sal", async_res_anti, false, salus::RunOptions{}, false, nullptr, {}, true, true);
     const bool async_res_ok =
         async_res_dev.str().find("call i32 @salus_tasks_main_result(") != std::string::npos &&
         async_res_dev.str().find("call i32 @salus_tasks_main_result_release(") == std::string::npos &&
         async_res_dev.str().find("salus_release_harden") == std::string::npos &&
         async_res_rel.str().find("call i32 @salus_tasks_main_result_release(") != std::string::npos &&
-        async_res_rel.str().find("call i32 @salus_tasks_main_result(") == std::string::npos;
+        async_res_rel.str().find("call i32 @salus_tasks_main_result(") == std::string::npos &&
+        async_res_rel.str().find("salus_release_harden_anti_attach") == std::string::npos;
     table.check("codegen/async-result-dev-vs-release-hardening",
-                "dev emit_llvm calls @salus_tasks_main_result without hardening; release calls @salus_tasks_main_result_release",
+                "dev emit_llvm calls @salus_tasks_main_result; release calls @salus_tasks_main_result_release without anti-attach",
                 "true", yes(async_res_ok));
+
+    const bool anti_attach_ok =
+        sync_anti.str().find("call void @salus_release_harden_anti_attach()") != std::string::npos &&
+        async_anti.str().find("call void @salus_release_harden_anti_attach()") != std::string::npos &&
+        async_res_anti.str().find("call void @salus_release_harden_anti_attach()") != std::string::npos;
+    table.check("codegen/release-anti-attach-opt-in",
+                "anti_attach=true emits @salus_release_harden_anti_attach() across sync, async, and async Result release IR",
+                "true", yes(anti_attach_ok));
 }
 
 } // namespace

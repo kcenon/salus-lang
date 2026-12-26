@@ -643,6 +643,105 @@ fn main() {
             self.assertEqual(tr_run.stdout, "done\n")
             self.assertIn("audit:step-ok\n", tr_run.stderr)
 
+    def test_release_anti_attach_flag_is_opt_in(self):
+        cases = (
+            ("sync", self.SAMPLE, "42\n"),
+            (
+                "async",
+                """module async_anti_attach;
+async fn worker() -> i32 { 7 }
+async fn main() {
+    io::println(worker().await);
+}
+""",
+                "7\n",
+            ),
+            (
+                "async_result",
+                """module async_res_anti_attach;
+async fn main() -> Result<void> {
+    if env::arg_count() < 0 { return Err(Error::OutOfRange(0, 0, 1)); }
+    io::println("async-res-ok");
+    return Ok(());
+}
+""",
+                "async-res-ok\n",
+            ),
+        )
+        rt_free_src = """module rt_free_anti_attach;
+fn main() {
+    let x = 1 + 2;
+    let _ = x;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sync_src = root / "sync.sal"
+            sync_src.write_text(self.SAMPLE, encoding="utf-8")
+            rt_free_sal = root / "rt_free.sal"
+            rt_free_sal.write_text(rt_free_src, encoding="utf-8")
+
+            bad_build = subprocess.run(
+                [str(SALUS), "build", "--anti-attach", "-o", str(root / "bad_out"), str(sync_src)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(bad_build.returncode, 2, bad_build.stderr)
+            self.assertIn("--release", bad_build.stderr)
+
+            bad_emit = subprocess.run(
+                [str(SALUS), "emit-llvm", "--anti-attach", str(sync_src)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(bad_emit.returncode, 2, bad_emit.stderr)
+            self.assertIn("--release", bad_emit.stderr)
+
+            bad_nort = subprocess.run(
+                [str(SALUS), "emit-llvm", "--release", "--anti-attach", "--no-salus-runtime", str(rt_free_sal)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(bad_nort.returncode, 2, bad_nort.stderr)
+            self.assertIn("--no-salus-runtime", bad_nort.stderr)
+
+            for name, code, expect_out in cases:
+                with self.subTest(case=name):
+                    src = root / f"{name}.sal"
+                    src.write_text(code, encoding="utf-8")
+
+                    def_ir = subprocess.run(
+                        [str(SALUS), "emit-llvm", "--release", str(src)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(def_ir.returncode, 0, def_ir.stderr)
+                    self.assertNotIn("salus_release_harden_anti_attach", def_ir.stdout)
+
+                    anti_ir = subprocess.run(
+                        [str(SALUS), "emit-llvm", "--release", "--anti-attach", str(src)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(anti_ir.returncode, 0, anti_ir.stderr)
+                    self.assertIn("call void @salus_release_harden_anti_attach()", anti_ir.stdout)
+
+                    def_bin = root / f"{name}_rel"
+                    anti_bin = root / f"{name}_rel_anti"
+                    b_def = subprocess.run(
+                        [str(SALUS), "build", "--release", "-o", str(def_bin), str(src)],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    self.assertEqual(b_def.returncode, 0, b_def.stderr)
+                    b_anti = subprocess.run(
+                        [str(SALUS), "build", "--release", "--anti-attach", "-o", str(anti_bin), str(src)],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    self.assertEqual(b_anti.returncode, 0, b_anti.stderr)
+
+                    r_def = subprocess.run([str(def_bin)], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(r_def.returncode, 0, r_def.stderr)
+                    self.assertEqual(r_def.stdout, expect_out)
+
+                    r_anti = subprocess.run([str(anti_bin)], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(r_anti.returncode, 0, r_anti.stderr)
+                    self.assertEqual(r_anti.stdout, expect_out)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():

@@ -149,6 +149,7 @@ struct Context {
     bool repl = false;
     bool skip_identity_finite_check = false;
     bool release = false;
+    bool anti_attach = false;
     DwarfBuilder* dwarf = nullptr;
     bool c_abi_ext = true;
 
@@ -5411,6 +5412,10 @@ void emit_release_main(const Context& ctx, bool result, std::ostream& out) {
         runtime.live_set_args = true;
         out << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
     }
+    if (ctx.release && ctx.anti_attach) {
+        runtime.release_harden_anti_attach = true;
+        out << "  call void @salus_release_harden_anti_attach()\n";
+    }
     out << "  %status = call i32 @salus_native_main" << (module.result_main ? "_result" : "")
         << "_release(i32 %argc, ptr %argv, ptr " << kEntryThunk << ")\n";
     out << "  ret i32 %status\n}\n";
@@ -5690,6 +5695,10 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
                 << "  br i1 %allowed, label %run, label %refused\n"
                 << "refused:\n  ret i32 2\nrun:\n";
         }
+        if (ctx.release && ctx.anti_attach) {
+            runtime.release_harden_anti_attach = true;
+            out << "  call void @salus_release_harden_anti_attach()\n";
+        }
         out << "  call void @salus_coro_register_entry(ptr @salus.entry.coro_new, ptr " << entry_poll
             << ", ptr @salus.entry.coro_result)\n";
         out << "  %status = call i32 "
@@ -5760,6 +5769,10 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
     if (ctx.release) {
         runtime.release_harden = true;
         out << "  call void @salus_release_harden()\n";
+        if (ctx.anti_attach) {
+            runtime.release_harden_anti_attach = true;
+            out << "  call void @salus_release_harden_anti_attach()\n";
+        }
     }
     out << "  call void @salus_coro_register_entry(ptr @salus.entry.coro_new, ptr " << entry_poll
         << ", ptr @salus.entry.coro_result)\n";
@@ -5773,7 +5786,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
 
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir, bool hits,
                const RunOptions& options, bool sanitize_native, const NativeRecording* recording,
-               const std::string& target_triple, bool release) {
+               const std::string& target_triple, bool release, bool anti_attach) {
     validate_target_triple(target_triple);
     if (module.entry >= module.functions.size()) {
         invalid("module has no entry function");
@@ -5890,8 +5903,8 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     const bool use_c_abi_ext = target_uses_c_abi_ext(target_triple);
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead, suspendable, unboxed,
                           sanitize_native ? " sanitize_address" : "", false,
-                          self_contained && !explicit_nonfinite, release, dwarf ? &*dwarf : nullptr,
-                          use_c_abi_ext};
+                          self_contained && !explicit_nonfinite, release, release && anti_attach,
+                          dwarf ? &*dwarf : nullptr, use_c_abi_ext};
 
     std::ostringstream frame_types;
     std::ostringstream body;
@@ -6054,8 +6067,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const std::string_view sanitize = sanitize_native ? " sanitize_address" : "";
     const UnboxedInfo unboxed = compute_unboxed_info(module, true, true);
     const Context context{module, entry, false, true, true, pool, runtime, ahead, suspendable, unboxed,
-                          sanitize_native ? " sanitize_address uwtable" : " uwtable", true, false, false, nullptr,
-                          target_uses_c_abi_ext("")};
+                          sanitize_native ? " sanitize_address uwtable" : " uwtable", true, false, false, false,
+                          nullptr, target_uses_c_abi_ext("")};
     std::ostringstream body;
     const auto value_type = [&](Type type) {
         while (is_array(type)) type = shape_of(module, type).element;
