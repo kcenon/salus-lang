@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cerrno>
@@ -18,6 +19,7 @@
 #include <locale.h>
 #include <mutex>
 #include <sstream>
+#include <utility>
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/file.h>
@@ -116,6 +118,8 @@ std::string audit_line(std::string_view label) {
 }
 
 namespace {
+
+std::atomic<bool> g_release_audit_required{false};
 
 std::mutex& audit_sink_mutex() {
     static std::mutex* mu = new std::mutex();
@@ -246,6 +250,45 @@ bool write_fd_all(int fd, std::string_view data, std::string& err) {
     }
     return true;
 }
+
+std::pair<std::int64_t, std::int64_t> stat_mtime(const struct stat& st) noexcept {
+#if defined(__APPLE__)
+    return {static_cast<std::int64_t>(st.st_mtimespec.tv_sec),
+            static_cast<std::int64_t>(st.st_mtimespec.tv_nsec)};
+#else
+    return {static_cast<std::int64_t>(st.st_mtim.tv_sec),
+            static_cast<std::int64_t>(st.st_mtim.tv_nsec)};
+#endif
+}
+
+struct AuditSinkCache {
+    bool valid = false;
+    std::string path;
+    dev_t dev = 0;
+    ino_t ino = 0;
+    off_t size = 0;
+    std::int64_t mtime_sec = 0;
+    std::int64_t mtime_nsec = 0;
+    std::uint64_t next_seq = 1;
+    std::string prev_hex;
+
+    void reset() {
+        valid = false;
+        path.clear();
+        dev = 0;
+        ino = 0;
+        size = 0;
+        mtime_sec = 0;
+        mtime_nsec = 0;
+        next_seq = 1;
+        prev_hex.clear();
+    }
+};
+
+AuditSinkCache& audit_sink_cache() {
+    static AuditSinkCache* cache = new AuditSinkCache();
+    return *cache;
+}
 #endif
 
 } // namespace
@@ -279,15 +322,32 @@ const char* validate_phi_reveal_reason(std::string_view reason) {
     return nullptr;
 }
 
+void set_release_audit_required(bool required) noexcept {
+    g_release_audit_required.store(required, std::memory_order_release);
+}
+
+bool release_audit_required() noexcept {
+    return g_release_audit_required.load(std::memory_order_acquire);
+}
+
 bool write_structured_audit_sink(std::string_view event_kind, std::string_view detail, std::string* error) {
-    const char* path = std::getenv("SALUS_AUDIT_LOG");
-    if (!path || *path == '\0') return true;
     const auto fail_sink = [&](std::string msg) {
         if (error) *error = std::move(msg);
         return false;
     };
+    const char* env_req = std::getenv("SALUS_AUDIT_REQUIRED");
+    const bool require_sink =
+        (event_kind == "phi_reveal") &&
+        (release_audit_required() || (env_req && std::string_view(env_req) == "1"));
+    const char* path = std::getenv("SALUS_AUDIT_LOG");
+    if (!path || *path == '\0') {
+        if (require_sink) {
+            return fail_sink(
+                "Phi.reveal() requires SALUS_AUDIT_LOG to be set in --release or SALUS_AUDIT_REQUIRED=1 mode [CL-10]");
+        }
+        return true;
+    }
 #if defined(_WIN32)
-    (void)event_kind;
     (void)detail;
     return fail_sink("SALUS_AUDIT_LOG requires a POSIX host");
 #else
@@ -331,13 +391,28 @@ bool write_structured_audit_sink(std::string_view event_kind, std::string_view d
         (void)::fchmod(guard.fd, 0600);
     }
 
-    std::string existing;
-    std::string err;
-    if (!read_fd_all(guard.fd, existing, err)) return fail_sink(std::move(err));
+    AuditSinkCache& cache = audit_sink_cache();
+    const auto [mt_sec, mt_nsec] = stat_mtime(st);
+    const bool cache_hit = cache.valid &&
+        cache.path == path &&
+        cache.dev == st.st_dev &&
+        cache.ino == st.st_ino &&
+        cache.size == st.st_size &&
+        cache.mtime_sec == mt_sec &&
+        cache.mtime_nsec == mt_nsec;
 
     std::uint64_t next_seq = 1;
     std::string prev_hex;
-    if (!verify_audit_chain(existing, next_seq, prev_hex, err)) return fail_sink(std::move(err));
+    std::string err;
+    if (cache_hit) {
+        next_seq = cache.next_seq;
+        prev_hex = cache.prev_hex;
+    } else {
+        cache.reset();
+        std::string existing;
+        if (!read_fd_all(guard.fd, existing, err)) return fail_sink(std::move(err));
+        if (!verify_audit_chain(existing, next_seq, prev_hex, err)) return fail_sink(std::move(err));
+    }
 
     std::string record = "{\"seq\":" + std::to_string(next_seq) + ",\"event\":\"";
     append_json_escaped(record, event_kind);
@@ -352,7 +427,26 @@ bool write_structured_audit_sink(std::string_view event_kind, std::string_view d
     record += hash;
     record += "\"}\n";
 
-    if (!write_fd_all(guard.fd, record, err)) return fail_sink(std::move(err));
+    if (!write_fd_all(guard.fd, record, err)) {
+        cache.reset();
+        return fail_sink(std::move(err));
+    }
+
+    struct stat after_st{};
+    if (::fstat(guard.fd, &after_st) == 0) {
+        const auto [after_sec, after_nsec] = stat_mtime(after_st);
+        cache.valid = true;
+        cache.path = path;
+        cache.dev = after_st.st_dev;
+        cache.ino = after_st.st_ino;
+        cache.size = after_st.st_size;
+        cache.mtime_sec = after_sec;
+        cache.mtime_nsec = after_nsec;
+        cache.next_seq = next_seq + 1;
+        cache.prev_hex = hash;
+    } else {
+        cache.reset();
+    }
     return true;
 #endif
 }

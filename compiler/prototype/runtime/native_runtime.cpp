@@ -161,14 +161,14 @@ const char* salus_audit_event(const char* kind, const char* text, std::int64_t s
     const std::string_view kind_sv = kind ? std::string_view(kind) : std::string_view("trace_audit");
     const std::string_view text_sv =
         size == 0 ? std::string_view{} : std::string_view(text, static_cast<std::size_t>(size));
-    std::cout.flush();
-    std::cerr << salus::audit_line(text_sv);
-    std::cerr.flush();
     std::string sink_err;
     if (!salus::write_structured_audit_sink(kind_sv, text_sv, &sink_err)) {
         last_error = std::move(sink_err);
         return last_error.c_str();
     }
+    std::cout.flush();
+    std::cerr << salus::audit_line(text_sv);
+    std::cerr.flush();
     return nullptr;
 }
 
@@ -200,6 +200,7 @@ static bool reject_release_recording_args(int argc, const char* const* argv) {
 }
 
 void salus_release_harden() {
+    salus::set_release_audit_required(true);
 #ifndef _WIN32
     struct rlimit rl{0, 0};
     (void)::setrlimit(RLIMIT_CORE, &rl);
