@@ -2111,6 +2111,50 @@ inline bool is_owned_completion_type(const salus::detail::Type& type) {
            cur->kind == Kind::Terminal || cur->kind == Kind::StrMap;
 }
 
+inline bool is_cloneable_completion_type(const salus::detail::Type& type, const salus::Program& prog,
+                                         const salus::detail::Analysis& analysis, int depth = 0) {
+    using salus::detail::Kind;
+    using salus::detail::StructInfo;
+    if (depth > 8) return false;
+    if (type.kind == Kind::PatientId) return true;
+    if (type.kind == Kind::Phi) {
+        return !type.element || is_cloneable_completion_type(*type.element, prog, analysis, depth + 1);
+    }
+    if (!is_owned_completion_type(type) || type.owned_text) return true;
+    if (type.kind == Kind::Struct && type.structure) {
+        const StructInfo* st = type.structure;
+        if (st->arc) return true;
+        if (st->vector_element) {
+            return is_cloneable_completion_type(*st->vector_element, prog, analysis, depth + 1);
+        }
+        if (st->optional && !st->variants.empty() && !st->variants.front().fields.empty()) {
+            return is_cloneable_completion_type(st->variants.front().fields.front(), prog, analysis, depth + 1);
+        }
+        auto has_sync_clone = [](const salus::Function* fn) {
+            return fn && fn->has_receiver() && fn->borrowed_receiver() && !fn->mutable_receiver() &&
+                   fn->params.size() == 1 && !fn->is_async &&
+                   (fn->name == "clone" || fn->name.ends_with("::clone"));
+        };
+        if (const auto mit = analysis.impl_methods.find(st); mit != analysis.impl_methods.end()) {
+            if (std::ranges::any_of(mit->second, has_sync_clone)) return true;
+        }
+        if (st->type_argument && st->decl) {
+            for (const auto& [impl_st, methods] : analysis.impl_methods) {
+                if (impl_st && impl_st->decl == st->decl && std::ranges::any_of(methods, has_sync_clone)) {
+                    return true;
+                }
+            }
+        }
+        if (st->decl) {
+            const std::string target = st->decl->name + "::clone";
+            for (const auto& fn : prog.functions) {
+                if (fn.pos.file == st->decl->pos.file && fn.name == target && has_sync_clone(&fn)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 template <class PushFn>
 void emit_member_completions_for_type(const salus::detail::Type& type, const salus::Program& prog,
                                       const salus::detail::Analysis& analysis, const PushFn& push, int depth = 0) {
@@ -2226,7 +2270,9 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("reveal", 2, "fn reveal(self, reason: str)");
             push("map", 2, "fn map(self, f) -> Phi");
         }
-        push("clone", 2, "fn clone(&self) -> Self");
+        if (!type.element || is_cloneable_completion_type(*type.element, prog, analysis)) {
+            push("clone", 2, "fn clone(&self) -> Self");
+        }
         break;
     case Kind::PatientId:
         push("clone", 2, "fn clone(&self) -> PatientId");
@@ -2291,6 +2337,129 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
     }
 }
 
+inline std::string_view trim_completion_view(std::string_view s) {
+    while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
+    while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
+    return s;
+}
+
+inline std::size_t find_top_level_semicolon(std::string_view text) {
+    int angle = 0;
+    int bracket = 0;
+    int paren = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (ch == '<') ++angle;
+        else if (ch == '>' && !(i > 0 && text[i - 1] == '-') && angle > 0) --angle;
+        else if (ch == '[') ++bracket;
+        else if (ch == ']' && bracket > 0) --bracket;
+        else if (ch == '(') ++paren;
+        else if (ch == ')' && paren > 0) --paren;
+        else if (ch == ';' && angle == 0 && bracket == 0 && paren == 0) return i;
+    }
+    return std::string_view::npos;
+}
+
+inline bool is_copy_syntax_type(std::string_view raw, int depth = 0) {
+    if (depth > 8) return false;
+    const std::string_view s = trim_completion_view(raw);
+    if (s.empty()) return false;
+    if (s.starts_with("&mut ")) return false;
+    if (s.starts_with('&') || s.starts_with("*const ") || s.starts_with("*mut ")) return true;
+    if (s.starts_with('[') && s.ends_with(']') && s.size() >= 2) {
+        const std::string_view inner = s.substr(1, s.size() - 2);
+        const std::size_t semi = find_top_level_semicolon(inner);
+        if (semi == std::string_view::npos) return false;
+        return is_copy_syntax_type(inner.substr(0, semi), depth + 1);
+    }
+    if (s.starts_with('(') && s.ends_with(')') && s.size() >= 2) {
+        const std::string_view inner = trim_completion_view(s.substr(1, s.size() - 2));
+        if (inner.empty()) return true;
+        int angle = 0;
+        int bracket = 0;
+        int paren = 0;
+        std::size_t start = 0;
+        for (std::size_t i = 0; i <= inner.size(); ++i) {
+            if (i == inner.size() || (inner[i] == ',' && angle == 0 && bracket == 0 && paren == 0)) {
+                const std::string_view part = trim_completion_view(inner.substr(start, i - start));
+                if (!part.empty() && !is_copy_syntax_type(part, depth + 1)) return false;
+                start = i + 1;
+            } else {
+                const char ch = inner[i];
+                if (ch == '<') ++angle;
+                else if (ch == '>' && !(i > 0 && inner[i - 1] == '-') && angle > 0) --angle;
+                else if (ch == '[') ++bracket;
+                else if (ch == ']' && bracket > 0) --bracket;
+                else if (ch == '(') ++paren;
+                else if (ch == ')' && paren > 0) --paren;
+            }
+        }
+        return true;
+    }
+    static constexpr std::string_view kCopyNames[] = {
+        "i8",   "i16",        "i32",          "i64",           "u8",         "u16",       "u32",
+        "u64",  "usize",      "f32",          "f64",           "bool",       "char",      "str",
+        "void", "Duration",   "RoundingMode", "task::Priority","LoincCode",  "SnomedCode","AtomicI32",
+    };
+    for (const auto name : kCopyNames) {
+        if (s == name) return true;
+    }
+    static constexpr std::string_view kCopyPrefixes[] = {
+        "f64[", "f32[", "i32[", "i64[", "Code<", "Kcd<", "Point3<", "Affine<", "Range<",
+    };
+    for (const auto prefix : kCopyPrefixes) {
+        if (s.starts_with(prefix)) return true;
+    }
+    return false;
+}
+
+inline bool is_cloneable_syntax_type(std::string_view raw, const salus::Program& prog, int depth = 0) {
+    if (depth > 8) return false;
+    const std::string_view s = trim_completion_view(raw);
+    if (s.empty()) return false;
+    if (is_copy_syntax_type(s, depth)) return true;
+    if (s == "PatientId" || s == "String" || (s.starts_with("Arc<") && s.ends_with('>'))) return true;
+    if (s.starts_with("Phi<") && s.ends_with('>') && s.size() > 5) {
+        return is_cloneable_syntax_type(s.substr(4, s.size() - 5), prog, depth + 1);
+    }
+    if (s.starts_with("Vec<") && s.ends_with('>') && s.size() > 5) {
+        return is_cloneable_syntax_type(s.substr(4, s.size() - 5), prog, depth + 1);
+    }
+    if (s.starts_with("Option<") && s.ends_with('>') && s.size() > 8) {
+        return is_cloneable_syntax_type(s.substr(7, s.size() - 8), prog, depth + 1);
+    }
+    if (s.ends_with('?') && s.size() > 1) {
+        return is_cloneable_syntax_type(s.substr(0, s.size() - 1), prog, depth + 1);
+    }
+    static constexpr std::string_view kNonCloneSyntaxPrefixes[] = {
+        "[", "(", "Cell<", "Mutex<", "RwLock<", "Channel<", "Result<",
+    };
+    for (const auto prefix : kNonCloneSyntaxPrefixes) {
+        if (s.starts_with(prefix)) return false;
+    }
+    const std::size_t lt = s.find('<');
+    const std::string_view base_name = trim_completion_view(lt == std::string_view::npos ? s : s.substr(0, lt));
+    if (base_name.empty()) return false;
+    const std::string direct_target = std::string(base_name) + "::clone";
+    auto is_sync_clone_fn = [](const salus::Function& fn) {
+        return fn.has_receiver() && fn.borrowed_receiver() && !fn.mutable_receiver() &&
+               fn.params.size() == 1 && !fn.is_async;
+    };
+    for (const auto& fn : prog.functions) {
+        if (fn.name == direct_target && is_sync_clone_fn(fn)) return true;
+    }
+    for (const auto& impl_decl : prog.impls) {
+        if (impl_decl.target_type != base_name) continue;
+        if (std::ranges::find(impl_decl.method_names, "clone") == impl_decl.method_names.end()) continue;
+        for (const auto& fn : prog.functions) {
+            if (fn.pos.file == impl_decl.pos.file && fn.name.ends_with("::clone") && is_sync_clone_fn(fn)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 template <class PushFn>
 void emit_completions_from_syntax_fallback(const std::string& text, std::string_view recv_text, int target_line,
                                            const PushFn& push) {
@@ -2333,28 +2502,20 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
             }
             return;
         }
-        auto is_owned_fallback_elem = [](std::string_view elem) {
-            while (!elem.empty() && elem.front() == ' ') elem.remove_prefix(1);
-            while (!elem.empty() && elem.back() == ' ') elem.remove_suffix(1);
-            return elem.starts_with("Phi<") || elem == "Phi" || elem == "PatientId" ||
-                   elem == "String" || elem.starts_with("Vec<") ||
-                   elem.starts_with("Option<") || elem.starts_with("Result<") ||
-                   elem.starts_with("Arc<") || elem.starts_with("Cell<");
-        };
-        if (base.starts_with('[') && base.ends_with(']')) {
+        if (base.starts_with('[') && base.ends_with(']') && base.size() >= 2) {
             const std::string_view inner = base.substr(1, base.size() - 2);
-            const std::size_t semi = inner.find(';');
+            const std::size_t semi = find_top_level_semicolon(inner);
             if (semi == std::string_view::npos) {
                 push("len", 2, "Slice method");
                 push("is_empty", 2, "Slice method");
-                if (!is_owned_fallback_elem(inner)) {
+                if (is_copy_syntax_type(inner)) {
                     for (const char* m : {"get", "first", "last"}) {
                         push(m, 2, "Slice method");
                     }
                 }
             } else {
                 push("len", 2, "fn len(&self) -> i32");
-                if (!is_owned_fallback_elem(inner.substr(0, semi))) {
+                if (is_copy_syntax_type(inner.substr(0, semi))) {
                     push("clone", 2, "fn clone(&self) -> " + std::string(base));
                 }
             }
@@ -2377,7 +2538,10 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
                 push("reveal", 2, "fn reveal(self, reason: str)");
                 push("map", 2, "fn map(self, f) -> Phi");
             }
-            push("clone", 2, "fn clone(&self) -> Self");
+            if (base == "Phi" || (base.ends_with('>') && base.size() > 5 &&
+                                  is_cloneable_syntax_type(base.substr(4, base.size() - 5), prog))) {
+                push("clone", 2, "fn clone(&self) -> Self");
+            }
             return;
         }
         if (base == "PatientId") {

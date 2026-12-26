@@ -700,6 +700,47 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             self.assertNotEqual(r_priv.returncode, 0)
             self.assertIn("[E_MODULE_PRIVATE]", r_priv.stderr)
 
+            # Public concept-impl `.clone()` works across modules while non-exported foreign `.clone()` fails above.
+            pub_dir = tmp / "cross_concept_clone"
+            pub_dir.mkdir()
+            (pub_dir / "clone_iface.sal").write_text(
+                """
+                module clone_iface;
+                export concept Clonable {
+                    type Cloned;
+                    fn clone(&self) -> Self::Cloned;
+                }
+                export struct PublicWrap {
+                    val: i32;
+                }
+                impl Clonable for PublicWrap {
+                    type Cloned = PublicWrap;
+                    fn clone(&self) -> Self::Cloned { PublicWrap { val: self.val } }
+                }
+                export fn make_pub(v: i32) -> Phi<PublicWrap> {
+                    Phi::new(PublicWrap { val: v })
+                }
+                export fn read_val(w: PublicWrap) -> i32 { w.val }
+                """,
+                encoding="utf-8",
+            )
+            pub_main = pub_dir / "main.sal"
+            pub_main.write_text(
+                """
+                module main;
+                import clone_iface;
+                fn main() {
+                    let p = clone_iface::make_pub(9);
+                    let q = p.clone();
+                    io::println(clone_iface::read_val(p.reveal("pub-a")) + clone_iface::read_val(q.reveal("pub-b")));
+                }
+                """,
+                encoding="utf-8",
+            )
+            r_pub = self.run_salus("run", str(pub_main))
+            self.assertEqual(r_pub.returncode, 0, r_pub.stderr)
+            self.assertEqual(r_pub.stdout, "18\n")
+
     def test_phi_class_c_static_no_alloc(self):
         ok_code = """
         #![safety_class(C)]
@@ -1002,14 +1043,6 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                         ImpureBox::<T> { val: self.val.clone() }
                     }
                 }
-                fn prime_generic_cache() -> Result<_> {
-                    let b = ImpureBox::<i32> { val: 1 };
-                    let _ = b.clone();
-                    Result::Ok(1)
-                }
-                export fn make_impure_box(v: i32) -> ImpureBox<i32> {
-                    ImpureBox::<i32> { val: v }
-                }
                 export fn make_impure_phi(v: i32) -> Phi<ImpureBox<i32>> {
                     Phi::new(ImpureBox::<i32> { val: v })
                 }
@@ -1101,7 +1134,24 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             path = tmp / "lsp_phi.sal"
             src = (
                 "module lsp_phi;\n"
-                "fn check_phi(p_str: Phi<str>, p_int: Phi<i32>, bphi: &Phi<str>, pid: PatientId, bpid: &PatientId, arr: [Phi<i32>; 2], sl: &[Phi<i32>]) {\n"
+                "struct NonClone { x: i32; }\n"
+                "struct Record { x: i32; fn clone(&self) -> Record { Record { x: self.x } } }\n"
+                "fn check_phi(\n"
+                "    p_str: Phi<str>,\n"
+                "    p_int: Phi<i32>,\n"
+                "    bphi: &Phi<str>,\n"
+                "    pid: PatientId,\n"
+                "    bpid: &PatientId,\n"
+                "    arr: [Phi<i32>; 2],\n"
+                "    sl: &[Phi<i32>],\n"
+                "    nested_arr: [[Phi<i32>; 2]; 2],\n"
+                "    nested_copy_arr: [[i32; 2]; 2],\n"
+                "    nested_sl: &[[PatientId; 2]],\n"
+                "    rec_sl: &[Record],\n"
+                "    copy_sl: &[i32],\n"
+                "    p_nc: Phi<NonClone>,\n"
+                "    bp_nc: &Phi<NonClone>\n"
+                ") {\n"
                 "    p_str.\n"
                 "    p_int.\n"
                 "    bphi.\n"
@@ -1109,6 +1159,13 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    bpid.\n"
                 "    arr.\n"
                 "    sl.\n"
+                "    nested_arr.\n"
+                "    nested_copy_arr.\n"
+                "    nested_sl.\n"
+                "    rec_sl.\n"
+                "    copy_sl.\n"
+                "    p_nc.\n"
+                "    bp_nc.\n"
                 "}\n"
             )
             path.write_text(src, encoding="utf-8")
@@ -1120,118 +1177,71 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                     "method": "textDocument/didOpen",
                     "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": src}},
                 },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 2, "character": 10}},
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 3, "character": 10}},
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 4,
-                    "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 4, "character": 9}},
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 5,
-                    "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": 8}},
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 6,
-                    "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 6, "character": 9}},
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 7,
-                    "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 7, "character": 8}},
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 8,
-                    "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": uri}, "position": {"line": 8, "character": 7}},
-                },
-                {"jsonrpc": "2.0", "id": 9, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 19, "character": 10}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 20, "character": 10}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 21, "character": 9}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 22, "character": 8}}},
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 23, "character": 9}}},
+                {"jsonrpc": "2.0", "id": 7, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 24, "character": 8}}},
+                {"jsonrpc": "2.0", "id": 8, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 25, "character": 7}}},
+                {"jsonrpc": "2.0", "id": 9, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 26, "character": 15}}},
+                {"jsonrpc": "2.0", "id": 10, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 27, "character": 20}}},
+                {"jsonrpc": "2.0", "id": 11, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 28, "character": 14}}},
+                {"jsonrpc": "2.0", "id": 12, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 29, "character": 11}}},
+                {"jsonrpc": "2.0", "id": 13, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 30, "character": 12}}},
+                {"jsonrpc": "2.0", "id": 14, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 31, "character": 9}}},
+                {"jsonrpc": "2.0", "id": 15, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 32, "character": 10}}},
+                {"jsonrpc": "2.0", "id": 16, "method": "shutdown", "params": None},
                 {"jsonrpc": "2.0", "method": "exit", "params": None},
             ]
             res = self.run_salus("lsp", input_data=b"".join(_lsp_frame(m) for m in reqs))
             self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", errors="replace"))
             by_id = {m["id"]: m["result"] for m in _read_lsp_messages(res.stdout) if "id" in m}
 
-            for req_id in (2, 3):
-                items = by_id[req_id]["items"] if isinstance(by_id[req_id], dict) else by_id[req_id]
-                labels = {item["label"] for item in items}
-                self.assertEqual(labels, {"clone", "map", "reveal"}, f"id={req_id}: {labels}")
-            bphi_items = by_id[4]["items"] if isinstance(by_id[4], dict) else by_id[4]
-            self.assertEqual({item["label"] for item in bphi_items}, {"clone"})
-            for req_id in (5, 6):
-                items = by_id[req_id]["items"] if isinstance(by_id[req_id], dict) else by_id[req_id]
-                labels = {item["label"] for item in items}
-                self.assertIn("clone", labels, f"id={req_id}: {labels}")
-            arr_items = by_id[7]["items"] if isinstance(by_id[7], dict) else by_id[7]
-            self.assertEqual({item["label"] for item in arr_items}, {"len"})
-            sl_items = by_id[8]["items"] if isinstance(by_id[8], dict) else by_id[8]
-            self.assertEqual({item["label"] for item in sl_items}, {"len", "is_empty"})
+            def labels_of(result):
+                items = result["items"] if isinstance(result, dict) else result
+                return {item["label"] for item in items}
 
-            sem_path = tmp / "lsp_phi_semantic.sal"
-            sem_src = (
-                "module lsp_phi_semantic;\n"
-                "fn f(sl: &[Phi<i32>]) {\n"
-                "    var arr: [Phi<i32>; 2] = [Phi::new(1), Phi::new(2)];\n"
-                "    arr.\n"
-                "}\n"
-            )
-            sem_path.write_text(sem_src, encoding="utf-8")
-            sem_uri = sem_path.as_uri()
-            sem_sl_path = tmp / "lsp_slice_semantic.sal"
-            sem_sl_src = "module lsp_slice_semantic;\nfn f(sl: &[Phi<i32>]) {\n    sl.\n}\n"
-            sem_sl_path.write_text(sem_sl_src, encoding="utf-8")
-            sem_sl_uri = sem_sl_path.as_uri()
-            sem_reqs = [
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": tmp.as_uri(), "capabilities": {}}},
-                {
-                    "jsonrpc": "2.0",
-                    "method": "textDocument/didOpen",
-                    "params": {"textDocument": {"uri": sem_uri, "languageId": "salus", "version": 1, "text": sem_src}},
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": sem_uri}, "position": {"line": 3, "character": 8}},
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "method": "textDocument/didOpen",
-                    "params": {"textDocument": {"uri": sem_sl_uri, "languageId": "salus", "version": 1, "text": sem_sl_src}},
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "textDocument/completion",
-                    "params": {"textDocument": {"uri": sem_sl_uri}, "position": {"line": 2, "character": 7}},
-                },
-                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
-                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            self.assertEqual(labels_of(by_id[2]), {"clone", "map", "reveal"})
+            self.assertEqual(labels_of(by_id[3]), {"clone", "map", "reveal"})
+            self.assertEqual(labels_of(by_id[4]), {"clone"})
+            self.assertIn("clone", labels_of(by_id[5]))
+            self.assertIn("clone", labels_of(by_id[6]))
+            self.assertEqual(labels_of(by_id[7]), {"len"})
+            self.assertEqual(labels_of(by_id[8]), {"len", "is_empty"})
+            self.assertEqual(labels_of(by_id[9]), {"len"})
+            self.assertEqual(labels_of(by_id[10]), {"len", "clone"})
+            self.assertEqual(labels_of(by_id[11]), {"len", "is_empty"})
+            self.assertEqual(labels_of(by_id[12]), {"len", "is_empty"})
+            self.assertEqual(labels_of(by_id[13]), {"len", "is_empty", "get", "first", "last"})
+            self.assertEqual(labels_of(by_id[14]), {"map", "reveal"})
+            self.assertEqual(labels_of(by_id[15]), set())
+
+            sem_cases = [
+                ("sem_arr.sal", "module sem_arr;\nfn f() {\n    var arr: [Phi<i32>; 2] = [Phi::new(1), Phi::new(2)];\n    arr.\n}\n", 3, 8, {"len"}),
+                ("sem_nested_arr.sal", "module sem_nested_arr;\nfn f(na: [[Phi<i32>; 2]; 2]) {\n    na.\n}\n", 2, 7, {"len"}),
+                ("sem_nested_copy.sal", "module sem_nested_copy;\nfn f(nca: [[i32; 2]; 2]) {\n    nca.\n}\n", 2, 8, {"len", "clone"}),
+                ("sem_sl.sal", "module sem_sl;\nfn f(sl: &[Phi<i32>]) {\n    sl.\n}\n", 2, 7, {"len", "is_empty"}),
+                ("sem_rec_sl.sal", "module sem_rec_sl;\nstruct Record { x: i32; }\nfn f(rsl: &[Record]) {\n    rsl.\n}\n", 3, 8, {"len", "is_empty"}),
+                ("sem_copy_sl.sal", "module sem_copy_sl;\nfn f(csl: &[i32]) {\n    csl.\n}\n", 2, 8, {"len", "is_empty", "get", "first", "last"}),
+                ("sem_pnc.sal", "module sem_pnc;\nstruct NonClone { x: i32; }\nfn f(p: Phi<NonClone>) {\n    p.\n}\n", 3, 6, {"map", "reveal"}),
+                ("sem_bpnc.sal", "module sem_bpnc;\nstruct NonClone { x: i32; }\nfn f(bp: &Phi<NonClone>) {\n    bp.\n}\n", 3, 7, set()),
+                ("sem_cloned.sal", "module sem_cloned;\n#[derive(Clone)]\nstruct CloneRec { x: i32; }\nfn f(p: Phi<CloneRec>) {\n    p.\n}\n", 4, 6, {"clone", "map", "reveal"}),
             ]
+            sem_reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": tmp.as_uri(), "capabilities": {}}}]
+            for idx, (fname, code, line, ch, _) in enumerate(sem_cases, start=2):
+                p = tmp / fname
+                p.write_text(code, encoding="utf-8")
+                u = p.as_uri()
+                sem_reqs.append({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": u, "languageId": "salus", "version": 1, "text": code}}})
+                sem_reqs.append({"jsonrpc": "2.0", "id": idx, "method": "textDocument/completion", "params": {"textDocument": {"uri": u}, "position": {"line": line, "character": ch}}})
+            sem_reqs.append({"jsonrpc": "2.0", "id": 100, "method": "shutdown", "params": None})
+            sem_reqs.append({"jsonrpc": "2.0", "method": "exit", "params": None})
             sem_res = self.run_salus("lsp", input_data=b"".join(_lsp_frame(m) for m in sem_reqs))
             self.assertEqual(sem_res.returncode, 0, sem_res.stderr.decode("utf-8", errors="replace"))
             sem_by_id = {m["id"]: m["result"] for m in _read_lsp_messages(sem_res.stdout) if "id" in m}
-            sem_arr = sem_by_id[2]["items"] if isinstance(sem_by_id[2], dict) else sem_by_id[2]
-            self.assertEqual({item["label"] for item in sem_arr}, {"len"})
-            sem_sl = sem_by_id[3]["items"] if isinstance(sem_by_id[3], dict) else sem_by_id[3]
-            self.assertEqual({item["label"] for item in sem_sl}, {"len", "is_empty"})
+            for idx, (fname, _, _, _, want) in enumerate(sem_cases, start=2):
+                self.assertEqual(labels_of(sem_by_id[idx]), want, fname)
 
 
 if __name__ == "__main__":
