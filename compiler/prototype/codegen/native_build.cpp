@@ -177,6 +177,30 @@ std::string abi_headers_digest(const fs::path& stdlib_root) {
     return manifest.empty() ? std::string{} : replay::source_digest(manifest);
 }
 
+std::string stdlib_shims_digest(const fs::path& stdlib_dir) {
+    std::error_code ec;
+    if (!fs::is_directory(stdlib_dir, ec) || ec) return {};
+    std::vector<fs::path> sources;
+    for (const auto& entry : fs::directory_iterator(stdlib_dir, ec)) {
+        if (entry.is_regular_file(ec)) {
+            const auto ext = entry.path().extension();
+            if (ext == ".c" || ext == ".h") sources.push_back(entry.path());
+        }
+        ec.clear();
+    }
+    std::sort(sources.begin(), sources.end());
+    std::string manifest;
+    for (const auto& src : sources) {
+        if (const auto content = cli::read_file(src.string())) {
+            manifest += src.filename().string();
+            manifest.push_back('\0');
+            manifest += replay::source_digest(*content);
+            manifest.push_back('\n');
+        }
+    }
+    return manifest.empty() ? std::string{} : replay::source_digest(manifest);
+}
+
 std::string resolve_tool_identity(const std::string& tool) {
     fs::path resolved;
     std::error_code ec;
@@ -1256,6 +1280,7 @@ void build_native(const Module& module, const std::string& source, const std::st
             }
         const fs::path stdlib_dir = *stdlib_root / "stdlib" / "salus";
         const std::string abi_digest = abi_headers_digest(*stdlib_root);
+        const std::string shims_digest = stdlib_shims_digest(stdlib_dir);
         auto maybe_add_shim = [&](const char* domain, const char* shim_name, const char* alt_name,
                                   const char* kcenon_archive, const char* obj_name,
                                   bool needs_sqlite, bool needs_openssl) {
@@ -1271,7 +1296,7 @@ void build_native(const Module& module, const std::string& source, const std::st
             std::string key_material = std::string(shim_name) + "|" + effective_cc_id + "|" + target_triple + "|" +
                                        sysroot + "|" + (release ? "R3" : "D") + "|" +
                                        (sanitize_native ? "1" : "0") + "|" + openssl_prefix + "|" +
-                                       abi_digest;
+                                       abi_digest + "|" + shims_digest;
             if (const auto src_bytes = cli::read_file(shim_path.string())) {
                 key_material += "|" + replay::source_digest(*src_bytes);
             }

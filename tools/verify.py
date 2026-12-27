@@ -52,7 +52,9 @@ CLANG_STAGES = (
     "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
     "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink",
     "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "phase2c-box-vec-ptr-json", "phase3-secret-phi-dogfooding", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
-    "stdlib-path-cli", "sync-collections", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
+    "stdlib-path-cli", "cli-modules-fmt", "cli-repl", "cli-repl-native", "cli-debug-reload",
+    "cli-record-interrupted", "cli-lang-core", "cli-record-revision", "cli-record-resume",
+    "sync-collections", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
     "sanitizer-frontend", "sanitizer-engines", "ai-authoring",
 )
 CLANG_GUIDANCE = "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다."
@@ -474,6 +476,14 @@ STAGE_INPUTS = {
         "runtime/abi/",
     ),
     "stdlib-path-cli": (PROCESSOR, "tests/prototype/test_stdlib_path_cli.py", "stdlib/salus/"),
+    "cli-modules-fmt": _CLI,
+    "cli-repl": _CLI,
+    "cli-repl-native": _CLI,
+    "cli-debug-reload": _CLI,
+    "cli-record-interrupted": _CLI,
+    "cli-lang-core": _CLI,
+    "cli-record-revision": _CLI,
+    "cli-record-resume": _CLI,
     **REGRESSION_SUITES,
     "acceptance": (PROCESSOR, "stdlib/", "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
@@ -1382,6 +1392,17 @@ def full_stages(binary):
     yield "stdlib-codec-datetime", "unittest", py + ["tests/prototype/test_stdlib_codec_datetime_worker.py", str(binary)], None
     yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
     yield "stdlib-path-cli", "unittest", py + ["tests/prototype/test_stdlib_path_cli.py", str(binary)], None
+    for sid, path in (
+        ("cli-modules-fmt", "tests/prototype/test_cli_modules_fmt.py"),
+        ("cli-repl", "tests/prototype/test_cli_repl.py"),
+        ("cli-repl-native", "tests/prototype/test_cli_repl_native.py"),
+        ("cli-debug-reload", "tests/prototype/test_cli_debug_reload.py"),
+        ("cli-record-interrupted", "tests/prototype/test_cli_record_interrupted.py"),
+        ("cli-lang-core", "tests/prototype/test_cli_lang_core.py"),
+        ("cli-record-revision", "tests/prototype/test_cli_record_revision.py"),
+        ("cli-record-resume", "tests/prototype/test_cli_record_resume.py"),
+    ):
+        yield sid, "unittest", py + [path, str(binary)], None
     for sid, inputs in REGRESSION_SUITES.items():
         yield sid, "unittest", py + [inputs[0]], binary if "clang++" in STAGE_TOOLS.get(sid, ()) else None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.

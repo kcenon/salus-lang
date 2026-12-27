@@ -2,9 +2,9 @@
 
 > **Language**: [English](adr-017-execution-engine-consolidation.md) | **한국어**
 
-- **상태**: 채택됨 ([#611](https://github.com/kcenon/salus-lang/issues/611)에서 개정 — 제한적 선택지 B2: AST 인터프리터를 `#590` 완료 기능 집합에서 동결하며 **제거 일정을 두지 않음**; 향후 제거 여부는 [#593](https://github.com/kcenon/salus-lang/issues/593)에서 별도 근거로 판단)
-- **일자**: 2026-12-27 (초기 타당성 실사); 2026-12-28 개정 ([#611](https://github.com/kcenon/salus-lang/issues/611))
-- **기준 리비전**: 초기 실사 `develop @ cc6e047f`; 개정 기준 `develop @ 8bfbbea4` (`#590`, `#606`, `#609`, `#610`, `#607` 반영 후)
+- **상태**: 채택됨 ([#611](https://github.com/kcenon/salus-lang/issues/611)에서 개정 — 제한적 선택지 B2: AST 인터프리터를 `#590` 완료 기능 집합에서 동결; Phase 4 [#593](https://github.com/kcenon/salus-lang/issues/593) 평가 **판정: 동결 유지(Keep Frozen)**)
+- **일자**: 2026-12-27 (초기 타당성 실사); 2026-12-28 개정 ([#611](https://github.com/kcenon/salus-lang/issues/611)); 2026-12-28 Phase 4 판정 기록 ([#593](https://github.com/kcenon/salus-lang/issues/593))
+- **기준 리비전**: 초기 실사 `develop @ cc6e047f`; 개정 기준 `develop @ 8bfbbea4`; Phase 4 `#593` 평가 기준 `develop @ d8cfa678` (`#611`, `#608`, `#591`, `#592` 반영 후)
 - **추적 이슈**: [#585](https://github.com/kcenon/salus-lang/issues/585), [#590](https://github.com/kcenon/salus-lang/issues/590), [#591](https://github.com/kcenon/salus-lang/issues/591), [#592](https://github.com/kcenon/salus-lang/issues/592), [#593](https://github.com/kcenon/salus-lang/issues/593), [#606](https://github.com/kcenon/salus-lang/issues/606), [#607](https://github.com/kcenon/salus-lang/issues/607), [#609](https://github.com/kcenon/salus-lang/issues/609), [#610](https://github.com/kcenon/salus-lang/issues/610), [#611](https://github.com/kcenon/salus-lang/issues/611)
 - **번호 부여 참고**: 초기 계획 노트에서는 ADR-016으로 지칭되었으나, ADR-016은 이미 2026-12-21 스택리스 코루틴 런타임 표준화([#524](https://github.com/kcenon/salus-lang/issues/524))에 할당되었으므로 본 결정 기록에는 **ADR-017**을 부여합니다.
 
@@ -107,6 +107,23 @@ AST 출력을 복사해 만든 골든 파일은 대체 오라클 근거로 인�
 | 일자 | 커밋 / PR | 대상 기간 및 `mir_lower.cpp` 변경량 | 결함 요약 | AST 비교 단독 검출 여부 |
 |---|---|---|---|---|
 | 2026-12-28 | 기준선 (`8bfbbea4`, `#611`) | AST 동결 기준선에서 기록부 개설 | 동결 이후 신규 항목 없음; `#591`–`#593` 동안 AST 비교 단독 검출 결함 발생 시 즉시 추가 | 기준선 |
+| 2026-12-28 | Phase 4 평가 (`8bfbbea4..d8cfa678`, `#608`, `#591`, `#592`) | `mir_lower.cpp` 변경 커밋 3건 (`6f52a2fb`, `dbefbb7f`, `d8cfa678`): `+669 / -189` LOC (`858`줄 변경); `engine_interpreter.cpp` `+280 / -0` LOC (`4,422 -> 4,702`)은 `E_AST` 동결 게이트 전용 | `#608`, `#591`, `#592` 기간 동안 동결 기능 집합에서 AST 비교 단독 검출 lowering 결함 `0`건 | 없음 (0건) |
+
+### 4.4 Phase 4 (`#593`) 제거 조건 평가 및 동결 유지 판정
+
+`#611`, `#608`, `#591`, `#592` 반영 직후인 `develop @ d8cfa678` 시점에서 4.2절의 4개 필수 제거 조건을 저장소 실측 상태로 평가했습니다:
+
+| # | 필수 조건 (4.2절) | `d8cfa678` 충족 여부 | 실측 근거 |
+|---|---|---|---|
+| 1 | 사용자 정의 열거형·`async` 코드·분기/반복문 소유권 이동까지 포함하는 독립 외부 오라클 | **미충족** | `tests/fuzz/differential/mir_vs_llvm_fuzz.cc`와 `tests/fuzz/differential/test_three_engine_fuzz.py`가 단일 템플릿 하네스에 머물러 사용자 정의 열거형·`async`·분기/반복문 이동 합성을 다루지 못함 |
+| 2 | 오라클 제작·조정에 쓰지 않은 분리 평가(held-out) 프로그램 검출 실적 | **미충족** | 조건 1을 만족하는 외부 오라클이 부재하여 분리 평가 검출 실적을 산출할 수 없음 |
+| 3 | 대상 기간·`mir_lower.cpp` 변경량을 포함한 AST 단독 검출 lowering 결함 기록 | **기록 완료** | `8bfbbea4..d8cfa678` 기간 `mir_lower.cpp` 3건(`+669 / -189` LOC)에서 동결 집합 AST 단독 결함 `0`건 기록; 조건 1·2·4 미충족 상태에서는 단독으로 제거 근거가 되지 않음 |
+| 4 | 동작하는 MIR 기반 `salus repl`(`MirReplSession`, 게이트 2) 및 기존 AST `.salrec` 재생 지원 | **미충족** | 기본 `salus repl`이 여전히 동결 집합에서 `ReplInterpreter`와 커밋 전 `E_AST` 롤백을 사용하며 `MirReplSession`(추정 `600–900` LOC)이 구현되지 않음 |
+
+**Phase 4 (`#593`) 판정 — 동결 유지(Keep Frozen)**: 조건 1·2·4가 미충족이므로(`#593` 기준상 하나라도 빠지면 동결 유지) `compiler/prototype/typeck/engine_interpreter.cpp`(`4,702` LOC)는 제거 일정을 두지 않고 **동결 상태를 유지**합니다.
+
+- `CL-62`는 이미 `#610`에서 `salus run`과 `salus test`의 기본 엔진을 MIR VM으로 반영했으며, `--engines=both`, `salus verify`, 기본 `salus repl`은 동결 이전 기능 집합에 대해 동결된 AST 엔진을 계속 사용합니다.
+- 동결 코드에 불필요한 기계적 변경을 넣지 않기 위해 `tools/check_boundary.py`(`TCB_SOURCE_LINE_EXEMPTIONS`)에 `compiler/prototype/typeck/engine_interpreter.cpp`의 `#593` `2,500` LOC 모놀리스 상한 예외를 명시적으로 기록합니다.
 
 ## 5. 결과 및 알려진 한계
 

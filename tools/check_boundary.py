@@ -15,7 +15,15 @@ from typing import Any
 CORE_DIRS = ("compiler", "runtime", "stdlib")
 C_FAMILY_EXTS = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".sal"})
 TEST_CLI_REL = Path("tests/prototype/test_cli.py")
-TEST_CLI_MAX_LINES = 19751
+TEST_CLI_MAX_LINES = 2192
+TCB_MAX_SOURCE_LINES: int = 2500
+TCB_SOURCE_DIRS: tuple[str, ...] = ("compiler/prototype", "stdlib/salus")
+TCB_SOURCE_EXTS: frozenset[str] = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"})
+TCB_SOURCE_LINE_EXEMPTIONS: dict[str, str] = {
+    "compiler/prototype/typeck/engine_interpreter.cpp": (
+        "Frozen post-#590 AST comparison engine per ADR-017 (#611/#593 Keep-Frozen verdict)"
+    ),
+}
 FORBIDDEN_PYTHON_RE = re.compile(r"\b(?:python3?(?:\.\d+)?|Py_Initialize|libpython)\b", re.IGNORECASE)
 _SALUS_BIN_REF_RE = re.compile(
     r"""compiler/prototype/build/salus|["']compiler["']\s*/\s*["']prototype["']\s*/\s*["']build["']\s*/\s*["']salus["']"""
@@ -250,6 +258,56 @@ def audit_test_cli_ratchet(root: Path, max_lines: int = TEST_CLI_MAX_LINES) -> t
     return count, errors
 
 
+def audit_tcb_source_line_ceiling(
+    root: Path,
+    max_lines: int = TCB_MAX_SOURCE_LINES,
+    exemptions: dict[str, str] | None = None,
+) -> tuple[int, list[str]]:
+    active_exemptions = TCB_SOURCE_LINE_EXEMPTIONS if exemptions is None else exemptions
+    files_checked = 0
+    errors: list[str] = []
+    seen_exemptions: set[str] = set()
+
+    for rel_dir in TCB_SOURCE_DIRS:
+        base = root / rel_dir
+        if not base.is_dir():
+            continue
+        for top, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(d for d in dirnames if not _should_skip_dir(d) and d != "third_party")
+            for name in sorted(filenames):
+                if name.startswith("."):
+                    continue
+                path = Path(top) / name
+                if path.suffix.lower() not in TCB_SOURCE_EXTS:
+                    continue
+                files_checked += 1
+                rel_posix = path.relative_to(root).as_posix()
+                line_count = len(path.read_text(encoding="utf-8", errors="replace").splitlines())
+                if rel_posix in active_exemptions:
+                    seen_exemptions.add(rel_posix)
+                    reason = active_exemptions[rel_posix]
+                    if not reason.strip():
+                        errors.append(f"{rel_posix}: TCB line-ceiling exemption requires a non-empty reason (#593)")
+                    elif line_count <= max_lines:
+                        errors.append(
+                            f"{rel_posix}: {line_count} lines is within TCB ceiling {max_lines}; "
+                            "remove stale entry from TCB_SOURCE_LINE_EXEMPTIONS (#593)"
+                        )
+                    continue
+                if line_count > max_lines:
+                    errors.append(
+                        f"{rel_posix}: {line_count} lines exceeds TCB monolith ceiling {max_lines} (#593)"
+                    )
+
+    if (root / "compiler" / "prototype" / "typeck").is_dir():
+        for exempt_path in sorted(set(active_exemptions) - seen_exemptions):
+            errors.append(
+                f"{exempt_path}: stale TCB_SOURCE_LINE_EXEMPTIONS entry does not exist (#593)"
+            )
+
+    return files_checked, errors
+
+
 def _stage_exercises_product_binary(
     root: Path,
     kind: str,
@@ -343,6 +401,12 @@ def main(argv: list[str] | None = None) -> int:
         default=TEST_CLI_MAX_LINES,
         help="Maximum allowed line count for tests/prototype/test_cli.py",
     )
+    parser.add_argument(
+        "--max-tcb-source-lines",
+        type=int,
+        default=TCB_MAX_SOURCE_LINES,
+        help="Maximum allowed line count for non-exempted TCB C/C++ source files",
+    )
     args = parser.parse_args(argv)
     root = args.root.resolve()
 
@@ -356,11 +420,12 @@ def main(argv: list[str] | None = None) -> int:
 
     files_checked, boundary_violations = audit_zero_python_boundary(root)
     cli_lines, ratchet_errors = audit_test_cli_ratchet(root, args.max_test_cli_lines)
+    tcb_checked, tcb_errors = audit_tcb_source_line_ceiling(root, args.max_tcb_source_lines)
     safety_pr_count = 0
     safety_pr_errors: list[str] = []
     if (root / "tools" / "verify.py").is_file():
         safety_pr_count, safety_pr_errors = audit_safety_pr_product_boundary(root)
-    all_errors = boundary_violations + ratchet_errors + safety_pr_errors
+    all_errors = boundary_violations + ratchet_errors + tcb_errors + safety_pr_errors
 
     if all_errors:
         for err in all_errors:
@@ -371,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"OK: audited {files_checked} compiler/runtime/stdlib file(s) (0 Python invocations); "
         f"{TEST_CLI_REL.as_posix()} is {cli_lines}/{args.max_test_cli_lines} lines; "
+        f"audited {tcb_checked} TCB source file(s) (<= {args.max_tcb_source_lines} lines); "
         f"audited {safety_pr_count} safety-pr stage(s)."
     )
     return 0

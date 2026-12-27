@@ -86,7 +86,7 @@ def classify_archive_relpath(rel_posix: str, salus_ver: str, support_status: str
         return ("salus", "application", salus_ver, "toolchain", "Apache-2.0 WITH LLVM-exception")
     if rel_posix == "bin/libsalus_rt.a":
         return ("libsalus_rt", "library", salus_ver, "runtime", "Apache-2.0 WITH LLVM-exception")
-    if rel_posix.startswith("share/salus/stdlib/salus/") and rel_posix.endswith("_shim.c"):
+    if rel_posix.startswith("share/salus/stdlib/salus/") and rel_posix.endswith((".c", ".h")):
         shim_name = Path(rel_posix).name
         return (f"stdlib/salus/{shim_name}", "library", salus_ver, "runtime-shim", "Apache-2.0 WITH LLVM-exception")
     if rel_posix.startswith("share/salus/stdlib/salus/"):

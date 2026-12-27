@@ -2241,4 +2241,12 @@ inline void Checker::forget_function(const Function& fn) {
     for (const Statement& st : fn.body) forget_statement(st);
 }
 
+inline MethodTypeBinding make_type_binding(const std::vector<FieldName>& params, const std::vector<Type>& arguments) {
+    MethodTypeBinding binding{params[0].name, arguments[0], {}};
+    for (std::size_t i = 1; i < params.size() && i < arguments.size(); ++i) {
+        binding.extra.emplace_back(params[i].name, arguments[i]);
+    }
+    return binding;
+}
+
 } // namespace salus::engine_detail
