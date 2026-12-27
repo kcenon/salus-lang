@@ -657,6 +657,7 @@ private:
     const StructInfo* vector_type_of(const Type& element, Position pos) const;
 
     const StructInfo& arc_type(const Type& payload, Position pos) const;
+    const StructInfo& box_type(const Type& payload, Position pos) const;
     const StructInfo& mutex_type(const Type& payload, Position pos) const;
     const StructInfo& mutex_guard_type(const Type& payload, Position pos) const;
     const StructInfo& rwlock_type(const Type& payload, Position pos) const;
@@ -728,6 +729,8 @@ private:
     }
 
     void resolve_layout(StructInfo& info, int nesting) const;
+    void drain_indirection_layouts() const;
+    void propagate_cyclic_layout_traits() const;
     void finalize_deferred_destructors();
 
     void collect_fields(FieldLayout& layout, const std::vector<Parameter>& fields, const std::string& name) const {
@@ -806,7 +809,8 @@ private:
 
     void collect_signatures();
     static std::string impl_receiver_spelling(const ImplDecl& impl_decl);
-    void check_cloneable_type(const Type& t, Position pos, bool phi_context = false);
+    void check_cloneable_type(const Type& t, Position pos, bool phi_context = false,
+                              std::unordered_set<const StructInfo*>* seen = nullptr);
     bool match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& target,
                               std::vector<Type>& matched_out) const;
     std::vector<std::pair<std::string, Type>> resolve_impl_assoc_types(
@@ -1076,6 +1080,7 @@ private:
 
     Type check_shared_structure_argument(const Expr& e, const Scope& scope);
     Type check_exclusive_structure_argument(const Expr& e, const Scope& scope);
+    Type check_reborrow_chain(const Expr& borrow_expr, const Expr& deref_operand, const Scope& scope, bool is_mut);
     Type resolve_ref_target_type(const TypeExpr& ref_expr, Position pos, bool exclusive) const;
     Type resolve_fn_ptr_type(const TypeExpr& expr, Position pos, int rank) const;
     Type check_fn_ptr_closure(const Expr& e, const Scope& outer, const Type& expect);
@@ -2107,6 +2112,7 @@ private:
     bool structures_collected_ = false;
     bool declarations_collected_ = false;
     mutable std::vector<StructInfo*> deferred_destructor_layouts_{};
+    mutable std::vector<StructInfo*> deferred_indirection_layouts_{};
     mutable std::unordered_set<const Structure*> active_structure_instances_;
     std::map<std::string, const Constant*> constants_;
     std::map<const Constant*, ExprInfo> constant_values_;

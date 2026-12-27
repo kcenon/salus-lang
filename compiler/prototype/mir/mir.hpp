@@ -107,6 +107,7 @@ struct StructShape {
     bool is_closure = false;
     bool opaque_resource = false;
     bool is_arc = false;
+    bool is_box = false;
     bool repr_c = false;
     enum class SyncKind : std::uint8_t {
         None,
@@ -138,6 +139,7 @@ enum class Op {
     IntUnitConvertOk, IntUnitConvertValue,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, CellSwap,
     RefAddress, RefField, RefIndex, RefRead, RefWrite, FnRef, CallIndirect,
+    RawPtrFromRef, RawPtrNull, RawPtrIsNull, RawPtrRead, RawPtrWrite, SliceFromRawParts,
     WidenUnsigned, WidenSigned, NarrowI32U8,
     VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecSwapRemove, VecRetainKeep, VecRetainReject, VecRetainFinish,
     MutexNew, MutexLock, MutexTryLock, MutexIsPoisoned, MutexClearPoison, MutexIntoInner,

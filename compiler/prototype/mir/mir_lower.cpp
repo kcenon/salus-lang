@@ -1,4 +1,5 @@
 #include "analysis.hpp"
+#include "engine_internal.hpp"
 #include "mir.hpp"
 #include "mir_verify.hpp"
 
@@ -18,7 +19,8 @@ bool uses_borrowed_struct_mir(const detail::Type& ref_ty) {
            (ref_ty.element->kind == detail::Kind::Struct ||
             ref_ty.element->kind == detail::Kind::Closure ||
             ref_ty.element->kind == detail::Kind::PatientId) &&
-           !(ref_ty.is_mut() && ref_ty.element->structure && ref_ty.element->structure->is_arc());
+           !(ref_ty.is_mut() && ref_ty.element->structure &&
+             (ref_ty.element->structure->is_arc() || ref_ty.element->structure->is_box()));
 }
 
 [[noreturn]] void unsupported(Position pos, const std::string& what) {
@@ -57,6 +59,99 @@ public:
     }
 
     Type lower(const detail::Type& type, Position pos) {
+        ++depth_;
+        struct Decrement {
+            int& d;
+            ~Decrement() { --d; }
+        } dec{depth_};
+        Type out = lower_node(type, pos);
+        if (depth_ == 1 && !pending_.empty()) drain_pending();
+        return out;
+    }
+
+private:
+    struct PendingStruct {
+        Index id;
+        const detail::StructInfo* info;
+        bool is_closure;
+        Position pos;
+    };
+
+    void drain_pending() {
+        for (std::size_t idx = 0; idx < pending_.size(); ++idx) {
+            const PendingStruct item = pending_[idx];
+            const auto& info = *item.info;
+            StructShape layout;
+            layout.is_tuple = info.is_tuple();
+            layout.is_closure = item.is_closure;
+            if (!info.is_tuple() && info.decl) layout.name = info.decl->name;
+            layout.is_arc = info.is_arc();
+            layout.is_box = info.is_box();
+            layout.repr_c = info.repr_c;
+            switch (info.sync_kind()) {
+            case detail::SyncKind::None: layout.sync_kind = StructShape::SyncKind::None; break;
+            case detail::SyncKind::Mutex: layout.sync_kind = StructShape::SyncKind::Mutex; break;
+            case detail::SyncKind::MutexGuard:
+                layout.sync_kind = StructShape::SyncKind::MutexGuard;
+                break;
+            case detail::SyncKind::RwLock: layout.sync_kind = StructShape::SyncKind::RwLock; break;
+            case detail::SyncKind::RwLockReadGuard:
+                layout.sync_kind = StructShape::SyncKind::RwLockReadGuard;
+                break;
+            case detail::SyncKind::RwLockWriteGuard:
+                layout.sync_kind = StructShape::SyncKind::RwLockWriteGuard;
+                break;
+            }
+            if (const detail::Type* sp = info.sync_payload()) layout.sync_payload = lower(*sp, item.pos);
+            if (const detail::Type* vec_elem = info.vector_element()) {
+                layout.vector_element = lower(*vec_elem, item.pos);
+                layout.vector_element_unit = unit_suffix(*vec_elem);
+                layout.vector_element_protected = detail::is_protected_type(*vec_elem);
+            }
+            for (Index i = 0; i < info.fields.size(); ++i) {
+                const Position fpos =
+                    (info.decl && i < info.decl->fields.size()) ? info.decl->fields[i].pos : item.pos;
+                layout.fields.push_back(lower(info.fields[i], fpos));
+                layout.field_names.push_back(
+                    (info.decl && i < info.decl->fields.size() && !info.decl->fields[i].name.empty())
+                        ? info.decl->fields[i].name
+                        : ("_" + std::to_string(i)));
+                layout.field_units.push_back(unit_suffix(info.fields[i]));
+                layout.field_protected.push_back(detail::is_protected_type(info.fields[i]));
+            }
+            for (const detail::VariantInfo& v : info.variants) {
+                layout.variant_names.push_back(v.decl ? v.decl->name.name : std::string{});
+                layout.variant_is_struct.push_back(v.decl && v.decl->form == VariantForm::Record);
+                std::vector<Type> fields{Type::I32};
+                std::vector<std::string> vnames{"_tag"};
+                std::vector<std::string> vunits{""};
+                std::vector<bool> vprot{false};
+                for (Index i = 0; i < v.fields.size(); ++i) {
+                    const Position fpos = (v.decl && i < v.decl->fields.size()) ? v.decl->fields[i].pos : item.pos;
+                    fields.push_back(lower(v.fields[i], fpos));
+                    vnames.push_back(
+                        (v.decl && i < v.decl->fields.size() && !v.decl->fields[i].name.empty())
+                            ? v.decl->fields[i].name
+                            : ("_" + std::to_string(i)));
+                    vunits.push_back(unit_suffix(v.fields[i]));
+                    vprot.push_back(detail::is_protected_type(v.fields[i]));
+                }
+                layout.variants.push_back(std::move(fields));
+                layout.variant_field_names.push_back(std::move(vnames));
+                layout.variant_field_units.push_back(std::move(vunits));
+                layout.variant_field_protected.push_back(std::move(vprot));
+            }
+            if (const auto* destructor = info.effective_destructor()) {
+                const auto [id, added] = ids_.try_emplace(destructor, declarations_.size());
+                layout.destructor = id->second;
+                if (added) declarations_.push_back(destructor);
+            }
+            module_.structures[item.id] = std::move(layout);
+        }
+        pending_.clear();
+    }
+
+    Type lower_node(const detail::Type& type, Position pos) {
         using detail::Kind;
         switch (type.kind) {
         case Kind::Void:
@@ -207,71 +302,8 @@ public:
             }();
             if (added) {
                 module_.structures.emplace_back();
-                StructShape layout;
-                layout.is_tuple = info.is_tuple();
-                layout.is_closure = type.kind == Kind::Closure || info.owned_future() != nullptr;
-                if (!info.is_tuple() && info.decl) layout.name = info.decl->name;
-                layout.is_arc = info.is_arc();
-                layout.repr_c = info.repr_c;
-                switch (info.sync_kind()) {
-                case detail::SyncKind::None: layout.sync_kind = StructShape::SyncKind::None; break;
-                case detail::SyncKind::Mutex: layout.sync_kind = StructShape::SyncKind::Mutex; break;
-                case detail::SyncKind::MutexGuard:
-                    layout.sync_kind = StructShape::SyncKind::MutexGuard;
-                    break;
-                case detail::SyncKind::RwLock: layout.sync_kind = StructShape::SyncKind::RwLock; break;
-                case detail::SyncKind::RwLockReadGuard:
-                    layout.sync_kind = StructShape::SyncKind::RwLockReadGuard;
-                    break;
-                case detail::SyncKind::RwLockWriteGuard:
-                    layout.sync_kind = StructShape::SyncKind::RwLockWriteGuard;
-                    break;
-                }
-                if (const detail::Type* sp = info.sync_payload()) layout.sync_payload = lower(*sp, pos);
-                if (const detail::Type* vec_elem = info.vector_element()) {
-                    layout.vector_element = lower(*vec_elem, pos);
-                    layout.vector_element_unit = unit_suffix(*vec_elem);
-                    layout.vector_element_protected = detail::is_protected_type(*vec_elem);
-                }
-                for (Index i = 0; i < info.fields.size(); ++i) {
-                    const Position fpos =
-                        (info.decl && i < info.decl->fields.size()) ? info.decl->fields[i].pos : pos;
-                    layout.fields.push_back(lower(info.fields[i], fpos));
-                    layout.field_names.push_back(
-                        (info.decl && i < info.decl->fields.size() && !info.decl->fields[i].name.empty())
-                            ? info.decl->fields[i].name
-                            : ("_" + std::to_string(i)));
-                    layout.field_units.push_back(unit_suffix(info.fields[i]));
-                    layout.field_protected.push_back(detail::is_protected_type(info.fields[i]));
-                }
-                for (const detail::VariantInfo& v : info.variants) {
-                    layout.variant_names.push_back(v.decl ? v.decl->name.name : std::string{});
-                    layout.variant_is_struct.push_back(v.decl && v.decl->form == VariantForm::Record);
-                    std::vector<Type> fields{Type::I32};
-                    std::vector<std::string> vnames{"_tag"};
-                    std::vector<std::string> vunits{""};
-                    std::vector<bool> vprot{false};
-                    for (Index i = 0; i < v.fields.size(); ++i) {
-                        const Position fpos = (v.decl && i < v.decl->fields.size()) ? v.decl->fields[i].pos : pos;
-                        fields.push_back(lower(v.fields[i], fpos));
-                        vnames.push_back(
-                            (v.decl && i < v.decl->fields.size() && !v.decl->fields[i].name.empty())
-                                ? v.decl->fields[i].name
-                                : ("_" + std::to_string(i)));
-                        vunits.push_back(unit_suffix(v.fields[i]));
-                        vprot.push_back(detail::is_protected_type(v.fields[i]));
-                    }
-                    layout.variants.push_back(std::move(fields));
-                    layout.variant_field_names.push_back(std::move(vnames));
-                    layout.variant_field_units.push_back(std::move(vunits));
-                    layout.variant_field_protected.push_back(std::move(vprot));
-                }
-                if (const auto* destructor = info.effective_destructor()) {
-                    const auto [id, added] = ids_.try_emplace(destructor, declarations_.size());
-                    layout.destructor = id->second;
-                    if (added) declarations_.push_back(destructor);
-                }
-                module_.structures[id] = std::move(layout);
+                pending_.push_back(PendingStruct{
+                    id, &info, type.kind == Kind::Closure || info.owned_future() != nullptr, pos});
             }
             return {Type::Struct, id};
         }
@@ -279,7 +311,6 @@ public:
         }
     }
 
-private:
     using PointKey = std::pair<std::string, std::shared_ptr<const detail::CoordinateMarker>>;
     using ShapeKey = std::tuple<Type, std::int32_t, std::string, bool>;
     using SliceKey = std::tuple<Type, std::string, bool, bool>;
@@ -300,6 +331,8 @@ private:
     std::map<FieldKey, Index> options_;
     std::map<std::vector<FieldKey>, Index> tuples_;
     std::map<PointKey, Index> point_spaces_;
+    int depth_ = 0;
+    std::vector<PendingStruct> pending_;
 };
 
 using Scope = detail::Bindings<Index>;
@@ -900,8 +933,60 @@ private:
         return none;
     }
 
+    const detail::Type& effective_receiver_type(const Expr& call_expr) const {
+        const auto& meta = analysis_.exprs.at(&call_expr);
+        const Expr& recv_e = call_expr.args.front();
+        const detail::Type* cur = &analysis_.exprs.at(&recv_e).type.referent();
+        if (recv_e.kind == Expr::Kind::Unary && recv_e.text == "*" && !recv_e.args.empty()) {
+            const detail::Type& star_inner = analysis_.exprs.at(&recv_e.args.front()).type;
+            if (!star_inner.is_ref() && engine_detail::is_box(star_inner)) {
+                cur = &engine_detail::box_payload(star_inner).referent();
+            }
+        }
+        for (std::size_t d = 0; d < meta.box_deref_depth; ++d) {
+            cur = &engine_detail::box_payload(cur->referent()).referent();
+        }
+        return *cur;
+    }
+
+    Index lower_method_receiver(const Expr& call_expr, Scope& scope, bool borrow) {
+        const auto& meta = analysis_.exprs.at(&call_expr);
+        const Expr& arg_e = call_expr.args.front();
+        const bool arg_is_box_deref = arg_e.kind == Expr::Kind::Unary && arg_e.text == "*" && !arg_e.args.empty() &&
+            !analysis_.exprs.at(&arg_e.args.front()).type.is_ref() &&
+            engine_detail::is_box(analysis_.exprs.at(&arg_e.args.front()).type);
+        if (arg_is_box_deref && !borrow && meta.box_deref_depth == 0) {
+            return expression(arg_e, scope, false);
+        }
+        const bool unwrap_deref = borrow && arg_e.kind == Expr::Kind::Unary && arg_e.text == "*" &&
+            !arg_e.args.empty() &&
+            (analysis_.exprs.at(&arg_e.args.front()).type.referent().kind == detail::Kind::Struct ||
+             (call_expr.kind == Expr::Kind::Index &&
+              analysis_.exprs.at(&arg_e.args.front()).type.referent().kind == detail::Kind::Array));
+        Index value = (arg_is_box_deref || unwrap_deref)
+            ? expression(arg_e.args.front(), scope, true)
+            : expression(arg_e, scope, borrow || meta.box_deref_depth > 0);
+        if (!live_) return none;
+        detail::Type cur_dt = analysis_.exprs.at(&arg_e).type;
+        if (arg_is_box_deref) {
+            const detail::Type unwrapped = engine_detail::box_payload(analysis_.exprs.at(&arg_e.args.front()).type);
+            const Index inner_val = slot(types_.lower(unwrapped, arg_e.pos), true);
+            fn_.code[append(Op::Field, arg_e.pos, inner_val, {value})].target = 0;
+            value = inner_val;
+            cur_dt = unwrapped;
+        }
+        for (std::size_t d = 0; d < meta.box_deref_depth; ++d) {
+            const detail::Type next_dt = engine_detail::box_payload(cur_dt.referent());
+            const Index next_val = slot(types_.lower(next_dt, arg_e.pos), true);
+            fn_.code[append(Op::Field, arg_e.pos, next_val, {value})].target = 0;
+            value = next_val;
+            cur_dt = next_dt;
+        }
+        return value;
+    }
+
     Index vector_retain(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index vector = expression(e.args.front(), scope, true);
+        const Index vector = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const auto& predicate = info.closure->body;
         const Type element = types_.lower(analysis_.signatures.at(&predicate).params.front(), e.pos);
@@ -944,7 +1029,7 @@ private:
     }
 
     Index phi_map(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index receiver = expression(e.args.front(), scope);
+        const Index receiver = lower_method_receiver(e, scope, false);
         if (!live_) return none;
         Index unwrapped = receiver;
         if (fn_.slots.at(receiver) == Type::Phi) {
@@ -974,18 +1059,19 @@ private:
     }
 
     Index option_map(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index receiver = expression(e.args.front(), scope);
+        const Index receiver = lower_method_receiver(e, scope, false);
         if (!live_) return none;
         const Type result_type = types_.lower(info.type, e.pos);
         const Index result = slot(result_type);
-        const Index tag = pattern_tag(e.args.front(), receiver);
+        const detail::Type& recv_t = effective_receiver_type(e);
+        const Index tag = pattern_tag(recv_t, receiver, e.pos);
         const Index some = integer(Type::I32, 0, e.pos);
         const Index test = compare_branch(tag, some, e.pos, "==");
 
         fn_.code[test].target = fn_.code.size();
         const Index some_mark = active_.size();
         const Type in_type = types_.lower(
-            analysis_.exprs.at(&e.args.front()).type.structure->variants.front().fields.front(), e.pos);
+            recv_t.structure->variants.front().fields.front(), e.pos);
         const Index payload = slot(in_type);
         auto& ext = fn_.code[append(types_.owns(in_type) ? Op::TakeField : Op::Field, e.pos, payload, {receiver})];
         ext.target = 1;
@@ -1017,17 +1103,18 @@ private:
     }
 
     Index result_map(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index receiver = expression(e.args.front(), scope);
+        const Index receiver = lower_method_receiver(e, scope, false);
         if (!live_) return none;
         const Type result_type = types_.lower(info.type, e.pos);
         const Index result = slot(result_type);
-        const Index tag = pattern_tag(e.args.front(), receiver);
+        const detail::Type& recv_t = effective_receiver_type(e);
+        const Index tag = pattern_tag(recv_t, receiver, e.pos);
         const Index ok = integer(Type::I32, 0, e.pos);
         const Index test = compare_branch(tag, ok, e.pos, "==");
 
         fn_.code[test].target = fn_.code.size();
         const Index ok_mark = active_.size();
-        const auto& src_struct = *analysis_.exprs.at(&e.args.front()).type.structure;
+        const auto& src_struct = *recv_t.structure;
         const Type in_type = types_.lower(src_struct.variants.front().fields.front(), e.pos);
         const Index payload = slot(in_type);
         auto& ext = fn_.code[append(types_.owns(in_type) ? Op::TakeField : Op::Field, e.pos, payload, {receiver})];
@@ -1065,16 +1152,17 @@ private:
     }
 
     Index result_map_or(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const auto& src_struct = *analysis_.exprs.at(&e.args.front()).type.structure;
+        const detail::Type& recv_t = effective_receiver_type(e);
+        const auto& src_struct = *recv_t.structure;
         const Type in_type = types_.lower(src_struct.variants.front().fields.front(), e.pos);
         const bool borrow_receiver = !types_.owns(in_type);
-        const Index receiver = expression(e.args.front(), scope, borrow_receiver);
+        const Index receiver = lower_method_receiver(e, scope, borrow_receiver);
         if (!live_) return none;
         const Index fallback = expression(e.args[1], scope);
         if (!live_) return none;
         const Type result_type = types_.lower(info.type, e.pos);
         const Index result = slot(result_type);
-        const Index tag = pattern_tag(e.args.front(), receiver);
+        const Index tag = pattern_tag(recv_t, receiver, e.pos);
         const Index ok = integer(Type::I32, 0, e.pos);
         const Index test = compare_branch(tag, ok, e.pos, "==");
 
@@ -1107,13 +1195,13 @@ private:
     }
 
     Index vector_map(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index vector = expression(e.args.front(), scope, true);
+        const Index vector = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Type out_vec_type = types_.lower(info.type, e.pos);
         const Index out_vec = slot(out_vec_type);
         append(Op::MakeStruct, e.pos, out_vec, {});
         const auto& mapper = *info.closure;
-        const Type in_elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
+        const Type in_elem = types_.lower(*effective_receiver_type(e).structure->vector_element(), e.pos);
         const Type out_elem = types_.lower(analysis_.signatures.at(&mapper.body).result, e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
@@ -1180,6 +1268,86 @@ private:
             const Index out = slot(types_.lower(type, pos));
             append(Op::ArcClone, pos, out, {src_slot});
             return out;
+        }
+        if (type.kind == detail::Kind::Struct && type.structure && type.structure->is_box()) {
+            const Type box_type = types_.lower(type, pos);
+            const detail::Type& elem_type = type.structure->fields.front();
+            const Index elem_slot = slot(types_.lower(elem_type, pos), true);
+            fn_.code[append(Op::Field, pos, elem_slot, {src_slot})].target = 0;
+            const Index cloned_elem = emit_clone_value(elem_slot, elem_type, pos);
+            const Index out_box = slot(box_type);
+            append(Op::MakeStruct, pos, out_box, {cloned_elem});
+            return out_box;
+        }
+        if (type.kind == detail::Kind::Struct && type.structure && type.structure->is_tuple()) {
+            const Type tup_type = types_.lower(type, pos);
+            std::vector<Index> cloned_fields;
+            cloned_fields.reserve(type.structure->fields.size());
+            for (Index i = 0; i < type.structure->fields.size(); ++i) {
+                const detail::Type& ftype = type.structure->fields[i];
+                const Index fslot = slot(types_.lower(ftype, pos), true);
+                fn_.code[append(Op::Field, pos, fslot, {src_slot})].target = i;
+                cloned_fields.push_back(emit_clone_value(fslot, ftype, pos));
+            }
+            const Index out_tup = slot(tup_type);
+            append(Op::MakeStruct, pos, out_tup, std::move(cloned_fields));
+            return out_tup;
+        }
+        if (detail::is_checked_result(type)) {
+            const Type res_type = types_.lower(type, pos);
+            const Index result = slot(res_type);
+            const Index tag = pattern_tag(type, src_slot, pos);
+            const Index ok_tag = integer(Type::I32, 0, pos);
+            const Index test = compare_branch(tag, ok_tag, pos, "==");
+
+            fn_.code[test].target = fn_.code.size();
+            const Index ok_mark = active_.size();
+            if (type.structure->variants.front().fields.empty()) {
+                copy(result, make_variant(res_type, 0, {}, pos), pos);
+            } else {
+                const detail::Type& ok_type = detail::result_success_type(*type.structure);
+                const Index payload = slot(types_.lower(ok_type, pos), true);
+                auto& ext = fn_.code[append(Op::Field, pos, payload, {src_slot})];
+                ext.target = 1;
+                ext.integer = 0;
+                const Index cloned_ok = emit_clone_value(payload, ok_type, pos);
+                copy(result, make_variant(res_type, 0, {cloned_ok}, pos), pos);
+            }
+            close(ok_mark, pos);
+            const Index skip = append(Op::Jump, pos);
+
+            fn_.code[test].otherwise = fn_.code.size();
+            const Index err_mark = active_.size();
+            if (type.structure->variants.at(1).fields.empty()) {
+                copy(result, make_variant(res_type, 1, {}, pos), pos);
+            } else {
+                const detail::Type& err_type = detail::result_error_type(*type.structure);
+                const Index payload = slot(types_.lower(err_type, pos), true);
+                auto& ext = fn_.code[append(Op::Field, pos, payload, {src_slot})];
+                ext.target = 1;
+                ext.integer = 1;
+                const Index cloned_err = emit_clone_value(payload, err_type, pos);
+                copy(result, make_variant(res_type, 1, {cloned_err}, pos), pos);
+            }
+            close(err_mark, pos);
+            fn_.code[skip].target = fn_.code.size();
+            live_ = true;
+            return result;
+        }
+        if (type.kind == detail::Kind::Array && type.element) {
+            const Type arr_type = types_.lower(type, pos);
+            const Type elem_mir = types_.lower(*type.element, pos);
+            std::vector<Index> elems;
+            elems.reserve(static_cast<std::size_t>(type.length));
+            for (std::int32_t idx = 0; idx < type.length; ++idx) {
+                const Index idx_slot = integer(Type::I32, idx, pos);
+                const Index elem_slot = slot(elem_mir, true);
+                append(Op::IndexArray, pos, elem_slot, {src_slot, idx_slot});
+                elems.push_back(emit_clone_value(elem_slot, *type.element, pos));
+            }
+            const Index out_arr = slot(arr_type);
+            append(Op::MakeArray, pos, out_arr, std::move(elems));
+            return out_arr;
         }
         if (type.kind == detail::Kind::Struct && type.structure && type.structure->vector_element()) {
             const Type vec_type = types_.lower(type, pos);
@@ -1254,19 +1422,19 @@ private:
     }
 
     Index cloned_receiver(const Expr& e, Scope& scope) {
-        const Index receiver = expression(e.args.front(), scope, true);
+        const Index receiver = lower_method_receiver(e, scope, true);
         if (!live_) return none;
-        return emit_clone_value(receiver, analysis_.exprs.at(&e.args.front()).type, e.pos);
+        return emit_clone_value(receiver, effective_receiver_type(e), e.pos);
     }
 
     Index vector_filter(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index vector = expression(e.args.front(), scope, true);
+        const Index vector = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Type out_vec_type = types_.lower(info.type, e.pos);
         const Index out_vec = slot(out_vec_type);
         append(Op::MakeStruct, e.pos, out_vec, {});
         const auto& predicate = *info.closure;
-        const Type elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
+        const Type elem = types_.lower(*effective_receiver_type(e).structure->vector_element(), e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
         const Index end = slot(Type::I32);
@@ -1303,9 +1471,9 @@ private:
     }
 
     Index variant_tag_check(const Expr& e, Scope& scope, bool expect_zero) {
-        const Index receiver = expression(e.args.front(), scope, true);
+        const Index receiver = lower_method_receiver(e, scope, true);
         if (!live_) return none;
-        const Index tag = pattern_tag(e.args.front(), receiver);
+        const Index tag = pattern_tag(effective_receiver_type(e), receiver, e.pos);
         const Index zero = integer(Type::I32, 0, e.pos);
         const Index dst = slot(Type::Bool);
         fn_.code[append(Op::Binary, e.pos, dst, {tag, zero})].text = expect_zero ? "==" : "!=";
@@ -1313,13 +1481,13 @@ private:
     }
 
     Index variant_unwrap_or(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index receiver = expression(e.args.front(), scope);
+        const Index receiver = lower_method_receiver(e, scope, false);
         if (!live_) return none;
         const Index fallback = expression(e.args[1], scope);
         if (!live_) return none;
         const Type result_type = types_.lower(info.type, e.pos);
         const Index result = slot(result_type);
-        const Index tag = pattern_tag(e.args.front(), receiver);
+        const Index tag = pattern_tag(effective_receiver_type(e), receiver, e.pos);
         const Index zero = integer(Type::I32, 0, e.pos);
         const Index test = compare_branch(tag, zero, e.pos, "==");
 
@@ -1342,18 +1510,19 @@ private:
     }
 
     Index option_and_then(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index receiver = expression(e.args.front(), scope);
+        const Index receiver = lower_method_receiver(e, scope, false);
         if (!live_) return none;
         const Type result_type = types_.lower(info.type, e.pos);
         const Index result = slot(result_type);
-        const Index tag = pattern_tag(e.args.front(), receiver);
+        const detail::Type& recv_t = effective_receiver_type(e);
+        const Index tag = pattern_tag(recv_t, receiver, e.pos);
         const Index some = integer(Type::I32, 0, e.pos);
         const Index test = compare_branch(tag, some, e.pos, "==");
 
         fn_.code[test].target = fn_.code.size();
         const Index some_mark = active_.size();
         const Type in_type = types_.lower(
-            analysis_.exprs.at(&e.args.front()).type.structure->variants.front().fields.front(), e.pos);
+            recv_t.structure->variants.front().fields.front(), e.pos);
         const Index payload = slot(in_type);
         auto& ext = fn_.code[append(types_.owns(in_type) ? Op::TakeField : Op::Field, e.pos, payload, {receiver})];
         ext.target = 1;
@@ -1383,17 +1552,18 @@ private:
     }
 
     Index result_and_then(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index receiver = expression(e.args.front(), scope);
+        const Index receiver = lower_method_receiver(e, scope, false);
         if (!live_) return none;
         const Type result_type = types_.lower(info.type, e.pos);
         const Index result = slot(result_type);
-        const Index tag = pattern_tag(e.args.front(), receiver);
+        const detail::Type& recv_t = effective_receiver_type(e);
+        const Index tag = pattern_tag(recv_t, receiver, e.pos);
         const Index ok = integer(Type::I32, 0, e.pos);
         const Index test = compare_branch(tag, ok, e.pos, "==");
 
         fn_.code[test].target = fn_.code.size();
         const Index ok_mark = active_.size();
-        const auto& src_struct = *analysis_.exprs.at(&e.args.front()).type.structure;
+        const auto& src_struct = *recv_t.structure;
         const Type in_type = types_.lower(src_struct.variants.front().fields.front(), e.pos);
         const Index payload = slot(in_type);
         auto& ext = fn_.code[append(types_.owns(in_type) ? Op::TakeField : Op::Field, e.pos, payload, {receiver})];
@@ -1429,17 +1599,18 @@ private:
     }
 
     Index result_map_err(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index receiver = expression(e.args.front(), scope);
+        const Index receiver = lower_method_receiver(e, scope, false);
         if (!live_) return none;
         const Type result_type = types_.lower(info.type, e.pos);
         const Index result = slot(result_type);
-        const Index tag = pattern_tag(e.args.front(), receiver);
+        const detail::Type& recv_t = effective_receiver_type(e);
+        const Index tag = pattern_tag(recv_t, receiver, e.pos);
         const Index ok = integer(Type::I32, 0, e.pos);
         const Index test = compare_branch(tag, ok, e.pos, "==");
 
         fn_.code[test].target = fn_.code.size();
         const Index ok_mark = active_.size();
-        const auto& src_struct = *analysis_.exprs.at(&e.args.front()).type.structure;
+        const auto& src_struct = *recv_t.structure;
         if (src_struct.variants.front().fields.empty()) {
             const Index wrapped_ok = make_variant(result_type, 0, {}, e.pos);
             copy(result, wrapped_ok, e.pos);
@@ -1482,7 +1653,7 @@ private:
     }
 
     Index vector_is_empty(const Expr& e, Scope& scope) {
-        const Index vector = expression(e.args.front(), scope, true);
+        const Index vector = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Index len = slot(Type::I32);
         append(Op::VecLen, e.pos, len, {vector});
@@ -1493,7 +1664,7 @@ private:
     }
 
     Index vector_pop(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index vector = expression(e.args.front(), scope, true);
+        const Index vector = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Type result_type = types_.lower(info.type, e.pos);
         const Index result = slot(result_type);
@@ -1514,7 +1685,7 @@ private:
         const Index one = integer(Type::I32, 1, e.pos);
         const Index last = slot(Type::I32);
         fn_.code[append(Op::Binary, e.pos, last, {len, one})].text = "-";
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
+        const Type elem_type = types_.lower(*effective_receiver_type(e).structure->vector_element(), e.pos);
         const Index removed = slot(elem_type);
         append(Op::VecRemove, e.pos, removed, {vector, last});
         const Index some_val = make_variant(result_type, 0, {removed}, e.pos);
@@ -1527,7 +1698,7 @@ private:
     }
 
     Index slice_len(const Expr& e, Scope& scope) {
-        const Index slice = expression(e.args.front(), scope, true);
+        const Index slice = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Index dst = slot(Type::I32);
         append(Op::SliceLen, e.pos, dst, {slice});
@@ -1535,7 +1706,7 @@ private:
     }
 
     Index slice_is_empty(const Expr& e, Scope& scope) {
-        const Index slice = expression(e.args.front(), scope, true);
+        const Index slice = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Index len = slot(Type::I32);
         append(Op::SliceLen, e.pos, len, {slice});
@@ -1546,7 +1717,7 @@ private:
     }
 
     Index slice_get(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index slice = expression(e.args.front(), scope, true);
+        const Index slice = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Index idx = expression(e.args.at(1), scope);
         if (!live_) return none;
@@ -1561,7 +1732,7 @@ private:
 
         fn_.code[in_hi].target = fn_.code.size();
         const Index some_mark = active_.size();
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.element, e.pos);
+        const Type elem_type = types_.lower(*effective_receiver_type(e).element, e.pos);
         const Index elem = slot(elem_type, true);
         append(Op::SliceIndex, e.pos, elem, {slice, idx});
         const Index some_val = make_variant(result_type, 0, {elem}, e.pos);
@@ -1583,7 +1754,7 @@ private:
     }
 
     Index slice_first_or_last(const Expr& e, Scope& scope, const detail::ExprInfo& info, bool first) {
-        const Index slice = expression(e.args.front(), scope, true);
+        const Index slice = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Type result_type = types_.lower(info.type, e.pos);
         const Index result = slot(result_type);
@@ -1607,7 +1778,7 @@ private:
             idx = slot(Type::I32);
             fn_.code[append(Op::Binary, e.pos, idx, {len, one})].text = "-";
         }
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.element, e.pos);
+        const Type elem_type = types_.lower(*effective_receiver_type(e).element, e.pos);
         const Index elem = slot(elem_type, true);
         append(Op::SliceIndex, e.pos, elem, {slice, idx});
         const Index some_val = make_variant(result_type, 0, {elem}, e.pos);
@@ -1636,8 +1807,17 @@ private:
             }
             base_slot = local;
         } else if (base.kind == Expr::Kind::Unary && base.text == "*") {
-            base_slot = expression(base.args.front(), scope, true);
-            if (!live_) return none;
+            const detail::Type& star_inner = analysis_.exprs.at(&base.args.front()).type;
+            if (!star_inner.is_ref() && engine_detail::is_box(star_inner)) {
+                const Index box_slot = expression(base.args.front(), scope, true);
+                if (!live_) return none;
+                const detail::Type unwrapped = engine_detail::box_payload(star_inner);
+                base_slot = slot(types_.lower(unwrapped, base.pos), true);
+                fn_.code[append(Op::Field, base.pos, base_slot, {box_slot})].target = 0;
+            } else {
+                base_slot = expression(base.args.front(), scope, true);
+                if (!live_) return none;
+            }
         } else if (base.kind == Expr::Kind::Field || base.kind == Expr::Kind::Index) {
             std::vector<const Expr*> steps;
             const Expr* root_expr = &base;
@@ -1763,9 +1943,9 @@ private:
     }
 
     Index vector_clear(const Expr& e, Scope& scope) {
-        const Index vector = expression(e.args.front(), scope, true);
+        const Index vector = lower_method_receiver(e, scope, true);
         if (!live_) return none;
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
+        const Type elem_type = types_.lower(*effective_receiver_type(e).structure->vector_element(), e.pos);
         const Index zero = integer(Type::I32, 0, e.pos);
         const Index one = integer(Type::I32, 1, e.pos);
         const Index head = fn_.code.size();
@@ -1785,7 +1965,7 @@ private:
     }
 
     Index vector_fold(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
-        const Index vector = expression(e.args.front(), scope, true);
+        const Index vector = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Index init_val = expression(e.args[1], scope);
         if (!live_) return none;
@@ -1793,7 +1973,7 @@ private:
         const Index acc = slot(acc_type);
         copy(acc, init_val, e.pos);
         const auto& cb = *info.closure;
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
+        const Type elem_type = types_.lower(*effective_receiver_type(e).structure->vector_element(), e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
         const Index end = slot(Type::I32);
@@ -1828,12 +2008,12 @@ private:
     }
 
     Index vector_quantifier(const Expr& e, Scope& scope, const detail::ExprInfo& info, bool is_any) {
-        const Index vector = expression(e.args.front(), scope, true);
+        const Index vector = lower_method_receiver(e, scope, true);
         if (!live_) return none;
         const Index res = slot(Type::Bool);
         fn_.code[append(Op::Boolean, e.pos, res)].integer = !is_any ? 1 : 0;
         const auto& predicate = *info.closure;
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element(), e.pos);
+        const Type elem_type = types_.lower(*effective_receiver_type(e).structure->vector_element(), e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
         const Index end = slot(Type::I32);
@@ -2765,10 +2945,34 @@ private:
         case K::Assign: {
             const Expr& target = e.args.front();
             if (target.kind == K::Unary && target.text == "*") {
-                const Index ref_slot = expression(target.args.front(), scope, true);
-                if (!live_) return none;
+                const detail::Type& inner_dt = analysis_.exprs.at(&target.args.front()).type;
                 const auto& checked = analysis_.exprs.at(&target);
                 const Type bound = types_.lower(checked.type, target.pos);
+                if (inner_dt.kind == detail::Kind::RawPtr) {
+                    const Index ptr_slot = expression(target.args.front(), scope, true);
+                    if (!live_) return none;
+                    Index left = none;
+                    if (e.text != "=") {
+                        left = slot(bound);
+                        append(Op::RawPtrRead, target.pos, left, {ptr_slot});
+                    }
+                    Index value = expression(e.args[1], scope);
+                    if (!live_) return none;
+                    if (left != none) {
+                        const Index result = slot(bound);
+                        fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, e.text.size() - 1);
+                        value = result;
+                    }
+                    append(Op::RawPtrWrite, e.pos, none, {ptr_slot, value});
+                    return none;
+                }
+                Index ref_slot = expression(target.args.front(), scope, true);
+                if (!live_) return none;
+                if (!inner_dt.is_ref() && engine_detail::is_box(inner_dt)) {
+                    const Index box_ref = slot(types_.ref_slot_type(bound, true), true);
+                    fn_.code[append(Op::RefField, target.pos, box_ref, {ref_slot})].target = 0;
+                    ref_slot = box_ref;
+                }
                 Index left = none;
                 if (e.text != "=") {
                     left = slot(bound);
@@ -2797,40 +3001,71 @@ private:
                     root_expr = &root_expr->args.front();
                 }
                 std::reverse(steps.begin(), steps.end());
-                if (root_expr->kind == K::Unary && root_expr->text == "*") {
-                    const Expr& inner_ref_expr = root_expr->args.front();
-                    const detail::Type& seq_ref_ty = analysis_.exprs.at(&inner_ref_expr).type;
-                    if (seq_ref_ty.kind == detail::Kind::Ref && !uses_borrowed_struct_mir(seq_ref_ty)) {
-                        Index cur_ref = expression(inner_ref_expr, scope, true);
+                const bool has_box_deref = std::ranges::any_of(steps, [&](const Expr* s) {
+                    return analysis_.exprs.at(s).box_deref_depth > 0;
+                });
+                const bool star_box = root_expr->kind == K::Unary && root_expr->text == "*" &&
+                    !analysis_.exprs.at(&root_expr->args.front()).type.is_ref() &&
+                    engine_detail::is_box(analysis_.exprs.at(&root_expr->args.front()).type);
+                const bool use_ref_chain = has_box_deref || star_box ||
+                    (root_expr->kind == K::Unary && root_expr->text == "*" &&
+                     analysis_.exprs.at(&root_expr->args.front()).type.kind == detail::Kind::Ref &&
+                     !uses_borrowed_struct_mir(analysis_.exprs.at(&root_expr->args.front()).type));
+                if (use_ref_chain) {
+                    Index cur_ref = none;
+                    detail::Type cur_dt;
+                    if (root_expr->kind == K::Unary && root_expr->text == "*") {
+                        cur_ref = expression(root_expr->args.front(), scope, true);
+                        cur_dt = analysis_.exprs.at(&root_expr->args.front()).type;
                         if (!live_) return none;
-                        for (const Expr* step : steps) {
-                            const auto& step_info = analysis_.exprs.at(step);
-                            const Type step_elem = types_.lower(step_info.type, step->pos);
-                            const Index next_ref = slot(types_.ref_slot_type(step_elem, true), true);
-                            if (step->kind == K::Field) {
-                                fn_.code[append(Op::RefField, step->pos, next_ref, {cur_ref})].target = step_info.field_index;
-                            } else {
-                                const Index idx = expression(step->args[1], scope);
-                                if (!live_) return none;
-                                fn_.code[append(Op::RefIndex, step->pos, next_ref, {cur_ref, idx})].integer = 1;
-                            }
+                        if (star_box) {
+                            cur_dt = engine_detail::box_payload(cur_dt);
+                            const Index next_ref = slot(types_.ref_slot_type(types_.lower(cur_dt, root_expr->pos), true), true);
+                            fn_.code[append(Op::RefField, root_expr->pos, next_ref, {cur_ref})].target = 0;
                             cur_ref = next_ref;
                         }
-                        Index left = none;
-                        if (e.text != "=") {
-                            left = slot(bound);
-                            append(Op::RefRead, target.pos, left, {cur_ref});
-                        }
-                        Index value = expression(e.args[1], scope);
+                    } else if (root_expr->kind == K::Name) {
+                        cur_ref = *scope.find(root_expr->text);
+                        cur_dt = analysis_.exprs.at(root_expr).type;
+                    } else {
+                        cur_ref = expression(*root_expr, scope, true);
+                        cur_dt = analysis_.exprs.at(root_expr).type;
                         if (!live_) return none;
-                        if (left != none) {
-                            const Index result = slot(bound);
-                            fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, e.text.size() - 1);
-                            value = result;
-                        }
-                        append(Op::RefWrite, e.pos, none, {cur_ref, value});
-                        return none;
                     }
+                    for (const Expr* step : steps) {
+                        const auto& step_info = analysis_.exprs.at(step);
+                        for (std::size_t d = 0; d < step_info.box_deref_depth; ++d) {
+                            cur_dt = engine_detail::box_payload(cur_dt.referent());
+                            const Index peeled_ref = slot(types_.ref_slot_type(types_.lower(cur_dt, step->pos), true), true);
+                            fn_.code[append(Op::RefField, step->pos, peeled_ref, {cur_ref})].target = 0;
+                            cur_ref = peeled_ref;
+                        }
+                        const Type step_elem = types_.lower(step_info.type, step->pos);
+                        const Index next_ref = slot(types_.ref_slot_type(step_elem, true), true);
+                        if (step->kind == K::Field) {
+                            fn_.code[append(Op::RefField, step->pos, next_ref, {cur_ref})].target = step_info.field_index;
+                        } else {
+                            const Index idx = expression(step->args[1], scope);
+                            if (!live_) return none;
+                            fn_.code[append(Op::RefIndex, step->pos, next_ref, {cur_ref, idx})].integer = 1;
+                        }
+                        cur_ref = next_ref;
+                        cur_dt = step_info.type;
+                    }
+                    Index left = none;
+                    if (e.text != "=") {
+                        left = slot(bound);
+                        append(Op::RefRead, target.pos, left, {cur_ref});
+                    }
+                    Index value = expression(e.args[1], scope);
+                    if (!live_) return none;
+                    if (left != none) {
+                        const Index result = slot(bound);
+                        fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, e.text.size() - 1);
+                        value = result;
+                    }
+                    append(Op::RefWrite, e.pos, none, {cur_ref, value});
+                    return none;
                 }
                 const Index root_slot = (root_expr->kind == K::Unary && root_expr->text == "*")
                     ? expression(root_expr->args.front(), scope, true)
@@ -2906,10 +3141,7 @@ private:
                 return none;
             }
             if (field) {
-                const Expr& recv_e = target.args.front();
-                const Index receiver = (recv_e.kind == K::Unary && recv_e.text == "*")
-                    ? expression(recv_e.args.front(), scope, true)
-                    : expression(recv_e, scope, true);
+                const Index receiver = lower_method_receiver(target, scope, true);
                 if (!live_) return none;
                 Index left = none;
                 if (e.text != "=") {
@@ -3007,6 +3239,30 @@ private:
         }
         if (e.kind == K::Unary && e.text == "*") {
             const detail::Type& inner_detail = analysis_.exprs.at(&e.args.front()).type;
+            if (inner_detail.kind == detail::Kind::RawPtr) {
+                const Index ptr_slot = expression(e.args.front(), scope, true);
+                if (!live_) return none;
+                const Index dst = slot(type);
+                append(Op::RawPtrRead, e.pos, dst, {ptr_slot});
+                return dst;
+            }
+            if (!inner_detail.is_ref() && engine_detail::is_box(inner_detail)) {
+                if (engine_detail::is_copy_type(meta.type)) {
+                    const Index box_slot = expression(e.args.front(), scope, true);
+                    if (!live_) return none;
+                    const Index ref_slot = slot(types_.ref_slot_type(type, false), true);
+                    fn_.code[append(Op::RefField, e.pos, ref_slot, {box_slot})].target = 0;
+                    const Index dst = slot(type);
+                    append(Op::RefRead, e.pos, dst, {ref_slot});
+                    return dst;
+                }
+                const Index box_slot = expression(e.args.front(), scope);
+                if (!live_) return none;
+                const Index dst = slot(type);
+                const Op op = types_.owns(type) ? Op::TakeField : Op::Field;
+                fn_.code[append(op, e.pos, dst, {box_slot})].target = 0;
+                return dst;
+            }
             if (inner_detail.kind == detail::Kind::Ref) {
                 const Index ref_slot = expression(e.args.front(), scope, true);
                 if (!live_) return none;
@@ -3031,9 +3287,56 @@ private:
             }
             if (meta.type.is_str_ref() || meta.type.kind == detail::Kind::Text)
                 return expression(operand, scope, true);
+            if (operand.kind == K::Unary && operand.text == "*") {
+                std::vector<const Expr*> stars;
+                const Expr* base = &operand;
+                while (base->kind == K::Unary && base->text == "*") {
+                    stars.push_back(base);
+                    base = &base->args.front();
+                }
+                std::reverse(stars.begin(), stars.end());
+                Index cur = expression(*base, scope, true);
+                if (!live_) return none;
+                detail::Type cur_dt = analysis_.exprs.at(base).type;
+                for (std::size_t i = 0; i < stars.size(); ++i) {
+                    const bool last = (i + 1 == stars.size());
+                    const Expr* star = stars[i];
+                    if (cur_dt.is_ref()) {
+                        cur_dt = engine_detail::strip_borrow(cur_dt);
+                        if (!last && fn_.slots.at(cur).kind == Type::Ref && cur_dt.is_ref()) {
+                            const Index next = slot(types_.lower(cur_dt, star->pos), true);
+                            append(Op::RefRead, star->pos, next, {cur});
+                            cur = next;
+                        }
+                    } else if (engine_detail::is_box(cur_dt)) {
+                        cur_dt = engine_detail::box_payload(cur_dt);
+                        if (last && uses_borrowed_struct_mir(meta.type) &&
+                            fn_.slots.at(cur).kind == Type::Struct) {
+                            const Index dst = slot(type, true);
+                            fn_.code[append(Op::Field, star->pos, dst, {cur})].target = 0;
+                            cur = dst;
+                        } else if (last && !uses_borrowed_struct_mir(meta.type)) {
+                            const Index dst = slot(type, true);
+                            fn_.code[append(Op::RefField, star->pos, dst, {cur})].target = 0;
+                            cur = dst;
+                        } else {
+                            const Index next = slot(
+                                types_.ref_slot_type(types_.lower(cur_dt, star->pos), is_mut), true);
+                            fn_.code[append(Op::RefField, star->pos, next, {cur})].target = 0;
+                            cur = next;
+                        }
+                    }
+                }
+                if (fn_.slots.at(cur) == type) return cur;
+                const Index dst = slot(type, true);
+                if (fn_.slots.at(cur).kind == Type::Ref && uses_borrowed_struct_mir(meta.type)) {
+                    append(Op::RefRead, e.pos, dst, {cur});
+                } else {
+                    copy(dst, cur, e.pos);
+                }
+                return dst;
+            }
             if (uses_borrowed_struct_mir(meta.type)) {
-                if (operand.kind == K::Unary && operand.text == "*")
-                    return expression(operand.args.front(), scope, true);
                 if (is_mut && operand.kind == K::Index) {
                     const detail::Type& arr_dt = analysis_.exprs.at(&operand.args.front()).type.referent();
                     if (arr_dt.kind == detail::Kind::Array && operand.args.front().kind == K::Name) {
@@ -3044,14 +3347,6 @@ private:
                     }
                 }
                 return expression(operand, scope, true);
-            }
-            if (operand.kind == K::Unary && operand.text == "*") {
-                const Index r_slot = expression(operand.args.front(), scope, true);
-                if (!live_) return none;
-                if (fn_.slots.at(r_slot) == type) return r_slot;
-                const Index dst = slot(type, true);
-                copy(dst, r_slot, e.pos);
-                return dst;
             }
             if (operand.kind == K::Name) {
                 const Index local = *scope.find(operand.text);
@@ -3078,23 +3373,39 @@ private:
                 }
                 std::reverse(steps.begin(), steps.end());
                 Index cur = none;
+                detail::Type cur_dt;
                 if (root_expr->kind == K::Name) {
                     cur = *scope.find(root_expr->text);
-                    const detail::Type& root_dt = analysis_.exprs.at(root_expr).type.referent();
+                    cur_dt = analysis_.exprs.at(root_expr).type;
+                    const detail::Type& root_dt = cur_dt.referent();
                     if (is_mut && root_dt.kind == detail::Kind::Array &&
                         !types_.owns(fn_.slots.at(cur)) && fn_.slots.at(cur).kind == Type::Array) {
                         append(Op::ArrayDetach, root_expr->pos, cur, {cur});
                     }
                 } else if (root_expr->kind == K::Unary && root_expr->text == "*") {
                     cur = expression(root_expr->args.front(), scope, true);
+                    cur_dt = analysis_.exprs.at(&root_expr->args.front()).type;
                     if (!live_) return none;
+                    if (!cur_dt.is_ref() && engine_detail::is_box(cur_dt)) {
+                        cur_dt = engine_detail::box_payload(cur_dt);
+                        const Index unwrapped_ref = slot(types_.ref_slot_type(types_.lower(cur_dt, root_expr->pos), is_mut), true);
+                        fn_.code[append(Op::RefField, root_expr->pos, unwrapped_ref, {cur})].target = 0;
+                        cur = unwrapped_ref;
+                    }
                 } else {
                     cur = expression(*root_expr, scope, true);
+                    cur_dt = analysis_.exprs.at(root_expr).type;
                     if (!live_) return none;
                 }
                 for (std::size_t k = 0; k < steps.size(); ++k) {
                     const Expr& step = *steps[k];
                     const auto& step_info = analysis_.exprs.at(&step);
+                    for (std::size_t d = 0; d < step_info.box_deref_depth; ++d) {
+                        cur_dt = engine_detail::box_payload(cur_dt.referent());
+                        const Index peeled_ref = slot(types_.ref_slot_type(types_.lower(cur_dt, step.pos), is_mut), true);
+                        fn_.code[append(Op::RefField, step.pos, peeled_ref, {cur})].target = 0;
+                        cur = peeled_ref;
+                    }
                     const bool last = k + 1 == steps.size();
                     const Type step_type = types_.lower(step_info.type, step.pos);
                     const Index dst = last ? slot(type, true) : slot(types_.ref_slot_type(step_type, is_mut), true);
@@ -3114,6 +3425,7 @@ private:
                         fn_.code[append(Op::RefIndex, step.pos, dst, {cur, idx_slot})].integer = is_mut ? 1 : 0;
                     }
                     cur = dst;
+                    cur_dt = step_info.type;
                 }
                 return cur;
             }
@@ -3178,7 +3490,7 @@ private:
         if (meta.method == detail::Method::VecMap) return vector_map(e, scope, meta);
         if (meta.method == detail::Method::VecFilter) return vector_filter(e, scope, meta);
         if (meta.method == detail::Method::VecClone || meta.method == detail::Method::OptionClone ||
-            meta.method == detail::Method::PhiClone)
+            meta.method == detail::Method::PhiClone || meta.method == detail::Method::BoxClone)
             return cloned_receiver(e, scope);
         if (meta.method == detail::Method::VecIsEmpty) return vector_is_empty(e, scope);
         if (meta.method == detail::Method::VecPop) return vector_pop(e, scope, meta);
@@ -3267,12 +3579,9 @@ private:
                 fp_sig = analysis_.exprs.at(&e.args[0]).type.fn_sig.get();
                 arg_offset = 1;
             } else if (meta.ref_field_call) {
-                const Expr& recv_e = e.args[0];
-                const Index recv_slot = (recv_e.kind == K::Unary && recv_e.text == "*")
-                    ? expression(recv_e.args.front(), scope, true)
-                    : expression(recv_e, scope, true);
+                const Index recv_slot = lower_method_receiver(e, scope, true);
                 if (!live_) return none;
-                const auto& st = *analysis_.exprs.at(&recv_e).type.referent().structure;
+                const auto& st = *effective_receiver_type(e).structure;
                 const detail::Type& fty = st.fields[meta.field_index];
                 fp_sig = fty.fn_sig.get();
                 fn_slot = slot(types_.lower(fty, e.pos));
@@ -3310,16 +3619,28 @@ private:
             const bool receiver = n == 0 && (projection || borrowed_method);
             const bool borrowed = n < meta.borrowed_args.size() && meta.borrowed_args[n];
             const Expr& arg_e = e.args[n];
-            const bool unwrap_deref = receiver && arg_e.kind == K::Unary && arg_e.text == "*" &&
-                (analysis_.exprs.at(&arg_e.args.front()).type.referent().kind == detail::Kind::Struct ||
-                 (e.kind == K::Index &&
-                  analysis_.exprs.at(&arg_e.args.front()).type.referent().kind == detail::Kind::Array));
-            Index value = unwrap_deref
-                ? expression(arg_e.args.front(), scope, true)
-                : expression(arg_e, scope, receiver || borrowed);
-            if (!live_) return none;
+            const bool call_raw_ptr_ref = e.kind == K::Call &&
+                (meta.builtin == B::PtrFromRef || meta.builtin == B::PtrFromMut);
+            Index value = none;
+            if (n == 0 && (projection || e.kind == K::Method) &&
+                (meta.box_deref_depth > 0 ||
+                 (receiver && arg_e.kind == K::Unary && arg_e.text == "*" && !arg_e.args.empty() &&
+                  !analysis_.exprs.at(&arg_e.args.front()).type.is_ref() &&
+                  engine_detail::is_box(analysis_.exprs.at(&arg_e.args.front()).type)))) {
+                value = lower_method_receiver(e, scope, receiver || borrowed);
+                if (!live_) return none;
+            } else {
+                const bool unwrap_deref = receiver && arg_e.kind == K::Unary && arg_e.text == "*" &&
+                    (analysis_.exprs.at(&arg_e.args.front()).type.referent().kind == detail::Kind::Struct ||
+                     (e.kind == K::Index &&
+                      analysis_.exprs.at(&arg_e.args.front()).type.referent().kind == detail::Kind::Array));
+                value = unwrap_deref
+                    ? expression(arg_e.args.front(), scope, true)
+                    : expression(arg_e, scope, receiver || borrowed || call_raw_ptr_ref);
+                if (!live_) return none;
+            }
             if (n == 0 && meta.arc_receiver) {
-                const detail::Type* inside = &analysis_.exprs.at(&e.args.front()).type.referent();
+                const detail::Type* inside = &effective_receiver_type(e);
                 while (inside->kind == detail::Kind::Struct && inside->structure->is_arc()) {
                     const Index box = slot(fn_.slots.at(value), true);
                     append(Op::ArcBorrow, e.pos, box, {value});
@@ -3376,7 +3697,7 @@ private:
         } else if (e.kind == K::Repeat) {
             op = Op::RepeatArray;
         } else if (e.kind == K::Index) {
-            const auto& sequence = analysis_.exprs.at(&e.args.front()).type.referent();
+            const auto& sequence = effective_receiver_type(e);
             op = sequence.kind == detail::Kind::Slice ? Op::SliceIndex
                 : (sequence.kind == detail::Kind::Struct && sequence.structure->is_vector() ? Op::VecIndex : Op::IndexArray);
         } else if (e.kind == K::Binary &&
@@ -3482,6 +3803,8 @@ private:
             case detail::Method::GuardGet: op = Op::GuardGet; break;
             case detail::Method::GuardSet: op = Op::GuardSet; break;
             case detail::Method::GuardReplace: op = Op::GuardReplace; break;
+            case detail::Method::PtrIsNull: op = Op::RawPtrIsNull; break;
+            case detail::Method::PtrCast: return args.front();
             default: unsupported(e.pos, "this method");
             }
         } else {
@@ -3491,6 +3814,13 @@ private:
                 op = Op::DurationFromSeconds;
                 break;
             case B::VecNew: op = Op::MakeStruct; break;
+            case B::BoxNew: op = Op::MakeStruct; break;
+            case B::PtrFromRef:
+            case B::PtrFromMut: op = Op::RawPtrFromRef; break;
+            case B::PtrNull:
+            case B::PtrNullMut: op = Op::RawPtrNull; break;
+            case B::SliceFromRawParts:
+            case B::SliceFromRawPartsMut: op = Op::SliceFromRawParts; break;
             case B::MutexNew: op = Op::MutexNew; break;
             case B::RwLockNew: op = Op::RwLockNew; break;
             case B::ArcNew: {
@@ -3581,7 +3911,7 @@ private:
         }
         if (op == Op::ScaleI32) i.integer = meta.i32_scale;
         if (op == Op::ScaleI64) i.i64_scale = meta.i64_scale;
-        if (op == Op::Integer) i.integer = analysis_.exprs.at(&e.args.front()).type.referent().length;
+        if (op == Op::Integer) i.integer = effective_receiver_type(e).length;
         if (op == Op::Print) i.text = display_unit(e.args.front());
         if (op == Op::Format) {
             for (const Expr& part : e.args) i.format_units.push_back(display_unit(part));

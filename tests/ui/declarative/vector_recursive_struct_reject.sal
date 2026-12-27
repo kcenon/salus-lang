@@ -1,3 +1,0 @@
-module work;
-struct Recursive { children: Vec<Recursive>; } // expect-error: E_TYPE
-fn main() {}

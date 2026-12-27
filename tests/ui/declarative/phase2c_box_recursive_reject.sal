@@ -1,0 +1,5 @@
+module work;
+
+struct RecDirect { next: RecDirect; } // expect-error: E_TYPE recursive by-value
+
+fn main() {}

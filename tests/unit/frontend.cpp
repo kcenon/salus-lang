@@ -4339,6 +4339,65 @@ void test_mir_verify() {
                     "OK|OK|OK|OK|dtor", got);
     }
 
+    // 9c. Phase 2C Box<T>, nested Vec<T>, and raw pointer / slice ops pass mir::verify and reject malformed IR (#591).
+    {
+        const std::string got = attempt([&] {
+            const auto prog = salus::parse(
+                "module u_phase2c_verify;\n"
+                "enum Tree { Leaf(i32), Node(Box<Tree>, Box<Tree>) }\n"
+                "fn main() {\n"
+                "    let t = Tree::Node(Box::new(Tree::Leaf(1)), Box::new(Tree::Leaf(2)));\n"
+                "    var vv = Vec::<Vec<i32>>::new();\n"
+                "    var row = Vec::<i32>::new();\n"
+                "    row.push(7);\n"
+                "    vv.push(row);\n"
+                "    var arr: [i32; 2] = [3, 4];\n"
+                "    let pc = ptr::from_ref(&arr[0]);\n"
+                "    let pm = ptr::from_mut(&mut arr[1]);\n"
+                "    let n = ptr::null::<i32>();\n"
+                "    #[safety(\"unit verify raw ptr ops\")]\n"
+                "    unsafe {\n"
+                "        *pm = *pc + 1;\n"
+                "        let len2: usize = 2;\n"
+                "        let s = slice::from_raw_parts(pc, len2);\n"
+                "        io::println(s[0] + vv[0][0]);\n"
+                "    }\n"
+                "    let _ = n.is_null();\n"
+                "    let _ = t;\n"
+                "}\n");
+            salus::detail::Effects effects;
+            const auto analysis = salus::detail::analyze(prog, true, nullptr, &effects);
+            const Module m_def = lower(prog, false);
+            const Module m_dbg = lower(prog, true);
+            const Module m_ret = lower(prog, analysis, true, true);
+
+            Function bad_null{};
+            bad_null.name = "bad_null";
+            bad_null.slots = {Type::I32};
+            bad_null.code = {mk_instr(Op::RawPtrNull, 0), mk_instr(Op::Return)};
+
+            Function bad_write{};
+            bad_write.name = "bad_write";
+            bad_write.slots = {Type::I32, Type::I32};
+            bad_write.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Integer, 1),
+                              mk_instr(Op::RawPtrWrite, none, {0, 1}), mk_instr(Op::Return)};
+
+            Function bad_slice{};
+            bad_slice.name = "bad_slice";
+            bad_slice.slots = {Type::RawPtr, Type::I32, Type::Bool};
+            bad_slice.code = {mk_instr(Op::RawPtrNull, 0), mk_instr(Op::Integer, 1),
+                              mk_instr(Op::SliceFromRawParts, 2, {0, 1}), mk_instr(Op::Return)};
+
+            return rule_of(m_def) + "|" + rule_of(m_dbg) + "|" + rule_of(m_ret) + "|" +
+                   rule_of(single_fn_module(bad_null)) + "|" +
+                   rule_of(single_fn_module(bad_write)) + "|" +
+                   rule_of(single_fn_module(bad_slice));
+        });
+        table.check("lower/phase2c-box-vec-rawptr-verify",
+                    "Phase 2C Box<T>, nested Vec<T>, and RawPtr/SliceFromRawParts pass mir::verify and reject bad IR",
+                    "OK|OK|OK|V2|V2|V2", got);
+    }
+
     // 10. Deterministic single-instruction mutation harness over lowered MIR modules.
     {
         const std::string got = attempt([&] {

@@ -2027,6 +2027,14 @@ private:
 
     coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
         switch (meta.builtin) {
+        case Builtin::BoxNew:
+        case Builtin::PtrFromRef:
+        case Builtin::PtrFromMut:
+        case Builtin::PtrNull:
+        case Builtin::PtrNullMut:
+        case Builtin::SliceFromRawParts:
+        case Builtin::SliceFromRawPartsMut:
+            fail(e.pos, "E_AST", "unsupported post-freeze builtin in frozen AST interpreter");
         case Builtin::VecNew:
             co_return own(meta.type.structure, {});
         case Builtin::ArcNew: {
@@ -3111,6 +3119,10 @@ private:
             audit_.flush();
             co_return receiver;
         }
+        case Method::BoxClone:
+        case Method::PtrCast:
+        case Method::PtrIsNull:
+            fail(e.pos, "E_AST", "unsupported post-freeze method in frozen AST interpreter");
         case Method::Clone:
         case Method::None: case Method::ArcClone:
             break;
@@ -4414,6 +4426,68 @@ struct AstFreezeChecker {
         if (fn && visited_fns.insert(fn).second) pending_fns.push_back(fn);
     }
 
+    static bool is_legacy_ast_vec_scalar_or_nominal(const detail::Type& el) {
+        const bool scalar = el.kind == detail::Kind::Number || el.kind == detail::Kind::Bool ||
+                            engine_detail::widens_to_i64(el.kind) || el.kind == detail::Kind::UInt64 ||
+                            el.kind == detail::Kind::USize || el.kind == detail::Kind::Char ||
+                            el.kind == detail::Kind::Text;
+        const bool nominal = el.kind == detail::Kind::Struct && el.structure &&
+                             !el.structure->is_arc() && !el.structure->is_box() &&
+                             !el.structure->is_sync() && !el.structure->is_vector() &&
+                             !el.structure->is_tuple() && !detail::is_checked_result(el) &&
+                             !detail::is_option(el);
+        return scalar || nominal;
+    }
+
+    static bool is_legacy_ast_vec_element(const detail::Type& el) {
+        return is_legacy_ast_vec_scalar_or_nominal(el) || el.kind == detail::Kind::PatientId ||
+               (el.kind == detail::Kind::Phi && (!el.element || is_legacy_ast_vec_scalar_or_nominal(*el.element)));
+    }
+
+    static bool struct_reaches_target(const detail::Type& type, const detail::StructInfo* target,
+                                      std::unordered_set<const detail::StructInfo*>& seen) {
+        if (type.element && struct_reaches_target(*type.element, target, seen)) return true;
+        if (type.kind != detail::Kind::Struct || !type.structure) return false;
+        const detail::StructInfo* info = type.structure;
+        if (info == target) return true;
+        if (info->is_box() || !seen.insert(info).second) return false;
+        for (const auto& field : info->fields) {
+            if (struct_reaches_target(field, target, seen)) return true;
+        }
+        for (const auto& variant : info->variants) {
+            for (const auto& field : variant.fields) {
+                if (struct_reaches_target(field, target, seen)) return true;
+            }
+        }
+        if (const auto* elem = info->vector_element()) {
+            if (struct_reaches_target(*elem, target, seen)) return true;
+        }
+        if (const auto* payload = info->sync_payload()) {
+            if (struct_reaches_target(*payload, target, seen)) return true;
+        }
+        if (const auto* aliased = info->aliased_type()) {
+            if (struct_reaches_target(*aliased, target, seen)) return true;
+        }
+        return false;
+    }
+
+    static bool struct_is_recursive(const detail::StructInfo* root) {
+        if (!root || root->is_box()) return false;
+        std::unordered_set<const detail::StructInfo*> seen;
+        for (const auto& field : root->fields) {
+            if (struct_reaches_target(field, root, seen)) return true;
+        }
+        for (const auto& variant : root->variants) {
+            for (const auto& field : variant.fields) {
+                if (struct_reaches_target(field, root, seen)) return true;
+            }
+        }
+        if (const auto* elem = root->vector_element()) {
+            if (struct_reaches_target(*elem, root, seen)) return true;
+        }
+        return false;
+    }
+
     std::optional<std::string_view> unsupported_type_feature(const detail::Type& type) {
         if (type.kind == detail::Kind::RawPtr) return "raw pointer types (`*const T` / `*mut T`)";
         if (type.type_id.valid()) {
@@ -4437,6 +4511,7 @@ struct AstFreezeChecker {
         if (type.closure) enqueue_fn(&type.closure->body);
         if (type.structure && visited_structs.insert(type.structure).second) {
             const detail::StructInfo& info = *type.structure;
+            if (info.is_box()) return "heap indirection (`Box<T>`)";
             for (const auto& field : info.fields) {
                 if (const auto feat = unsupported_type_feature(field)) return feat;
             }
@@ -4447,6 +4522,7 @@ struct AstFreezeChecker {
             }
             if (const auto* elem = info.vector_element()) {
                 if (const auto feat = unsupported_type_feature(*elem)) return feat;
+                if (!is_legacy_ast_vec_element(*elem)) return "nested `Vec<T>` compositions";
             }
             if (const auto* payload = info.sync_payload()) {
                 if (const auto feat = unsupported_type_feature(*payload)) return feat;
@@ -4457,6 +4533,7 @@ struct AstFreezeChecker {
             for (const auto& arg : info.all_type_arguments()) {
                 if (const auto feat = unsupported_type_feature(arg)) return feat;
             }
+            if (struct_is_recursive(&info)) return "recursive container types";
             if (const auto* future = info.owned_future()) enqueue_fn(&future->body);
             enqueue_fn(info.effective_destructor());
             for (const Function* dtor : info.destructors) enqueue_fn(dtor);
@@ -4484,6 +4561,18 @@ struct AstFreezeChecker {
     void check_expr(const Expr& e) {
         if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
             const detail::ExprInfo& info = it->second;
+            if (info.builtin == detail::Builtin::BoxNew || info.method == detail::Method::BoxClone) {
+                reject(e.pos, "heap indirection (`Box<T>`)");
+            }
+            if (info.builtin == detail::Builtin::PtrFromRef || info.builtin == detail::Builtin::PtrFromMut ||
+                info.builtin == detail::Builtin::PtrNull || info.builtin == detail::Builtin::PtrNullMut ||
+                info.method == detail::Method::PtrIsNull || info.method == detail::Method::PtrCast) {
+                reject(e.pos, "raw pointer types (`*const T` / `*mut T`)");
+            }
+            if (info.builtin == detail::Builtin::SliceFromRawParts ||
+                info.builtin == detail::Builtin::SliceFromRawPartsMut) {
+                reject(e.pos, "raw pointer slice bridging (`slice::from_raw_parts`)");
+            }
             check_type(info.type, e.pos);
             enqueue_fn(info.callee);
             enqueue_fn(info.secondary_callee);

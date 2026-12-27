@@ -1,0 +1,11 @@
+#![safety_class(C)]
+module work;
+
+#[derive(Clone)]
+struct Holder { b: Box<i32>; } // expect-error: E_PROFILE dynamic allocation
+
+fn bad_derive_clone(h: &Holder) -> Holder {
+    h.clone()
+}
+
+fn main() {}

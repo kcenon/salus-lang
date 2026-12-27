@@ -74,7 +74,7 @@ EXPECTED_STDOUT = (
     "type_id_core: 11 passed\n"
     "struct_meta_and_spec_cache: 10 passed\n"
     "local_int_float_inference: 12 passed\n"
-    "mir_verify: 16 passed\n"
+    "mir_verify: 17 passed\n"
     "OK\n"
 )
 

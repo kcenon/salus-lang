@@ -346,6 +346,15 @@ Type Checker::check_call(const Expr& e, const Scope& scope, const Type* expect) 
         return *res;
     if (const auto res = check_wrapper_new("RwLock", Builtin::RwLockNew, &is_rwlock, &sync_payload, &Checker::rwlock_type, true))
         return *res;
+    const auto is_user_box_declared = [&]() {
+        if (local_types_ && local_types_->find("Box") != nullptr) return true;
+        if (analysis_.structures.contains(scoped_name(e.pos.file, "Box"))) return true;
+        return selected_type("Box", e.pos) != nullptr;
+    };
+    if (!is_user_box_declared()) {
+        if (const auto res = check_wrapper_new("Box", Builtin::BoxNew, &is_box, arc_expected_payload, &Checker::box_type, false))
+            return *res;
+    }
 
     if (path == "u8::try_from" && !imported_module("u8", path, e.pos)) {
         require_arity(e, path, 1, e.args.size());
@@ -630,6 +639,143 @@ Type Checker::check_call(const Expr& e, const Scope& scope, const Type* expect) 
             fail(e.pos, "E_TYPE", "Vec expects one type argument");
         info.type = struct_type(*vector_type_of(resolve_type(e.path_generic->args[0], e.pos), e.pos));
         info.builtin = Builtin::VecNew;
+        return record(e, std::move(info));
+    }
+    const auto raw_ptr_fn_match = [&](std::string_view fn_name) -> bool {
+        if (owner) return false;
+        const auto sep = fn_name.find("::");
+        const std::string_view mod = fn_name.substr(0, sep);
+        if (imported_module(std::string(mod), std::string(fn_name), e.pos)) return false;
+        if (e.path_generic) return e.path_generic->base == fn_name && e.path_generic->rest.empty();
+        return path == fn_name;
+    };
+    const auto check_raw_ptr_pointee = [&](const Type& pointee, Position pos) {
+        if (leaf_type(pointee).kind == Kind::Slice) {
+            fail(pos, "E_TYPE", "a raw pointer cannot point to a slice type `" + type_text(pointee) + "`");
+        }
+        if (is_protected(pointee)) {
+            fail(pos, "E_PHI", "protected type `" + type_text(pointee) + "` cannot be used behind a raw pointer");
+        }
+    };
+    if (raw_ptr_fn_match("ptr::from_ref") || raw_ptr_fn_match("ptr::from_mut")) {
+        const bool is_mut = raw_ptr_fn_match("ptr::from_mut");
+        const std::string fn_label = is_mut ? "ptr::from_mut" : "ptr::from_ref";
+        require_arity(e, fn_label, 1, e.args.size());
+        std::optional<Type> explicit_t;
+        if (e.path_generic) {
+            if (e.path_generic->args.size() != 1)
+                fail(e.pos, "E_TYPE", "`" + fn_label + "` expects one type argument");
+            explicit_t = resolve_type(e.path_generic->args[0], e.pos);
+            check_raw_ptr_pointee(*explicit_t, e.pos);
+        }
+        const Expr& arg = e.args.front();
+        std::optional<Type> arg_expect;
+        if (explicit_t) {
+            arg_expect = ref_type(*explicit_t, is_mut ? Mutability::Mutable : Mutability::Shared);
+        } else if (expect && expect->kind == Kind::RawPtr && expect->element) {
+            arg_expect = ref_type(*expect->element, is_mut ? Mutability::Mutable : Mutability::Shared);
+        }
+        const Type arg_t = (arg.kind == Expr::Kind::Name && shared_structure_place(arg, scope))
+            ? check_name(arg, scope, true)
+            : (arg_expect ? check_expected(arg, scope, *arg_expect) : check_expr(arg, scope));
+        if (arg_t.kind == Kind::Never) return record(e, arg_t);
+        if (!arg_t.is_ref() || !arg_t.is_borrowed_value() || arg_t.is_str_ref()) {
+            fail(arg.pos, "E_TYPE",
+                 "`" + fn_label + "` requires a `" + (is_mut ? "&mut T" : "&T") + "` reference, got `" +
+                     display_type(arg_t) + "`");
+        }
+        if (is_mut && !arg_t.is_exclusive_borrow()) {
+            fail(arg.pos, "E_BORROW",
+                 "`ptr::from_mut` requires an exclusive `&mut T` reference, got `" + display_type(arg_t) + "`");
+        }
+        Type inner = resolve_type_vars(strip_borrow(arg_t));
+        if (explicit_t) {
+            require_assignable(ref_type(*explicit_t, is_mut ? Mutability::Mutable : Mutability::Shared), arg_t,
+                               arg.pos, fn_label + " argument");
+            inner = resolve_type_vars(*explicit_t);
+        }
+        check_raw_ptr_pointee(inner, arg.pos);
+        info.builtin = is_mut ? Builtin::PtrFromMut : Builtin::PtrFromRef;
+        info.type = raw_ptr_type(std::move(inner), is_mut);
+        return record(e, std::move(info));
+    }
+    if (raw_ptr_fn_match("ptr::null") || raw_ptr_fn_match("ptr::null_mut")) {
+        const bool is_mut = raw_ptr_fn_match("ptr::null_mut");
+        const std::string fn_label = is_mut ? "ptr::null_mut" : "ptr::null";
+        require_arity(e, fn_label, 0, e.args.size());
+        std::optional<Type> target_t;
+        if (e.path_generic) {
+            if (e.path_generic->args.size() != 1)
+                fail(e.pos, "E_TYPE", "`" + fn_label + "` expects one type argument");
+            target_t = resolve_type(e.path_generic->args[0], e.pos);
+        } else if (expect && expect->kind == Kind::RawPtr && expect->element) {
+            target_t = *expect->element;
+        } else {
+            fail(e.pos, "E_TYPE",
+                 "`" + fn_label + "` needs a pointee type; write `" + fn_label +
+                     "::<T>()` or annotate a `*" + (is_mut ? "mut" : "const") + " T` binding");
+        }
+        check_raw_ptr_pointee(*target_t, e.pos);
+        info.builtin = is_mut ? Builtin::PtrNullMut : Builtin::PtrNull;
+        info.type = raw_ptr_type(std::move(*target_t), is_mut);
+        return record(e, std::move(info));
+    }
+    if (raw_ptr_fn_match("slice::from_raw_parts") || raw_ptr_fn_match("slice::from_raw_parts_mut")) {
+        const bool is_mut = raw_ptr_fn_match("slice::from_raw_parts_mut");
+        const std::string fn_label = is_mut ? "slice::from_raw_parts_mut" : "slice::from_raw_parts";
+        if (in_phi_map_) {
+            fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot call `" + fn_label + "` [CL-72]");
+        }
+        if (in_contract_) {
+            fail(e.pos, "E_TYPE", "a contract predicate cannot call `" + fn_label + "`");
+        }
+        if (unsafe_depth_ == 0) {
+            fail(e.pos, "E_TYPE",
+                 "`" + fn_label + "` can only be called inside a #[safety(\"...\")] unsafe block");
+        }
+        require_arity(e, fn_label, 2, e.args.size());
+        std::optional<Type> explicit_t;
+        if (e.path_generic) {
+            if (e.path_generic->args.size() != 1)
+                fail(e.pos, "E_TYPE", "`" + fn_label + "` expects one type argument");
+            explicit_t = resolve_type(e.path_generic->args[0], e.pos);
+        }
+        std::optional<Type> ptr_expect;
+        if (explicit_t) {
+            ptr_expect = raw_ptr_type(*explicit_t, is_mut);
+        } else if (expect && expect->kind == Kind::Slice && expect->element) {
+            ptr_expect = raw_ptr_type(*expect->element, is_mut);
+        }
+        const Type ptr_t = resolve_type_vars(
+            ptr_expect ? check_expected(e.args[0], scope, *ptr_expect) : check_expr(e.args[0], scope));
+        const Type usize_t = simple_type(Kind::USize);
+        const Type len_t = resolve_type_vars(check_expected(e.args[1], scope, usize_t));
+        if (ptr_t.kind == Kind::Never || len_t.kind == Kind::Never) return record(e, simple_type(Kind::Never));
+        if (ptr_t.kind != Kind::RawPtr || !ptr_t.element) {
+            fail(e.args[0].pos, "E_TYPE",
+                 "`" + fn_label + "` expects a `" + (is_mut ? "*mut T" : "*const T") + "` pointer, got `" +
+                     display_type(ptr_t) + "`");
+        }
+        if (is_mut && !ptr_t.is_mutable_ptr()) {
+            fail(e.args[0].pos, "E_BORROW",
+                 "`slice::from_raw_parts_mut` requires a `*mut T` pointer, got `" + display_type(ptr_t) + "`");
+        }
+        Type elem = explicit_t ? resolve_type_vars(*explicit_t) : resolve_type_vars(*ptr_t.element);
+        if (elem.kind == Kind::Void) {
+            fail(e.pos, "E_TYPE", "`" + fn_label + "` cannot construct a slice of `void`; cast pointer first");
+        }
+        check_raw_ptr_pointee(elem, e.pos);
+        if (!is_raw_ptr_data_type(elem)) {
+            fail(e.pos, is_copy_type(elem) ? "E_TYPE" : "E_BORROW",
+                 "`" + fn_label + "` requires a Copy FFI-safe element type, got `" + type_text(elem) + "`");
+        }
+        if (explicit_t) {
+            require_assignable(raw_ptr_type(elem, is_mut), ptr_t, e.args[0].pos,
+                               "pointer argument of `" + fn_label + "`");
+        }
+        require_assignable(usize_t, len_t, e.args[1].pos, "length argument of `" + fn_label + "`");
+        info.builtin = is_mut ? Builtin::SliceFromRawPartsMut : Builtin::SliceFromRawParts;
+        info.type = slice_type(std::move(elem), is_mut);
         return record(e, std::move(info));
     }
     const bool is_cell_explicit = !owner && e.path_generic &&
@@ -1515,12 +1661,13 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             ? check_name(inner, scope, true)
             : check_expr(inner, scope);
         if (ref_t.kind == Kind::Never) return record(e, ref_t);
-        if (!ref_t.is_ref() || !ref_t.is_borrowed_value()) {
+        if ((!ref_t.is_ref() || !ref_t.is_borrowed_value()) && !is_box(ref_t)) {
             fail(target.pos, "E_TYPE",
                  "cannot dereference a value of type " + display_type(ref_t) + " that is not a reference");
         }
-        record(target, strip_borrow(ref_t));
-        receiver = ref_t;
+        Type inner_t = ref_t.is_ref() ? strip_borrow(ref_t) : box_payload(ref_t);
+        record(target, inner_t);
+        receiver = ref_t.is_ref() ? ref_t : std::move(inner_t);
     } else {
         receiver = bound && (bound->is_cell_ref() || bound->is_borrowed_value())
             ? check_name(target, scope, true)
@@ -1528,16 +1675,73 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     }
     require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
     const std::string& name = e.text;
-    const bool shared_owner = is_arc(receiver);
-    if (shared_owner && name == "clone" && !e.method_type_argument) {
+    if (is_box(receiver.referent()) && name == "clone" && !e.method_type_argument) {
+        require_arity(e, ".clone", 0, e.args.size() - 1);
+        check_cloneable_type(box_payload(receiver.referent()), e.pos);
+        ExprInfo info;
+        info.method = Method::BoxClone;
+        info.type = struct_type(*receiver.referent().structure);
+        return record(e, std::move(info));
+    }
+    if (const bool arc_init = is_arc(receiver); arc_init && name == "clone" && !e.method_type_argument) {
         require_arity(e, ".clone", 0, e.args.size() - 1);
         ExprInfo info;
         info.method = Method::ArcClone;
         info.type = struct_type(*receiver.struct_info());
         return record(e, std::move(info));
     }
+    std::size_t box_deref_depth = 0;
+    if (!is_arc(receiver)) {
+        while (is_box(receiver.referent())) {
+            const Type inner = box_payload(receiver.referent());
+            receiver = receiver.is_ref() && receiver.is_borrowed_value()
+                ? ref_type(inner, receiver.is_exclusive_borrow() ? Mutability::Mutable : Mutability::Shared)
+                : inner;
+            ++box_deref_depth;
+        }
+    }
+    const bool shared_owner = is_arc(receiver);
+    const Type result = [&]() -> Type {
     const Type& target_type = arc_receiver_type(receiver);
     Type recv_val = resolve_type_vars(receiver.referent());
+    if (recv_val.kind == Kind::RawPtr) {
+        if (name == "is_null") {
+            if (e.method_type_argument)
+                fail(e.method_type_argument->pos, "E_TYPE", "method `.is_null()` does not take a type argument");
+            require_arity(e, ".is_null", 0, e.args.size() - 1);
+            ExprInfo info;
+            info.method = Method::PtrIsNull;
+            info.type = simple_type(Kind::Bool);
+            return record(e, std::move(info));
+        }
+        if (name == "cast") {
+            require_arity(e, ".cast", 0, e.args.size() - 1);
+            if (!e.method_type_argument || !e.extra_method_type_arguments.empty()) {
+                fail(e.pos, "E_TYPE", "`.cast` requires one target type argument, e.g. `p.cast::<i32>()`");
+            }
+            Type target_elem = resolve_type(*e.method_type_argument, e.method_type_argument->pos);
+            if (leaf_type(target_elem).kind == Kind::Slice) {
+                fail(e.method_type_argument->pos, "E_TYPE",
+                     "a raw pointer cannot point to a slice type `" + type_text(target_elem) + "`");
+            }
+            if (is_protected(target_elem)) {
+                fail(e.method_type_argument->pos, "E_PHI",
+                     "protected type `" + type_text(target_elem) + "` cannot be used behind a raw pointer");
+            }
+            ExprInfo info;
+            info.method = Method::PtrCast;
+            info.type = raw_ptr_type(std::move(target_elem), recv_val.is_mutable_ptr());
+            return record(e, std::move(info));
+        }
+        if (name == "add" || name == "sub" || name == "offset" || name == "wrapping_add" ||
+            name == "wrapping_sub" || name == "wrapping_offset" || name == "byte_add" ||
+            name == "byte_sub" || name == "byte_offset") {
+            fail(e.pos, "E_TYPE",
+                 "pointer arithmetic method `." + name + "()` on `" + display_type(receiver) +
+                     "` is not supported [CL-25]");
+        }
+        fail(e.pos, "E_NAME", display_type(receiver) + " has no method `." + name + "()`");
+    }
     if (recv_val.is_numeric_var() && recv_val.quantity && e.method_type_argument &&
         (name == "checked_convert" || name == "round_convert") &&
         infer_ctx_ && !infer_ctx_->vars[find_var(recv_val.infer_var)].float_var) {
@@ -1637,7 +1841,7 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         };
         if (!method.borrowed_receiver()) {
             if (target.kind == Expr::Kind::Unary && compact(target.text) == "*") {
-                if (!is_copy_type(receiver.referent())) {
+                if (receiver.is_ref() && !is_copy_type(receiver.referent())) {
                     fail(e.pos, "E_BORROW",
                          "cannot move non-Copy value out of dereference `*" + target.args.front().text +
                              "` to call `." + name + "()`");
@@ -2053,22 +2257,56 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         return record(e, std::move(info));
     }
     fail(e.pos, "E_NAME", display_type(receiver) + " has no method `." + name + "()`");
+    }();
+    if (box_deref_depth > 0) {
+        const auto it = analysis_.exprs.find(&e);
+        if (it != analysis_.exprs.end()) it->second.box_deref_depth = box_deref_depth;
+    }
+    return result;
 }
 
-void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context) {
+void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context,
+                                    std::unordered_set<const StructInfo*>* seen) {
     if (t.kind == Kind::PatientId) return;
     if (t.kind == Kind::Phi) {
-        check_cloneable_type(phi_inner(t), pos, true);
+        check_cloneable_type(phi_inner(t), pos, true, seen);
         return;
     }
     if (!is_owned(t) || (t.kind == Kind::Text && t.owned_text) || is_arc(t)) return;
+    if (t.kind == Kind::Array && t.element) {
+        check_cloneable_type(*t.element, pos, phi_context, seen);
+        return;
+    }
     if (t.kind == Kind::Struct && t.structure) {
+        std::unordered_set<const StructInfo*> local_seen;
+        if (!seen) seen = &local_seen;
+        if (!seen->insert(t.structure).second) return;
+        struct SeenPop {
+            std::unordered_set<const StructInfo*>& set;
+            const StructInfo* key;
+            ~SeenPop() { set.erase(key); }
+        } pop_guard{*seen, t.structure};
+        if (t.structure->is_box()) {
+            check_cloneable_type(box_payload(t), pos, phi_context, seen);
+            return;
+        }
         if (const Type* vec_elem = t.structure->vector_element()) {
-            check_cloneable_type(*vec_elem, pos, phi_context);
+            check_cloneable_type(*vec_elem, pos, phi_context, seen);
             return;
         }
         if (is_option(t)) {
-            check_cloneable_type(option_payload(*t.structure), pos, phi_context);
+            check_cloneable_type(option_payload(*t.structure), pos, phi_context, seen);
+            return;
+        }
+        if (is_checked_result(t)) {
+            check_cloneable_type(result_success_type(*t.structure), pos, phi_context, seen);
+            check_cloneable_type(result_error_type(*t.structure), pos, phi_context, seen);
+            return;
+        }
+        if (t.structure->is_tuple()) {
+            for (const Type& f : t.structure->fields) {
+                check_cloneable_type(f, pos, phi_context, seen);
+            }
             return;
         }
         const Function* clone_fn = receiver_method(t, "clone");
@@ -2268,7 +2506,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
     const bool clear = e.text == "clear";
     require_arity(e, "." + e.text, (pop || clear) ? 0 : 1, e.args.size() - 1);
     const Expr& target = e.args.front();
-    const Expr& root = field_root(target);
+    const Expr& root = place_root(target);
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     if (vector_loan_) {
         const VectorLoan place = vector_place(target, scope);

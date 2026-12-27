@@ -1,0 +1,75 @@
+module work;
+
+fn bad_deref_outside_unsafe() -> i32 {
+    let x = 1;
+    let p = ptr::from_ref(&x);
+    *p // expect-error: E_TYPE
+}
+
+fn bad_write_outside_unsafe() {
+    var x = 1;
+    let p = ptr::from_mut(&mut x);
+    *p = 2; // expect-error: E_TYPE
+}
+
+fn bad_from_raw_parts_outside_unsafe() -> i32 {
+    let x = 1;
+    let p = ptr::from_ref(&x);
+    let len: usize = 1;
+    let s = slice::from_raw_parts(p, len); // expect-error: E_TYPE
+    s[0]
+}
+
+fn bad_ptr_arith_method() {
+    let a = [1, 2];
+    let p = ptr::from_ref(&a[0]);
+    #[safety("reject pointer arithmetic")]
+    unsafe {
+        let _q = p.add(1); // expect-error: E_TYPE [CL-25]
+    }
+}
+
+fn bad_ptr_arith_plus() {
+    let a = [1, 2];
+    let p = ptr::from_ref(&a[0]);
+    #[safety("reject pointer arithmetic")]
+    unsafe {
+        let _q = p + 1; // expect-error: E_TYPE
+    }
+}
+
+fn bad_phi_ptr() {
+    let s = Phi::new("secret");
+    let _p = ptr::from_ref(&s); // expect-error: E_PHI
+}
+
+fn bad_borrow_in_unsafe() {
+    var a = [10, 20];
+    let pm = ptr::from_mut(&mut a[0]);
+    #[safety("verify CL-42 borrow checking inside unsafe")]
+    unsafe {
+        let len: usize = 1;
+        let s = slice::from_raw_parts_mut(pm, len);
+        let r = &s[0];
+        let _m = &mut s[0]; // expect-error: E_BORROW
+        let _ = *r;
+    }
+}
+
+fn bad_const_to_mut_slice() {
+    let x = 1;
+    let p = ptr::from_ref(&x);
+    #[safety("reject *const in from_raw_parts_mut")]
+    unsafe {
+        let len: usize = 1;
+        let _s = slice::from_raw_parts_mut(p, len); // expect-error: E_BORROW
+    }
+}
+
+fn bad_return_raw_slice(_unused: &i32, p: *const i32, len: usize) -> &[i32] {
+    #[safety("reject returning untracked raw slice")] unsafe { // expect-error: E_BORROW cannot return a slice borrowing
+        slice::from_raw_parts(p, len)
+    }
+}
+
+fn main() {}

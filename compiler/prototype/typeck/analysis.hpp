@@ -335,6 +335,8 @@ struct VectorMeta {
 
 struct ArcMeta {};
 
+struct BoxMeta {};
+
 struct SyncMeta {
     SyncKind kind = SyncKind::Mutex;
     Type payload;
@@ -357,6 +359,7 @@ using StructMeta = std::variant<
     TupleMeta,
     VectorMeta,
     ArcMeta,
+    BoxMeta,
     SyncMeta,
     OwnedFutureMeta,
     BoundedRange,
@@ -411,6 +414,7 @@ struct StructInfo : FieldLayout {
     bool is_option() const noexcept { return std::holds_alternative<OptionMeta>(meta); }
     bool is_tuple() const noexcept { return std::holds_alternative<TupleMeta>(meta); }
     bool is_arc() const noexcept { return std::holds_alternative<ArcMeta>(meta); }
+    bool is_box() const noexcept { return std::holds_alternative<BoxMeta>(meta); }
 
     const VectorMeta* vector_meta() const noexcept { return std::get_if<VectorMeta>(&meta); }
     const Type* vector_element() const noexcept {
@@ -516,16 +520,18 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
-                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds, BoundedRangeNew,
+                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, BoxNew, DurationFromSeconds, BoundedRangeNew,
                      BoundedRangeFromStr, DevBreakpointIf, DevTrace, TaskSupervise, CodeParse,
-                     MutexNew, RwLockNew };
+                     MutexNew, RwLockNew,
+                     PtrFromRef, PtrFromMut, PtrNull, PtrNullMut, SliceFromRawParts, SliceFromRawPartsMut };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
                     AtomicLoad, AtomicStore, CellGet, CellSet, CellReplace, CellIntoInner,
-                    Into, VecLen, VecPush, VecRemove, VecSwapRemove, VecRetain, ArcClone,
+                    Into, VecLen, VecPush, VecRemove, VecSwapRemove, VecRetain, ArcClone, BoxClone,
+                    PtrCast, PtrIsNull,
                     FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal, PhiMap, PhiClone,
                     OptionMap, OptionIsSome, OptionIsNone, OptionUnwrapOr, OptionAndThen,
                     ResultMap, ResultMapOr, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
@@ -572,6 +578,7 @@ struct ExprInfo {
     const Function* secondary_callee = nullptr; // task::supervise 실패 통지 콜백 함수다.
     const Function* method_template = nullptr; // 특수화의 소스 선언이다.
     bool arc_receiver = false; // Arc 핸들에서 공유 수신자를 얻는다.
+    std::uint8_t box_deref_depth = 0; // Field/Method 자동 역참조가 벗긴 Box 층 수다.
     const StructInfo* propagation_result = nullptr; // ?가 Err를 돌려줄 함수의 Result다.
     bool chain_lifted = false; // 같은 후위 연쇄에 Option 관문이 있다.
     bool chain_wraps = false;  // 이 관문에서 성공 값을 Option으로 감싼다.
@@ -699,6 +706,7 @@ struct Analysis {
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> arcs;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> boxes;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> mutexes;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> mutex_guards;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> rwlocks;

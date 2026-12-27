@@ -977,6 +977,49 @@ std::optional<VerificationError> verify_fn_v1_v2_v5(const Module& m, Index fi, c
             }
             break;
         }
+        case Op::RawPtrFromRef: {
+            if (inst.args.size() != 1 || inst.dst == none) {
+                return v1(pc, inst, "RawPtrFromRef requires 1 arg and dst");
+            }
+            const Type src_t = slot_t(inst.args[0]);
+            if ((src_t.kind != Type::Ref && src_t.kind != Type::Struct) || dst_t != Type::RawPtr) {
+                return v2(pc, inst, "RawPtrFromRef expects (Ref|Struct) -> RawPtr");
+            }
+            break;
+        }
+        case Op::RawPtrNull:
+            if (!inst.args.empty() || inst.dst == none) return v1(pc, inst, "RawPtrNull requires 0 args and dst");
+            if (dst_t != Type::RawPtr) return v2(pc, inst, "RawPtrNull dst must be RawPtr");
+            break;
+        case Op::RawPtrIsNull:
+            if (inst.args.size() != 1 || inst.dst == none) return v1(pc, inst, "RawPtrIsNull requires 1 arg and dst");
+            if (slot_t(inst.args[0]) != Type::RawPtr || dst_t != Type::Bool) {
+                return v2(pc, inst, "RawPtrIsNull expects RawPtr -> Bool");
+            }
+            break;
+        case Op::RawPtrRead:
+            if (inst.args.size() != 1 || inst.dst == none) return v1(pc, inst, "RawPtrRead requires 1 arg and dst");
+            if (slot_t(inst.args[0]) != Type::RawPtr || dst_t == Type::Unit) {
+                return v2(pc, inst, "RawPtrRead expects RawPtr -> non-Unit");
+            }
+            break;
+        case Op::RawPtrWrite:
+            if (inst.args.size() != 2 || inst.dst != none) {
+                return v1(pc, inst, "RawPtrWrite requires 2 args and no dst");
+            }
+            if (slot_t(inst.args[0]) != Type::RawPtr || slot_t(inst.args[1]) == Type::Unit) {
+                return v2(pc, inst, "RawPtrWrite expects (RawPtr, non-Unit)");
+            }
+            break;
+        case Op::SliceFromRawParts:
+            if (inst.args.size() != 2 || inst.dst == none) {
+                return v1(pc, inst, "SliceFromRawParts requires 2 args and dst");
+            }
+            if (slot_t(inst.args[0]) != Type::RawPtr || slot_t(inst.args[1]) != Type::USize ||
+                dst_t.kind != Type::Slice) {
+                return v2(pc, inst, "SliceFromRawParts expects (RawPtr, USize) -> Slice");
+            }
+            break;
         case Op::WidenUnsigned: {
             if (inst.args.size() != 1 || inst.dst == none) return v1(pc, inst, "WidenUnsigned requires 1 arg and dst");
             const Type src = slot_t(inst.args[0]);

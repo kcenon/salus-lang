@@ -1193,6 +1193,10 @@ private:
                 "cannot determine borrow origin of returned reference"};
         }
         for (const auto& b : *rb) {
+            if (b.var < 0) {
+                throw Diagnostic{value.pos, "E_BORROW",
+                    "cannot return slice from raw pointer without borrowed parameter origin"};
+            }
             if (b.var >= parameter_count_ || !bindings_.at(b.var).borrowed) {
                 throw Diagnostic{value.pos, "E_BORROW",
                     "cannot return reference borrowing local value '" +
@@ -1365,12 +1369,15 @@ private:
                 const auto hold_target_loans = [&](const Expr& src) {
                     if (const auto* loans = borrows_of(src)) {
                         for (const auto& loan : *loans) {
-                            structure_call_loans_.push_back({loan.var, loan.path, true});
-                            if (loan.exclusive && (!place || loan.var != place->var)) {
-                                exclusive_call_loans_.push_back(
-                                    Place{loan.var, std::string(bindings_.at(loan.var).name), loan.path, {}});
+                            if (loan.var >= 0) {
+                                structure_call_loans_.push_back({loan.var, loan.path, true});
+                                if (loan.exclusive && (!place || loan.var != place->var)) {
+                                    exclusive_call_loans_.push_back(
+                                        Place{loan.var, std::string(bindings_.at(loan.var).name), loan.path, {}});
+                                }
                             }
                             for (const auto& parent : loan.parents) {
+                                if (parent.var < 0) continue;
                                 structure_call_loans_.push_back({parent.var, parent.path, true});
                                 if (parent.exclusive && (!place || parent.var != place->var)) {
                                     exclusive_call_loans_.push_back(
@@ -1440,15 +1447,24 @@ private:
             if (state_.live && method_facts.consumes_receiver && facts_(e.args[0]).returns_sync_guard)
                 ++sync_guard_call_args_;
             if (method_facts.holds_receiver) {
-                const Place receiver = *place_of(e.args[0]);
-                const auto& binding = bindings_.at(receiver.var);
-                if (binding.borrowed && !binding.exclusive)
-                    fail(e.pos, "cannot change '" + receiver.root + "': it is only borrowed here");
-                if (method_facts.writes_owned_receiver) {
-                    require_writable(receiver, e.pos);
-                    observe_parameter(receiver, CaptureAccess::Mutate);
+                const Expr* recv_root = &e.args[0];
+                std::optional<Place> receiver = place_of(*recv_root);
+                while (!receiver &&
+                       (recv_root->kind == K::Field || recv_root->kind == K::Index ||
+                        (recv_root->kind == K::Unary && recv_root->text == "*"))) {
+                    recv_root = &recv_root->args.front();
+                    receiver = place_of(*recv_root);
                 }
-                call_borrows_.push_back(receiver);
+                if (receiver) {
+                    const auto& binding = bindings_.at(receiver->var);
+                    if (binding.borrowed && !binding.exclusive)
+                        fail(e.pos, "cannot change '" + receiver->root + "': it is only borrowed here");
+                    if (method_facts.writes_owned_receiver) {
+                        require_writable(*receiver, e.pos);
+                        observe_parameter(*receiver, CaptureAccess::Mutate);
+                    }
+                    call_borrows_.push_back(*receiver);
+                }
             }
             hold_returned_borrows(e.args[0], false);
             const auto indexed_base = indexed_.size();
@@ -1484,7 +1500,15 @@ private:
                 if (!ret_locks.empty()) expr_lock_loans_[&e] = std::move(ret_locks);
             }
             if (state_.live && method_facts.writes_owned_receiver) {
-                if (const auto receiver = place_of(e.args[0]); receiver && receiver->var >= 0) {
+                const Expr* recv_root = &e.args[0];
+                std::optional<Place> receiver = place_of(*recv_root);
+                while (!receiver &&
+                       (recv_root->kind == K::Field || recv_root->kind == K::Index ||
+                        (recv_root->kind == K::Unary && recv_root->text == "*"))) {
+                    recv_root = &recv_root->args.front();
+                    receiver = place_of(*recv_root);
+                }
+                if (receiver && receiver->var >= 0) {
                     for (std::size_t i = 1; i < e.args.size(); ++i) {
                         if (const auto* ll = lock_loans_of(e.args[i])) {
                             attach_lock_loans_to_var(receiver->var, *ll);
@@ -1675,7 +1699,7 @@ private:
             break;
         case K::Unary:
             if (e.text == "*") {
-                expr(e.args.front(), Mode::Borrow);
+                expr(e.args.front(), (mode == Mode::Move && facts_(e).box_deref_move) ? Mode::Move : Mode::Borrow);
                 break;
             }
             if (e.text == "&" || e.text == "&mut") {
@@ -1813,11 +1837,11 @@ private:
         std::vector<Scope::LocalBorrow> loans;
         resolve_place_borrows(place, false, loans);
         for (const auto& loan : loans) {
-            if (loan.var != place.var) {
+            if (loan.var >= 0 && loan.var != place.var) {
                 indexed_.push_back(Place{loan.var, std::string(bindings_.at(loan.var).name), loan.path, {}});
             }
             for (const auto& parent : loan.parents) {
-                if (parent.var != place.var) {
+                if (parent.var >= 0 && parent.var != place.var) {
                     indexed_.push_back(Place{parent.var, std::string(bindings_.at(parent.var).name), parent.path, {}});
                 }
             }
@@ -2039,8 +2063,12 @@ private:
                 }
             }
             if (result_borrows.empty()) {
-                throw Diagnostic{e.pos, "E_BORROW",
-                    "cannot determine borrow origin of returned reference"};
+                if (checked.slice_from_raw_parts) {
+                    result_borrows.push_back({-1, {}, checked.is_exclusive_borrow(), -1});
+                } else {
+                    throw Diagnostic{e.pos, "E_BORROW",
+                        "cannot determine borrow origin of returned reference"};
+                }
             }
             expr_borrows_[&e] = std::move(result_borrows);
         }
@@ -2316,7 +2344,9 @@ private:
             return Place{lookup(e.text), e.text, {}, {}};
         }
         if (e.kind == Expr::Kind::Unary && e.text == "*") {
-            return place_of(e.args[0]);
+            auto p = place_of(e.args[0]);
+            if (p) p->receivers.push_back(&e.args[0]);
+            return p;
         }
         if (e.kind != Expr::Kind::Field) return std::nullopt;
         auto p = place_of(e.args[0]);
@@ -2430,13 +2460,15 @@ private:
         while (true) {
             if (is_tracked_ref(*cur))
                 fail(pos, "cannot move field '" + std::string(field) + "' out of a borrowed structure");
+            if (facts_(*cur).is_box)
+                fail(pos, "cannot move field '" + std::string(field) + "' out of Box; unbox with `*` first");
             if (cur->kind == Expr::Kind::Index)
                 fail(pos, "cannot move field '" + std::string(field) + "' out of an indexed " +
                               (facts_(cur->args.front()).is_slice ? "slice" :
                                (facts_(cur->args.front()).iterations ? "array" : "Vec")) + " element");
             if (facts_(*cur).has_destructor)
                 fail(pos, "cannot move field '" + std::string(field) + "' out of a value whose type has a destructor");
-            if (cur->kind != Expr::Kind::Field) break;
+            if (cur->kind != Expr::Kind::Field && !(cur->kind == Expr::Kind::Unary && cur->text == "*")) break;
             cur = &cur->args.front();
         }
     }
@@ -2522,9 +2554,12 @@ private:
         const std::string what = describe(p.root, p.path);
         if (p.var < 0 || p.var < borrowed_until_ || bindings_[p.var].borrowed)
             fail(e.pos, "cannot move '" + what + "': it is only borrowed here");
-        for (const Expr* r : p.receivers)
+        for (const Expr* r : p.receivers) {
+            if (facts_(*r).is_box)
+                fail(e.pos, "cannot move field '" + what + "' out of Box; unbox with `*` first");
             if (facts_(*r).has_destructor)
                 fail(e.pos, "cannot move field '" + what + "' out of a value whose type has a destructor");
+        }
         require_writable(p, e.pos);
         use_place(p, e);
         observe_parameter(p, CaptureAccess::Consume);

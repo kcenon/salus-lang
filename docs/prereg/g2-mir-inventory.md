@@ -147,6 +147,12 @@ The current prototype's [`mir::Op`](../../compiler/prototype/mir.hpp) was cross-
 | `RefWrite` | None | — | Overwrites the target slot through a `&mut T` reference (`*r = v`), dropping any prior owned value. Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
 | `FnRef` | None | — | Materializes a first-class non-capturing `fn(...)` function pointer value from a direct function or non-capturing closure. Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
 | `CallIndirect` | None | — | Calls a first-class `fn(...)` pointer value with checked arguments and return handling. Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
+| `RawPtrFromRef` | None | — | Converts a `&T` or `&mut T` reference into a typed raw pointer `*const T` or `*mut T` without extending borrows. Outside the registered set; verified in `test_phase2c_box_vec_ptr_json.py` and `test_diagnostics_catalog.py`. |
+| `RawPtrNull` | None | — | Materializes a typed null raw pointer (`ptr::null` or `ptr::null_mut`). Outside the registered set; verified in `test_phase2c_box_vec_ptr_json.py` and `test_diagnostics_catalog.py`. |
+| `RawPtrIsNull` | None | — | Returns `true` when a raw pointer equals null without dereferencing. Outside the registered set; verified in `test_phase2c_box_vec_ptr_json.py` and `test_diagnostics_catalog.py`. |
+| `RawPtrRead` | None | — | Performs a null-checked single-element Copy read through a raw pointer inside `unsafe` (`*p`), emitting `panic.null` on null. Outside the registered set; verified in `test_phase2c_box_vec_ptr_json.py` and `test_diagnostics_catalog.py`. |
+| `RawPtrWrite` | None | — | Performs a null-checked single-element write through a mutable raw pointer inside `unsafe` (`*p = v`), emitting `panic.null` on null and `mir.bind` on assignment. Outside the registered set; verified in `test_phase2c_box_vec_ptr_json.py` and `test_diagnostics_catalog.py`. |
+| `SliceFromRawParts` | None | — | Constructs a `&[T]` or `&mut [T]` slice from a validated non-null raw pointer and `usize` element count inside `unsafe`, emitting `panic.null` or `panic.index` on invalid bounds. Outside the registered set; verified in `test_phase2c_box_vec_ptr_json.py` and `test_diagnostics_catalog.py`. |
 
 ## Panic Kinds and Guard Variants
 

@@ -75,12 +75,24 @@ using ObjectHandle = std::shared_ptr<Object>;
 struct SliceValue {
     ArrayHandle array;
     ObjectHandle object;
+    void* single_cell = nullptr;
     std::int32_t offset = 0;
     std::int32_t length = 0;
 };
 
+struct RawPtrValue {
+    void* cell = nullptr;
+    std::weak_ptr<ArrayValue> array{};
+    std::weak_ptr<Object> object{};
+    std::int32_t offset = 0;
+    std::size_t extent = 0;
+    bool direct_struct = false;
+    bool operator==(const RawPtrValue& other) const noexcept { return cell == other.cell; }
+    bool operator!=(const RawPtrValue& other) const noexcept { return cell != other.cell; }
+};
+
 using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, SliceValue, Point, Affine, I32Range, void*, FnRefValue,
+                           ArrayHandle, ObjectHandle, SliceValue, Point, Affine, I32Range, RawPtrValue, FnRefValue,
                            std::int8_t, std::int16_t, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
 
 // 공유 중에는 불변인 복사 배열이다. 반복 배열은 첫 쓰기 전까지 물리적 요소를
@@ -100,6 +112,7 @@ struct Object {
     VectorRetainGap retain_gap{};
     std::shared_ptr<ArcStorage<ObjectHandle>> arc{};
     std::unique_ptr<salus::SyncResource> sync_resource;
+    ~Object();
 };
 
 struct VmSyncResource : salus::SyncResource {
@@ -204,6 +217,62 @@ struct Frame {
     std::shared_ptr<const CallRequirements> call_lease{};
     bool in_phi_map = false;
 };
+
+Object::~Object() {
+    if (children.empty() && !arc && !sync_resource) return;
+    thread_local bool draining = false;
+    thread_local std::vector<ObjectHandle> work;
+    thread_local std::vector<ArrayHandle> arr_work;
+    auto enqueue_value = [&](Value& v) {
+        if (auto* obj = std::get_if<ObjectHandle>(&v)) {
+            if (*obj) work.push_back(std::move(*obj));
+        } else if (auto* sl = std::get_if<SliceValue>(&v)) {
+            if (sl->object) work.push_back(std::move(sl->object));
+            if (sl->array) arr_work.push_back(std::move(sl->array));
+            sl->single_cell = nullptr;
+        } else if (auto* arr = std::get_if<ArrayHandle>(&v)) {
+            if (*arr) arr_work.push_back(std::move(*arr));
+        }
+    };
+    auto drain_fields = [&](Object& obj) {
+        std::vector<Value> fields = std::move(obj.children);
+        obj.children.clear();
+        for (auto it = fields.rbegin(); it != fields.rend(); ++it) enqueue_value(*it);
+        if (auto res = std::move(obj.sync_resource)) {
+            if (auto* vm_res = dynamic_cast<VmSyncResource*>(res.get())) {
+                Value dead_payload;
+                if (vm_res->take_on_drop(std::uncaught_exceptions() > 0, dead_payload)) {
+                    enqueue_value(dead_payload);
+                }
+            }
+        }
+        if (auto a = std::move(obj.arc)) {
+            if (a->release() && a->box) work.push_back(std::move(a->box));
+        }
+    };
+    drain_fields(*this);
+    if (draining) return;
+    draining = true;
+    struct ResetGuard {
+        bool& flag;
+        ~ResetGuard() { flag = false; }
+    } reset{draining};
+    while (!work.empty() || !arr_work.empty()) {
+        if (!work.empty()) {
+            ObjectHandle cur = std::move(work.back());
+            work.pop_back();
+            if (cur && cur.use_count() == 1) drain_fields(*cur);
+        } else {
+            ArrayHandle cur_arr = std::move(arr_work.back());
+            arr_work.pop_back();
+            if (cur_arr && cur_arr.use_count() == 1) {
+                std::vector<Value> els = std::move(cur_arr->elements);
+                cur_arr->elements.clear();
+                for (auto it = els.rbegin(); it != els.rend(); ++it) enqueue_value(*it);
+            }
+        }
+    }
+}
 
 // 이미 되감기 중에 발생한 패닉은 이후의 모든 정리를 건너뛰고,
 // 공유 coop::Halt를 통해 모든 협조적 태스크를 즉시 정지시킨다.
@@ -401,7 +470,6 @@ private:
                     case Type::U32: fi.op = FastOp::ConstU32; break;
                     case Type::USize:
                     case Type::U64: fi.op = FastOp::ConstU64; break;
-                    case Type::RawPtr:
                     case Type::I64: fi.op = FastOp::ConstI64; break;
                     default: break;
                     }
@@ -526,7 +594,8 @@ private:
                 }
                 break;
             case Op::Field:
-                if (ins.args.size() == 1 && ins.dst < fn.slots.size()) {
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size() &&
+                    ins.args[0] < fn.slots.size() && fn.slots[ins.args[0]].kind != Type::Ref) {
                     fi.op = FastOp::FieldRead;
                     fi.dst = ins.dst;
                     fi.a = ins.args[0];
@@ -835,7 +904,7 @@ private:
         case Type::Text:
             if (!show_strings_) return {"<masked>"};
             return {sanitize_debug_text(as<std::string>(value))};
-        case Type::RawPtr: return {as<void*>(value) ? "<ptr>" : "null"};
+        case Type::RawPtr: return {as<RawPtrValue>(value).cell ? "<ptr>" : "null"};
         case Type::FnPtr: return {"<fn>"};
         case Type::Ref: return {"<ref>"};
         case Type::Char:
@@ -925,7 +994,9 @@ private:
             for (std::size_t i = 0; i < shown; ++i) {
                 const std::size_t pos_idx = static_cast<std::size_t>(slice_ptr->offset) + i;
                 const Value* elem_val = nullptr;
-                if (slice_ptr->object) {
+                if (slice_ptr->single_cell) {
+                    if (pos_idx == 0) elem_val = static_cast<const Value*>(slice_ptr->single_cell);
+                } else if (slice_ptr->object) {
                     if (pos_idx < slice_ptr->object->children.size()) elem_val = &slice_ptr->object->children[pos_idx];
                 } else if (slice_ptr->array) {
                     const auto& els = slice_ptr->array->elements;
@@ -1375,40 +1446,89 @@ private:
     }
 
     // 구조체는 빌린 self로 소멸자를 실행한 뒤 자식을 선언의 역순으로
-    // 해제한다. 배열은 인덱스의 역순으로 해제한다.
+    // 해제한다. 배열은 인덱스의 역순으로 해제한다. 깊은 재귀 소유 구조체(Box<Tree>)도
+    // C++ 호출 스택을 소모하지 않도록 명시적 LIFO 작업 스택으로 반복 해제한다.
     void release(const ObjectHandle& object) {
         if (!object || object->released) {
             return;
         }
-        object->released = true;
-        object->resource.reset();
-        if (object->sync_resource) {
-            Value dead_payload;
-            bool has_dead = false;
-            if (auto* vm_res = dynamic_cast<VmSyncResource*>(object->sync_resource.get())) {
-                has_dead = vm_res->take_on_drop(unwinding_ > 0, dead_payload);
-            } else {
-                object->sync_resource->on_drop(unwinding_ > 0);
+        std::vector<ObjectHandle> work;
+        work.push_back(object);
+        std::optional<Diagnostic> first_error;
+        bool local_unwound = false;
+        auto unwind_note = [&](const Diagnostic& error) {
+            if (unwinding_ > 0) {
+                halt(error);
             }
-            object->sync_resource.reset();
-            if (has_dead) drop_value(std::move(dead_payload));
-        }
-        if (auto arc = std::exchange(object->arc, {}); arc && arc->release()) release(arc->box);
-        Index destructor = none;
-        if (object->type.kind == Type::Struct) {
-            destructor = object->origin->structures.at(object->type.shape).destructor;
-        }
-        const std::size_t n = object->children.size();
-        cleanup(n + 1, [&](std::size_t i) {
-            if (i == 0) {
-                if (destructor != none) {
-                    invoke_destructor(destructor, object);
+            first_error = error;
+            ++unwinding_;
+            local_unwound = true;
+        };
+        struct UnwindGuard {
+            int& unwinding;
+            bool& active;
+            ~UnwindGuard() {
+                if (active) --unwinding;
+            }
+        } guard{unwinding_, local_unwound};
+
+        while (!work.empty()) {
+            ObjectHandle cur = std::move(work.back());
+            work.pop_back();
+            if (!cur || cur->released) {
+                continue;
+            }
+            cur->released = true;
+            cur->resource.reset();
+            if (cur->sync_resource) {
+                Value dead_payload;
+                bool has_dead = false;
+                if (auto* vm_res = dynamic_cast<VmSyncResource*>(cur->sync_resource.get())) {
+                    has_dead = vm_res->take_on_drop(unwinding_ > 0, dead_payload);
+                } else {
+                    cur->sync_resource->on_drop(unwinding_ > 0);
                 }
-                return;
+                cur->sync_resource.reset();
+                if (has_dead) {
+                    if (auto* obj = std::get_if<ObjectHandle>(&dead_payload); obj && *obj) {
+                        work.push_back(std::move(*obj));
+                    }
+                }
             }
-            Value child = std::exchange(object->children[n - i], Value{});
-            drop_value(std::move(child));
-        });
+            if (auto arc = std::exchange(cur->arc, {}); arc && arc->release() && arc->box) {
+                work.push_back(std::move(arc->box));
+            }
+            Index destructor = none;
+            if (cur->type.kind == Type::Struct) {
+                destructor = cur->origin->structures.at(cur->type.shape).destructor;
+            }
+            if (destructor != none) {
+                try {
+                    invoke_destructor(destructor, cur);
+                } catch (const Diagnostic& error) {
+                    unwind_note(error);
+                }
+            }
+            for (Value& field : cur->children) {
+                Value child = std::exchange(field, Value{});
+                if (auto* obj = std::get_if<ObjectHandle>(&child); obj && *obj) {
+                    work.push_back(std::move(*obj));
+                }
+            }
+            if (cur.get() != object.get() && cur.use_count() == 1 && object_pool_.size() < 64) {
+                cur->children.clear();
+                cur->retained.reset();
+                cur->origin = nullptr;
+                cur->released = false;
+                cur->retain_gap = {};
+                cur->arc.reset();
+                cur->sync_resource.reset();
+                object_pool_.push_back(std::move(cur));
+            }
+        }
+        if (first_error) {
+            throw *first_error;
+        }
     }
 
     struct Counter {
@@ -2002,7 +2122,8 @@ private:
     }
 
     static Value integer_slot(Type type, std::int64_t value) {
-        if (type == Type::I64 || type == Type::RawPtr) return value;
+        if (type == Type::I64) return value;
+        if (type == Type::RawPtr) return RawPtrValue{reinterpret_cast<void*>(static_cast<std::uintptr_t>(value))};
         if (type == Type::I8) return static_cast<std::int8_t>(value);
         if (type == Type::I16) return static_cast<std::int16_t>(value);
         if (type == Type::U64 || type == Type::USize) return static_cast<std::uint64_t>(value);
@@ -2100,7 +2221,7 @@ private:
                 using T = std::decay_t<decltype(a)>;
                 if constexpr (std::is_integral_v<T> || std::is_floating_point_v<T> || std::is_same_v<T, std::string>) {
                     return compare<T>(op, a, as<T>(right));
-                } else if constexpr (std::is_same_v<T, FnRefValue> || std::is_same_v<T, void*>) {
+                } else if constexpr (std::is_same_v<T, FnRefValue> || std::is_same_v<T, RawPtrValue>) {
                     if (op == "==") return a == as<T>(right);
                     if (op == "!=") return a != as<T>(right);
                     throw std::logic_error("mir::run: operands only support == and !=");
@@ -2228,7 +2349,7 @@ private:
         const Value* receiver_ptr = &arg(frame, inst, 0);
         const Type arr_type = from_ref ? frame.image->refs.at(raw_slot_t.shape).element : raw_slot_t;
         if (from_ref) {
-            receiver_storage = *static_cast<Value*>(as<void*>(*receiver_ptr));
+            receiver_storage = *static_cast<Value*>(as<RawPtrValue>(*receiver_ptr).cell);
             receiver_ptr = &receiver_storage;
         }
         const Value& receiver = *receiver_ptr;
@@ -2294,7 +2415,10 @@ private:
     }
 
     Object& struct_operand(const Frame& frame, const Instruction& inst) {
-        const auto& object = as<ObjectHandle>(arg(frame, inst, 0));
+        const Value& raw = arg(frame, inst, 0);
+        const ObjectHandle& object = frame.function->slots.at(inst.args[0]).kind == Type::Ref
+            ? as<ObjectHandle>(*static_cast<Value*>(as<RawPtrValue>(raw).cell))
+            : as<ObjectHandle>(raw);
         if (!object || object->type.kind != Type::Struct) {
             throw std::logic_error("mir::run: field access on a non-struct value");
         }
@@ -2316,6 +2440,30 @@ private:
         Object& object = struct_operand(frame, inst);
         Value value = std::exchange(object.children[inst.target], Value{});
         store(frame, inst.dst, std::move(value));
+    }
+
+    static Value clone_copy_value(const Value& v) {
+        if (const auto* obj_ptr = std::get_if<ObjectHandle>(&v)) {
+            const ObjectHandle& src = *obj_ptr;
+            if (!src) return v;
+            auto cloned = std::make_shared<Object>();
+            cloned->origin = src->origin;
+            cloned->retained = src->retained;
+            cloned->type = src->type;
+            cloned->created = src->created;
+            cloned->children.reserve(src->children.size());
+            for (const Value& child : src->children) cloned->children.push_back(clone_copy_value(child));
+            return Value{std::move(cloned)};
+        }
+        if (const auto* arr_ptr = std::get_if<ArrayHandle>(&v)) {
+            const ArrayHandle& src = *arr_ptr;
+            if (!src) return v;
+            auto cloned = std::make_shared<ArrayValue>();
+            cloned->elements.reserve(src->elements.size());
+            for (const Value& elem : src->elements) cloned->elements.push_back(clone_copy_value(elem));
+            return Value{std::move(cloned)};
+        }
+        return v;
     }
 
     void guard(const Instruction& inst, const Frame& frame) {
@@ -2518,18 +2666,20 @@ void Machine::step() {
         const Type base_slot_t = frame.function->slots.at(inst.args[0]);
         const Type base_t = base_slot_t.kind == Type::Ref ? frame.image->refs.at(base_slot_t.shape).element : base_slot_t;
         const Value& base = base_slot_t.kind == Type::Ref
-            ? (deref_base = *static_cast<Value*>(as<void*>(arg(frame, inst, 0))))
+            ? (deref_base = *static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell))
             : arg(frame, inst, 0);
         const std::int32_t lo = as<std::int32_t>(arg(frame, inst, 1));
         const std::int32_t hi = as<std::int32_t>(arg(frame, inst, 2));
         const bool inclusive = (inst.integer & 1) != 0;
         ArrayHandle arr;
         ObjectHandle obj;
+        void* single_cell = nullptr;
         std::int32_t base_offset = 0;
         std::int32_t base_len = 0;
         if (const auto* slice_ptr = std::get_if<SliceValue>(&base)) {
             arr = slice_ptr->array;
             obj = slice_ptr->object;
+            single_cell = slice_ptr->single_cell;
             if (obj) obj->retain_gap.finish(obj->children);
             base_offset = slice_ptr->offset;
             base_len = slice_ptr->length;
@@ -2552,7 +2702,8 @@ void Machine::step() {
             fail("index", inst.pos, "slice range out of bounds");
         }
         const std::int32_t new_len = inclusive ? ((hi - lo) + 1) : (hi - lo);
-        store(frame, inst.dst, SliceValue{std::move(arr), std::move(obj), base_offset + lo, new_len});
+        if (new_len == 0) single_cell = nullptr;
+        store(frame, inst.dst, SliceValue{std::move(arr), std::move(obj), single_cell, base_offset + lo, new_len});
         break;
     }
     case Op::SliceLen:
@@ -2566,7 +2717,9 @@ void Machine::step() {
             fail("index", inst.pos, "slice index out of bounds");
         }
         const std::size_t pos_idx = static_cast<std::size_t>(s.offset) + static_cast<std::size_t>(idx);
-        if (s.object) {
+        if (s.single_cell) {
+            store(frame, inst.dst, *static_cast<const Value*>(s.single_cell));
+        } else if (s.object) {
             s.object->retain_gap.finish(s.object->children);
             store(frame, inst.dst, s.object->children.at(pos_idx));
         } else {
@@ -2585,7 +2738,9 @@ void Machine::step() {
         Value val = operand(frame, inst, 2);
         hit("mir.bind", inst.pos);
         const std::size_t pos_idx = static_cast<std::size_t>(s.offset) + static_cast<std::size_t>(idx);
-        if (s.object) {
+        if (s.single_cell) {
+            drop_value(std::exchange(*static_cast<Value*>(s.single_cell), std::move(val)));
+        } else if (s.object) {
             s.object->retain_gap.finish(s.object->children);
             drop_value(std::exchange(s.object->children.at(pos_idx), std::move(val)));
         } else {
@@ -2688,7 +2843,8 @@ void Machine::step() {
         } else {
             entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
         }
-        store(frame, inst.dst, std::move(value));
+        if (inst.dst == none) drop_value(std::move(value));
+        else store(frame, inst.dst, std::move(value));
         break;
     }
     case Op::VecRetainKeep: case Op::VecRetainReject: case Op::VecRetainFinish: {
@@ -2697,8 +2853,13 @@ void Machine::step() {
             vector.retain_gap.finish(vector.children);
         } else {
             const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
-            if (inst.op == Op::VecRetainKeep) vector.retain_gap.keep(vector.children, index);
-            else store(frame, inst.dst, vector.retain_gap.reject(vector.children, index));
+            if (inst.op == Op::VecRetainKeep) {
+                vector.retain_gap.keep(vector.children, index);
+            } else {
+                Value rejected = vector.retain_gap.reject(vector.children, index);
+                if (inst.dst == none) drop_value(std::move(rejected));
+                else store(frame, inst.dst, std::move(rejected));
+            }
         }
         break;
     }
@@ -2759,41 +2920,42 @@ void Machine::step() {
     case Op::CellAddress: {
         auto& source = frame.slots.at(inst.args.front());
         auto& cell = inst.target == none ? source : std::get<ObjectHandle>(source)->children.at(inst.target);
-        store(frame, inst.dst, static_cast<void*>(&cell));
+        store(frame, inst.dst, RawPtrValue{&cell});
         break;
     }
     case Op::CellRead:
-        store(frame, inst.dst, *static_cast<Value*>(as<void*>(arg(frame, inst, 0))));
+        store(frame, inst.dst, *static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell));
         break;
     case Op::CellWrite: {
-        Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
+        Value* cell = static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell);
         Value next = operand(frame, inst, 1);
         drop_value(std::exchange(*cell, std::move(next)));
         break;
     }
     case Op::CellSwap: {
-        Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
+        Value* cell = static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell);
         Value next = operand(frame, inst, 1);
         Value old = std::exchange(*cell, std::move(next));
         store(frame, inst.dst, std::move(old));
         break;
     }
     case Op::RefAddress: {
-        store(frame, inst.dst, static_cast<void*>(&frame.slots.at(inst.args.front())));
+        store(frame, inst.dst, RawPtrValue{&frame.slots.at(inst.args.front()), {}, {}, 0, 1});
         break;
     }
     case Op::RefField: {
         const Type base_t = frame.function->slots.at(inst.args.front());
         ObjectHandle obj = base_t.kind == Type::Ref
-            ? as<ObjectHandle>(*static_cast<Value*>(as<void*>(arg(frame, inst, 0))))
+            ? as<ObjectHandle>(*static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell))
             : as<ObjectHandle>(arg(frame, inst, 0));
-        store(frame, inst.dst, static_cast<void*>(&obj->children.at(inst.target)));
+        store(frame, inst.dst, RawPtrValue{&obj->children.at(inst.target), {}, obj, static_cast<std::int32_t>(inst.target), 1});
         break;
     }
     case Op::RefIndex: {
         const Type raw_t = frame.function->slots.at(inst.args.front());
         const bool from_ref = raw_t.kind == Type::Ref;
-        Value* container_cell = from_ref ? static_cast<Value*>(as<void*>(arg(frame, inst, 0))) : &frame.slots.at(inst.args.front());
+        Value* container_cell = from_ref ? static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell)
+                                         : &frame.slots.at(inst.args.front());
         const Type seq_t = from_ref ? frame.image->refs.at(raw_t.shape).element : raw_t;
         const std::int32_t idx = as<std::int32_t>(arg(frame, inst, 1));
         if (seq_t.kind == Type::Slice) {
@@ -2803,30 +2965,35 @@ void Machine::step() {
                 fail("index", inst.pos, "slice index out of bounds");
             }
             const auto pos_idx = static_cast<std::size_t>(sl.offset) + static_cast<std::size_t>(idx);
-            if (sl.object) {
+            const auto rem = static_cast<std::size_t>(sl.length - idx);
+            if (sl.single_cell) {
+                store(frame, inst.dst, RawPtrValue{sl.single_cell, {}, {}, 0, 1});
+            } else if (sl.object) {
                 sl.object->retain_gap.finish(sl.object->children);
-                store(frame, inst.dst, static_cast<void*>(&sl.object->children.at(pos_idx)));
+                store(frame, inst.dst, RawPtrValue{&sl.object->children.at(pos_idx), {}, sl.object, static_cast<std::int32_t>(pos_idx), 1});
             } else {
                 const auto& arr = sl.array;
                 const auto phys = arr->elements.size() == 1 ? 0 : pos_idx;
-                store(frame, inst.dst, static_cast<void*>(&arr->elements.at(phys)));
+                store(frame, inst.dst, RawPtrValue{&arr->elements.at(phys), arr, {}, static_cast<std::int32_t>(pos_idx), rem});
             }
         } else if (seq_t.kind == Type::Struct) {
-            auto& vec = *as<ObjectHandle>(*container_cell);
+            auto& vec_obj = as<ObjectHandle>(*container_cell);
+            auto& vec = *vec_obj;
             vec.retain_gap.finish(vec.children);
             if (idx < 0 || static_cast<std::size_t>(idx) >= vec.children.size()) {
                 hit("panic.index", inst.pos);
                 fail("index", inst.pos, std::string(vector_index_error));
             }
-            store(frame, inst.dst, static_cast<void*>(&vec.children.at(static_cast<std::size_t>(idx))));
+            store(frame, inst.dst, RawPtrValue{&vec.children.at(static_cast<std::size_t>(idx)), {}, vec_obj, idx, 1});
         } else {
             const auto& ash = frame.image->arrays.at(seq_t.shape);
             if (idx < 0 || idx >= ash.length) {
                 hit("panic.index", inst.pos);
                 fail("bounds", inst.pos, "array index out of bounds");
             }
+            const auto rem = static_cast<std::size_t>(ash.length - idx);
             if (auto* obj = std::get_if<ObjectHandle>(container_cell)) {
-                store(frame, inst.dst, static_cast<void*>(&(*obj)->children.at(static_cast<std::size_t>(idx))));
+                store(frame, inst.dst, RawPtrValue{&(*obj)->children.at(static_cast<std::size_t>(idx)), {}, *obj, idx, rem});
             } else {
                 auto& arr = std::get<ArrayHandle>(*container_cell);
                 if ((inst.integer & 1) != 0 && (arr.use_count() > 1 || (arr->elements.size() == 1 && ash.length > 1))) {
@@ -2839,40 +3006,19 @@ void Machine::step() {
                     arr = std::move(copy);
                 }
                 const auto phys = arr->elements.size() == 1 ? 0 : static_cast<std::size_t>(idx);
-                store(frame, inst.dst, static_cast<void*>(&arr->elements.at(phys)));
+                store(frame, inst.dst, RawPtrValue{&arr->elements.at(phys), arr, {}, idx, rem});
             }
         }
         break;
     }
     case Op::RefRead: {
-        auto clone_copy_value = [](auto& self, const Value& v) -> Value {
-            if (const auto* obj_ptr = std::get_if<ObjectHandle>(&v)) {
-                const ObjectHandle& src = *obj_ptr;
-                if (!src) return v;
-                auto cloned = std::make_shared<Object>();
-                cloned->origin = src->origin;
-                cloned->retained = src->retained;
-                cloned->type = src->type;
-                cloned->created = src->created;
-                cloned->children.reserve(src->children.size());
-                for (const Value& child : src->children) cloned->children.push_back(self(self, child));
-                return Value{std::move(cloned)};
-            }
-            if (const auto* arr_ptr = std::get_if<ArrayHandle>(&v)) {
-                const ArrayHandle& src = *arr_ptr;
-                if (!src) return v;
-                auto cloned = std::make_shared<ArrayValue>();
-                cloned->elements.reserve(src->elements.size());
-                for (const Value& elem : src->elements) cloned->elements.push_back(self(self, elem));
-                return Value{std::move(cloned)};
-            }
-            return v;
-        };
         const Type src_t = frame.function->slots.at(inst.args.front());
         const Value& raw = src_t.kind == Type::Struct
             ? arg(frame, inst, 0)
-            : *static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
-        store(frame, inst.dst, clone_copy_value(clone_copy_value, raw));
+            : *static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell);
+        const bool borrow_only = frame.image->owns(frame.function->slots.at(inst.dst)) &&
+                                 !salus::mir::is_owner_slot(*frame.function, inst.dst);
+        store(frame, inst.dst, borrow_only ? raw : clone_copy_value(raw));
         break;
     }
     case Op::RefWrite: {
@@ -2893,10 +3039,118 @@ void Machine::step() {
                 drop_value(Value{std::move(src)});
             }
         } else {
-            Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
+            Value* cell = static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell);
             Value next = operand(frame, inst, 1);
             hit("mir.bind", inst.pos);
             drop_value(std::exchange(*cell, std::move(next)));
+        }
+        break;
+    }
+    case Op::RawPtrFromRef: {
+        const Type src_t = frame.function->slots.at(inst.args.front());
+        if (src_t.kind == Type::Struct) {
+            const ObjectHandle& obj = as<ObjectHandle>(arg(frame, inst, 0));
+            RawPtrValue rp;
+            if (obj) {
+                rp.cell = obj.get();
+                rp.object = obj;
+                rp.extent = 1;
+                rp.direct_struct = true;
+            }
+            store(frame, inst.dst, std::move(rp));
+        } else {
+            store(frame, inst.dst, as<RawPtrValue>(arg(frame, inst, 0)));
+        }
+        break;
+    }
+    case Op::RawPtrNull:
+        store(frame, inst.dst, RawPtrValue{});
+        break;
+    case Op::RawPtrIsNull:
+        store(frame, inst.dst, as<RawPtrValue>(arg(frame, inst, 0)).cell == nullptr);
+        break;
+    case Op::RawPtrRead: {
+        const RawPtrValue rp = as<RawPtrValue>(arg(frame, inst, 0));
+        if (!rp.cell) {
+            hit("panic.null", inst.pos);
+            fail("null", inst.pos, "null pointer dereference");
+        }
+        if (rp.direct_struct) {
+            ObjectHandle obj = rp.object.lock();
+            if (!obj) {
+                hit("panic.null", inst.pos);
+                fail("null", inst.pos, "dangling pointer dereference");
+            }
+            store(frame, inst.dst, clone_copy_value(Value{std::move(obj)}));
+        } else {
+            store(frame, inst.dst, clone_copy_value(*static_cast<const Value*>(rp.cell)));
+        }
+        break;
+    }
+    case Op::RawPtrWrite: {
+        const RawPtrValue rp = as<RawPtrValue>(arg(frame, inst, 0));
+        if (!rp.cell) {
+            hit("panic.null", inst.pos);
+            fail("null", inst.pos, "null pointer dereference");
+        }
+        Value next = operand(frame, inst, 1);
+        hit("mir.bind", inst.pos);
+        if (rp.direct_struct) {
+            ObjectHandle dst = rp.object.lock();
+            if (!dst) {
+                drop_value(std::move(next));
+                hit("panic.null", inst.pos);
+                fail("null", inst.pos, "dangling pointer dereference");
+            }
+            ObjectHandle src = std::exchange(std::get<ObjectHandle>(next), nullptr);
+            if (src) {
+                std::swap(dst->children, src->children);
+                std::swap(dst->resource, src->resource);
+                std::swap(dst->sync_resource, src->sync_resource);
+                std::swap(dst->retain_gap, src->retain_gap);
+                std::swap(dst->created, src->created);
+                src->type = dst->type;
+                src->released = false;
+                drop_value(Value{std::move(src)});
+            }
+        } else {
+            drop_value(std::exchange(*static_cast<Value*>(rp.cell), std::move(next)));
+        }
+        break;
+    }
+    case Op::SliceFromRawParts: {
+        const RawPtrValue rp = as<RawPtrValue>(arg(frame, inst, 0));
+        const std::uint64_t len_u64 = as<std::uint64_t>(arg(frame, inst, 1));
+        if (!rp.cell) {
+            hit("panic.null", inst.pos);
+            fail("null", inst.pos, "null pointer passed to slice::from_raw_parts");
+        }
+        if (len_u64 > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, "slice::from_raw_parts length exceeds i32 range");
+        }
+        if (rp.extent == 0 || len_u64 > static_cast<std::uint64_t>(rp.extent)) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, "slice::from_raw_parts length exceeds accessible extent");
+        }
+        const auto len = static_cast<std::int32_t>(len_u64);
+        if (len == 0) {
+            store(frame, inst.dst, SliceValue{});
+        } else if (rp.direct_struct) {
+            ObjectHandle obj = rp.object.lock();
+            if (!obj) {
+                hit("panic.null", inst.pos);
+                fail("null", inst.pos, "dangling pointer passed to slice::from_raw_parts");
+            }
+            auto arr = std::make_shared<ArrayValue>();
+            arr->elements.push_back(Value{std::move(obj)});
+            store(frame, inst.dst, SliceValue{std::move(arr), {}, nullptr, 0, 1});
+        } else if (ObjectHandle obj = rp.object.lock()) {
+            store(frame, inst.dst, SliceValue{{}, std::move(obj), nullptr, rp.offset, len});
+        } else if (ArrayHandle arr = rp.array.lock()) {
+            store(frame, inst.dst, SliceValue{std::move(arr), {}, nullptr, rp.offset, len});
+        } else {
+            store(frame, inst.dst, SliceValue{{}, {}, rp.cell, 0, 1});
         }
         break;
     }

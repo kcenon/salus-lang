@@ -57,6 +57,7 @@ inline constexpr ArgTransfer op_arg_transfer(Op op) noexcept {
     case Op::CellWrite:
     case Op::CellSwap:
     case Op::RefWrite:
+    case Op::RawPtrWrite:
     case Op::GuardSet:
     case Op::GuardReplace:
     case Op::Send:
@@ -163,6 +164,11 @@ inline constexpr ArgTransfer op_arg_transfer(Op op) noexcept {
     case Op::RefField:
     case Op::RefIndex:
     case Op::RefRead:
+    case Op::RawPtrFromRef:
+    case Op::RawPtrNull:
+    case Op::RawPtrIsNull:
+    case Op::RawPtrRead:
+    case Op::SliceFromRawParts:
     case Op::FnRef:
     case Op::WidenUnsigned:
     case Op::WidenSigned:

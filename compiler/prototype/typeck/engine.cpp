@@ -128,7 +128,8 @@ struct CellMetadata {
         if (const Type* vec_elem = leaf.structure->vector_element()) return keeps_marker(*vec_elem, marker);
         if (leaf.structure->is_tuple())
             return std::ranges::any_of(leaf.structure->fields, [&](const Type& field) { return keeps_marker(field, marker); });
-        if (leaf.structure->is_arc()) return keeps_marker(leaf.structure->fields.front(), marker);
+        if (leaf.structure->is_arc() || leaf.structure->is_box())
+            return keeps_marker(leaf.structure->fields.front(), marker);
         if (is_option(leaf)) return keeps_marker(option_payload(*leaf.structure), marker);
         if (!is_checked_result(leaf)) return false;
         return keeps_marker(result_success_type(*leaf.structure), marker) ||
@@ -159,6 +160,7 @@ struct CellMetadata {
         collect_expired(analysis.explicit_results);
         collect_expired(analysis.options);
         collect_expired(analysis.arcs);
+        collect_expired(analysis.boxes);
         collect_expired(analysis.tuples);
         collect_expired(analysis.vectors);
         for (const auto& [_, instances] : analysis.structure_instances)
@@ -173,6 +175,7 @@ struct CellMetadata {
         std::erase_if(analysis.explicit_results, is_expired);
         std::erase_if(analysis.options, is_expired);
         std::erase_if(analysis.arcs, is_expired);
+        std::erase_if(analysis.boxes, is_expired);
         std::erase_if(analysis.tuples, is_expired);
         std::erase_if(analysis.vectors, is_expired);
         for (auto& [_, instances] : analysis.structure_instances)
@@ -250,7 +253,7 @@ bool contains_heap_clone_type(const detail::Type& t, std::unordered_set<const de
     if (t.kind != Kind::Struct || !t.structure) return false;
     if (!seen.insert(t.structure).second) return false;
     const auto* s = t.structure;
-    if (s->is_vector() || s->is_arc() || s->is_sync()) return true;
+    if (s->is_vector() || s->is_arc() || s->is_box() || s->is_sync()) return true;
     for (const auto& f : s->fields) {
         if (contains_heap_clone_type(f, seen)) return true;
     }
@@ -272,6 +275,7 @@ bool is_dynamic_alloc_call(const Expr& e) {
         const auto& pg = *e.path_generic;
         return (pg.base == "Vec" && pg.rest == "::new") ||
                (pg.base == "Arc" && (pg.rest == "::new" || pg.rest == "::clone")) ||
+               (pg.base == "Box" && (pg.rest == "::new" || pg.rest == "::clone")) ||
                (pg.base == "Mutex" && pg.rest == "::new") ||
                (pg.base == "RwLock" && pg.rest == "::new");
     }
@@ -280,9 +284,10 @@ bool is_dynamic_alloc_call(const Expr& e) {
            path == "bytes::new" || path == "bytes::from_text" || path == "bytes::push" ||
            path == "bytes::to_text" || path == "map::new" || path == "map::keys" ||
            path == "text::replace" || path == "text::trim" || path == "text::slice" ||
-           path == "text::field" || path == "json::get_str" || path == "json::escape" ||
-           path == "json::get_num_str" || path == "io::read_line" ||
+           path == "text::field" || path == "json::parse" || path == "json::get_str" ||
+           path == "json::escape" || path == "json::get_num_str" || path == "io::read_line" ||
            path == "Vec::new" || path == "Arc::new" || path == "Arc::clone" ||
+           path == "Box::new" || path == "Box::clone" ||
            path == "Mutex::new" || path == "RwLock::new";
 }
 
@@ -295,6 +300,7 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
             case Builtin::ReadLine:
             case Builtin::VecNew:
             case Builtin::ArcNew:
+            case Builtin::BoxNew:
             case Builtin::MutexNew:
             case Builtin::RwLockNew:
             case Builtin::TextField:
@@ -309,7 +315,7 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
             }
             if (info.method == Method::VecPush || info.method == Method::VecMap ||
                 info.method == Method::VecFilter || info.method == Method::VecClone ||
-                info.method == Method::ArcClone)
+                info.method == Method::ArcClone || info.method == Method::BoxClone)
                 return true;
             if ((info.method == Method::OptionClone || info.method == Method::PhiClone) &&
                 contains_heap_clone_type(info.type))
@@ -321,6 +327,10 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
                     if (contains_heap_clone_type(rit->second.type)) return true;
                 }
             }
+        }
+        if (e.kind == Expr::Kind::Call) {
+            const auto it = analysis->exprs.find(&e);
+            if (it != analysis->exprs.end() && it->second.callee) return false;
         }
     }
     return e.kind == Expr::Kind::Call && is_dynamic_alloc_call(e);
@@ -471,6 +481,7 @@ public:
         for (const auto& [_, e] : analysis.explicit_results) push_struct(&e.info);
         for (const auto& [_, e] : analysis.options) push_struct(&e.info);
         for (const auto& [_, e] : analysis.arcs) push_struct(&e.info);
+        for (const auto& [_, e] : analysis.boxes) push_struct(&e.info);
         for (const auto& [_, e] : analysis.mutexes) push_struct(&e.info);
         for (const auto& [_, e] : analysis.mutex_guards) push_struct(&e.info);
         for (const auto& [_, e] : analysis.rwlocks) push_struct(&e.info);
@@ -669,7 +680,7 @@ private:
         if (const auto it = cache_.find(s); it != cache_.end()) return it->second;
         if (!visiting_.insert(s).second) return {true, 0, 1};
         Layout res{true, 0, 1};
-        if (!(s->is_vector() || s->is_arc() || s->is_sync() || s->owned_future() != nullptr)) {
+        if (!(s->is_vector() || s->is_arc() || s->is_box() || s->is_sync() || s->owned_future() != nullptr)) {
             if (s->variants.empty()) {
                 if (s->fields.empty()) {
                     res = {false, 1, 1};
@@ -1021,6 +1032,9 @@ InitCloneHit find_init_element_clone_callee(const detail::Type& type,
         return find_init_element_clone_callee(
             s->variants.front().fields.front(), analysis, origin_of, seen, in_implicit_loop);
     }
+    if (s->is_box() && !s->fields.empty()) {
+        return find_init_element_clone_callee(s->fields.front(), analysis, origin_of, seen, in_implicit_loop);
+    }
     if (const auto cit = analysis.element_clone_methods.find(s);
         cit != analysis.element_clone_methods.end()) {
         if (const Function* origin = origin_of(cit->second); origin && origin->is_init) {
@@ -1088,16 +1102,26 @@ void enforce_expr_and_stmt_safety_class(
                         "dynamic allocation (`" + (e.text.empty() ? std::string("alloc") : e.text) +
                             "`) is only permitted inside #[init] functions in IEC 62304 Class C [CL-13]"};
                 }
-                if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method) {
+                if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method || e.kind == Expr::Kind::Name) {
                     const Function* resolved_callee = nullptr;
                     bool init_clone_in_loop = false;
                     if (analysis) {
                         if (const auto it = analysis->exprs.find(&e); it != analysis->exprs.end()) {
                             resolved_callee = origin_of(it->second.callee);
-                            if (!resolved_callee &&
-                                (it->second.method == Method::PhiClone ||
-                                 it->second.method == Method::OptionClone ||
-                                 it->second.method == Method::VecClone)) {
+                            if (e.kind == Expr::Kind::Name) {
+                                if (resolved_callee && resolved_callee->is_init &&
+                                    it->second.type.kind == Kind::FnPtr) {
+                                    throw Diagnostic{
+                                        e.pos, "E_PROFILE",
+                                        "taking a function pointer to #[init] function `" + resolved_callee->name +
+                                            "` is forbidden in IEC 62304 Class C [CL-13]"};
+                                }
+                                resolved_callee = nullptr;
+                            } else if (!resolved_callee &&
+                                       (it->second.method == Method::PhiClone ||
+                                        it->second.method == Method::OptionClone ||
+                                        it->second.method == Method::VecClone ||
+                                        it->second.method == Method::BoxClone)) {
                                 std::unordered_set<const detail::StructInfo*> seen;
                                 const InitCloneHit hit =
                                     find_init_element_clone_callee(it->second.type, *analysis, origin_of, seen);
@@ -1107,8 +1131,9 @@ void enforce_expr_and_stmt_safety_class(
                         }
                     }
                     const bool target_is_init =
-                        (resolved_callee && resolved_callee->is_init) ||
-                        (!resolved_callee && e.kind == Expr::Kind::Call && init_fns.contains(e.text));
+                        e.kind != Expr::Kind::Name &&
+                        ((resolved_callee && resolved_callee->is_init) ||
+                         (!resolved_callee && e.kind == Expr::Kind::Call && init_fns.contains(e.text)));
                     if (target_is_init) {
                         const std::string& callee_label = resolved_callee ? resolved_callee->name : e.text;
                         if (in_loop || init_clone_in_loop) {
@@ -1461,6 +1486,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     snapshot_table(s.analysis.explicit_results);
     snapshot_table(s.analysis.options);
     snapshot_table(s.analysis.arcs);
+    snapshot_table(s.analysis.boxes);
     snapshot_table(s.analysis.mutexes);
     snapshot_table(s.analysis.mutex_guards);
     snapshot_table(s.analysis.rwlocks);
@@ -1529,6 +1555,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
             erase_new_layouts(analysis.explicit_results);
             erase_new_layouts(analysis.options);
             erase_new_layouts(analysis.arcs);
+            erase_new_layouts(analysis.boxes);
             erase_new_layouts(analysis.mutexes);
             erase_new_layouts(analysis.mutex_guards);
             erase_new_layouts(analysis.rwlocks);
@@ -2085,6 +2112,7 @@ std::string detail::type_identity(const Type& type) {
         }
         if (const Type* vec_elem = structure.vector_element()) return "Vec<" + type_identity(*vec_elem) + ">";
         if (structure.is_arc()) return "Arc<" + type_identity(structure.fields.front()) + ">";
+        if (structure.is_box()) return "Box<" + type_identity(structure.fields.front()) + ">";
         if (structure.sync_kind() == SyncKind::Mutex)
             return "Mutex<" + type_identity(*structure.sync_payload()) + ">";
         if (structure.sync_kind() == SyncKind::MutexGuard)
