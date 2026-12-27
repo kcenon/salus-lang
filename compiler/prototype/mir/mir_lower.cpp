@@ -14,7 +14,9 @@ namespace {
 bool uses_borrowed_struct_mir(const detail::Type& ref_ty) {
     return ref_ty.kind == detail::Kind::Ref && !ref_ty.is_str_ref() && !ref_ty.is_cell_ref() &&
            ref_ty.element &&
-           (ref_ty.element->kind == detail::Kind::Struct || ref_ty.element->kind == detail::Kind::Closure) &&
+           (ref_ty.element->kind == detail::Kind::Struct ||
+            ref_ty.element->kind == detail::Kind::Closure ||
+            ref_ty.element->kind == detail::Kind::PatientId) &&
            !(ref_ty.is_mut() && ref_ty.element->structure && ref_ty.element->structure->is_arc());
 }
 
@@ -1158,20 +1160,20 @@ private:
     }
 
     Index emit_clone_value(Index src_slot, const detail::Type& raw_type, Position pos) {
+        const auto clone_scalar_or_read = [&](Type dst_type) {
+            const Index out = slot(dst_type);
+            if (fn_.slots.at(src_slot).kind == Type::Ref) append(Op::RefRead, pos, out, {src_slot});
+            else copy(out, src_slot, pos);
+            return out;
+        };
         const detail::Type& type = raw_type.referent();
         if (type.kind == detail::Kind::Phi) {
-            if (!type.element) {
-                const Index out = slot(Type::Phi);
-                copy(out, src_slot, pos);
-                return out;
-            }
+            if (!type.element) return clone_scalar_or_read(Type::Phi);
             return emit_clone_value(src_slot, *type.element, pos);
         }
         if (type.kind == detail::Kind::PatientId || !is_owned_detail(type) ||
             (type.kind == detail::Kind::Text && type.owned_text)) {
-            const Index out = slot(types_.lower(type, pos));
-            copy(out, src_slot, pos);
-            return out;
+            return clone_scalar_or_read(types_.lower(type, pos));
         }
         if (type.kind == detail::Kind::Struct && type.structure && type.structure->is_arc()) {
             const Index out = slot(types_.lower(type, pos));

@@ -684,7 +684,10 @@ private:
 
     static bool uses_borrowed_struct_interp(const Type& ref_ty) {
         return ref_ty.kind == Kind::Ref && !ref_ty.is_str_ref() && !ref_ty.is_cell_ref() &&
-               ref_ty.element && (ref_ty.element->kind == Kind::Struct || ref_ty.element->kind == Kind::Closure) &&
+               ref_ty.element &&
+               (ref_ty.element->kind == Kind::Struct ||
+                ref_ty.element->kind == Kind::Closure ||
+                ref_ty.element->kind == Kind::PatientId) &&
                !(ref_ty.is_mut() && ref_ty.element->structure && ref_ty.element->structure->is_arc());
     }
 
