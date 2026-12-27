@@ -147,6 +147,12 @@
 | `RefWrite` | 없음 | — | `&mut T` 참조를 통해 대상 슬롯에 값을 덮어쓰며(`*r = v`), 이전 소유 값을 해제한다. 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
 | `FnRef` | 없음 | — | 직접 함수나 비캡처 클로저에서 1급 비캡처 `fn(...)` 함수 포인터 값을 생성한다. 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
 | `CallIndirect` | 없음 | — | 검사된 인자와 반환 처리를 거쳐 1급 `fn(...)` 함수 포인터를 간접 호출한다. 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
+| `RawPtrFromRef` | 없음 | — | `&T` 또는 `&mut T` 참조를 대여 수명을 연장하지 않고 형식화된 원시 포인터 `*const T`·`*mut T`로 변환한다. 등록 세트 밖이며 `test_phase2c_box_vec_ptr_json.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `RawPtrNull` | 없음 | — | 형식화된 null 원시 포인터(`ptr::null`·`ptr::null_mut`)를 생성한다. 등록 세트 밖이며 `test_phase2c_box_vec_ptr_json.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `RawPtrIsNull` | 없음 | — | 역참조 없이 원시 포인터가 null인지 판정한다. 등록 세트 밖이며 `test_phase2c_box_vec_ptr_json.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `RawPtrRead` | 없음 | — | `unsafe` 블록 안에서 null 검사 후 원시 포인터의 단일 `Copy` 원소를 읽으며(`*p`), null이면 `panic.null`을 낸다. 등록 세트 밖이며 `test_phase2c_box_vec_ptr_json.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `RawPtrWrite` | 없음 | — | `unsafe` 블록 안에서 null 검사 후 가변 원시 포인터에 단일 원소를 쓰며(`*p = v`), null이면 `panic.null`, 대입 시 `mir.bind`를 낸다. 등록 세트 밖이며 `test_phase2c_box_vec_ptr_json.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `SliceFromRawParts` | 없음 | — | `unsafe` 블록 안에서 검증된 비-null 원시 포인터와 `usize` 길이로 `&[T]`·`&mut [T]` 슬라이스를 생성하며, 잘못된 포인터나 범위에는 `panic.null`·`panic.index`를 낸다. 등록 세트 밖이며 `test_phase2c_box_vec_ptr_json.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
 
 ## 패닉 종류와 가드 변형
 

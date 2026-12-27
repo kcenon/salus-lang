@@ -414,7 +414,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
     for (std::size_t s = 0; s < ns; ++s) {
         const auto& sh = module.structures[s];
         // Keep ~T() structs boxed when --trace-mir hits are requested so mir.drop.* hit hooks run.
-        if (sh.opaque_resource || sh.vector_element || sh.is_arc ||
+        if (sh.opaque_resource || sh.vector_element || sh.is_arc || sh.is_box ||
             sh.sync_kind != StructShape::SyncKind::None || (hits && sh.destructor != none)) {
             struct_ok[s] = false;
         }
@@ -492,6 +492,61 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
     };
     for (std::size_t s = 0; s < ns; ++s) {
         if (module.structures[s].repr_c) mark_repr_c_arrays(mark_repr_c_arrays, Type{Type::Struct, s});
+    }
+    std::vector<bool> raw_ptr_struct(ns, false);
+    std::vector<bool> raw_ptr_array(na, false);
+    auto mark_raw_ptr_types = [&](auto& self, Type t) -> void {
+        if (t.kind == Type::Struct && t.shape < ns) {
+            if (!raw_ptr_struct[t.shape]) {
+                raw_ptr_struct[t.shape] = true;
+                for (const Type f : module.structures[t.shape].fields) self(self, f);
+            }
+        } else if (t.kind == Type::Array && t.shape < na) {
+            if (!raw_ptr_array[t.shape]) {
+                raw_ptr_array[t.shape] = true;
+                self(self, module.arrays[t.shape].element);
+            }
+        }
+    };
+    for (const auto& fn : module.functions) {
+        bool uses_raw_ptr = false;
+        for (const auto& ins : fn.code) {
+            if (ins.op == Op::RawPtrFromRef) {
+                uses_raw_ptr = true;
+                if (!ins.args.empty() && ins.args[0] < fn.slots.size()) {
+                    const Type s = fn.slots[ins.args[0]];
+                    if (s.kind == Type::Ref && s.shape < module.refs.size())
+                        mark_raw_ptr_types(mark_raw_ptr_types, module.refs[s.shape].element);
+                    else mark_raw_ptr_types(mark_raw_ptr_types, s);
+                }
+            } else if (ins.op == Op::RawPtrRead) {
+                uses_raw_ptr = true;
+                if (ins.dst != none && ins.dst < fn.slots.size())
+                    mark_raw_ptr_types(mark_raw_ptr_types, fn.slots[ins.dst]);
+            } else if (ins.op == Op::RawPtrWrite) {
+                uses_raw_ptr = true;
+                if (ins.args.size() >= 2 && ins.args[1] < fn.slots.size())
+                    mark_raw_ptr_types(mark_raw_ptr_types, fn.slots[ins.args[1]]);
+            } else if (ins.op == Op::SliceFromRawParts) {
+                uses_raw_ptr = true;
+                if (ins.dst != none && ins.dst < fn.slots.size()) {
+                    const Type s = fn.slots[ins.dst];
+                    if (s.kind == Type::Slice && s.shape < module.slices.size())
+                        mark_raw_ptr_types(mark_raw_ptr_types, module.slices[s.shape].element);
+                }
+            }
+        }
+        if (uses_raw_ptr) {
+            for (const auto& ins : fn.code) {
+                if ((ins.op == Op::RefIndex || ins.op == Op::MakeSlice) &&
+                    !ins.args.empty() && ins.args[0] < fn.slots.size()) {
+                    Type seq_t = fn.slots[ins.args[0]];
+                    if (seq_t.kind == Type::Ref && seq_t.shape < module.refs.size())
+                        seq_t = module.refs[seq_t.shape].element;
+                    if (seq_t.kind == Type::Array) mark_raw_ptr_types(mark_raw_ptr_types, seq_t);
+                }
+            }
+        }
     }
 
     auto leaf_layout = [&](Type t, bool bool_as_i8, std::size_t& sz, std::size_t& al, std::string& ty) -> bool {
@@ -628,7 +683,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                         }
                         fields_str += " }";
                         const std::size_t total_sz = align_up(off, max_a);
-                        const std::size_t cap = sh.repr_c ? 65536u : salus::kMaxUnboxedStackBytes;
+                        const std::size_t cap = (sh.repr_c || raw_ptr_struct[s]) ? 65536u : salus::kMaxUnboxedStackBytes;
                         if (!ok || total_sz > cap) {
                             struct_ok[s] = false;
                             changed = true;
@@ -714,7 +769,7 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                 }
                 const std::size_t stride = align_up(esz, eal);
                 const std::size_t total_sz = stride * static_cast<std::size_t>(sh.length);
-                const std::size_t cap = salus::kMaxUnboxedStackBytes;
+                const std::size_t cap = raw_ptr_array[a] ? 4096u : salus::kMaxUnboxedStackBytes;
                 if (total_sz > cap) {
                     array_ok[a] = false;
                     changed = true;
@@ -2284,6 +2339,28 @@ private:
             return;
         case Op::RefWrite:
             ref_write(ins);
+            return;
+        case Op::RawPtrFromRef:
+            raw_ptr_from_ref(ins);
+            return;
+        case Op::RawPtrNull:
+            if (ins.dst != none) store(ins.dst, Type::RawPtr, "null");
+            return;
+        case Op::RawPtrIsNull: {
+            const std::string p = load(arg(ins, 0));
+            const std::string res = temp();
+            line(res + " = icmp eq ptr " + p + ", null");
+            store(ins.dst, Type::Bool, res);
+            return;
+        }
+        case Op::RawPtrRead:
+            raw_ptr_read(ins);
+            return;
+        case Op::RawPtrWrite:
+            raw_ptr_write(ins);
+            return;
+        case Op::SliceFromRawParts:
+            slice_from_raw_parts(ins);
             return;
         case Op::FnRef:
             fn_ref(ins);
@@ -4141,6 +4218,9 @@ private:
                 drop_hit = std::string(kDropHit);
             }
         }
+        if (shape.is_box) {
+            forbid_class_c_alloc(ins.pos, "Box::new");
+        }
         const std::string object =
             owned_new(static_cast<std::int32_t>(fields.size()), destructor, drop_hit, ins.pos, shape.destructor);
         for (std::size_t i = 0; i < fields.size(); ++i) {
@@ -4204,8 +4284,7 @@ private:
         const bool remove = ins.op == Op::VecRemove;
         const bool swap_remove = ins.op == Op::VecSwapRemove;
         if (ins.op == Op::VecElement || ins.op == Op::VecIndex || remove || swap_remove || reject) {
-            if (slot_type(src) != Type::I32 ||
-                ((ins.dst != none || !reject || owns_type(element)) && slot_type(ins.dst) != element))
+            if (slot_type(src) != Type::I32 || (ins.dst != none && slot_type(ins.dst) != element))
                 invalid("vector index or element type mismatch");
             const bool moves = remove || swap_remove || reject;
             const std::string index = load(src);
@@ -4223,7 +4302,8 @@ private:
                 return;
             }
             std::string value;
-            if (ins.dst != none) {
+            const bool needs_discard_drop = ins.dst == none && moves && (boxed_owned_elem || is_counted(element));
+            if (ins.dst != none || needs_discard_drop) {
                 value = temp();
                 line(value + " = load " + val_llvm_type(element) + ", ptr " + cell);
             }
@@ -4237,7 +4317,11 @@ private:
                 ctx_.runtime.vector_retain = true;
                 line("call void @salus_vector_retain_reject(ptr " + object + ", i32 " + index + ")");
             }
-            if (ins.dst == none) return;
+            if (ins.dst == none) {
+                if (boxed_owned_elem && moves) drop_owned(value);
+                else if (is_counted(element) && moves) release(value, element);
+                return;
+            }
             if (ctx_.unboxed.is_unboxed(element)) store_unboxed_owned(ins.dst, element, value);
             else if (moves && owns_type(element)) place_owned(ins.dst, element, value);
             else assign(ins.dst, element, value, moves);
@@ -4272,7 +4356,9 @@ private:
     // 자식을 꺼내 이동하고 그 셀을 비운다.
     void field(const Instruction& ins) {
         const Index src = arg(ins, 0);
-        const Type src_type = slot_type(src);
+        const Type raw_src_type = slot_type(src);
+        const bool from_ref = raw_src_type.kind == Type::Ref;
+        const Type src_type = from_ref ? ctx_.module.refs.at(raw_src_type.shape).element : raw_src_type;
         const auto& shape = structure_of(ctx_.module, src_type);
         const Type type = shape.layout(ins.integer).at(ins.target);
         std::string cell;
@@ -4282,11 +4368,20 @@ private:
             const std::string& gep_ty =
                 st.is_enum ? st.variant_types.at(static_cast<std::size_t>(ins.integer)) : st.llvm_type;
             repr_c_bool = st.repr_c && type == Type::Bool;
+            const std::string struct_ptr = from_ref ? load(src) : unboxed_ptr(src);
             cell = temp();
-            line(cell + " = getelementptr inbounds " + gep_ty + ", ptr " + unboxed_ptr(src) + ", i32 0, i32 " +
+            line(cell + " = getelementptr inbounds " + gep_ty + ", ptr " + struct_ptr + ", i32 0, i32 " +
                  std::to_string(ins.target));
         } else {
-            cell = owned_cell(load(src), std::to_string(ins.target));
+            std::string obj_handle;
+            if (from_ref) {
+                const std::string ref_ptr = load(src);
+                obj_handle = temp();
+                line(obj_handle + " = load ptr, ptr " + ref_ptr);
+            } else {
+                obj_handle = load(src);
+            }
+            cell = owned_cell(obj_handle, std::to_string(ins.target));
         }
         if (ins.dst == none) return;
         if (is_unboxed_borrowed_slot(ins.dst)) {
@@ -4324,13 +4419,16 @@ private:
     void store_field(const Instruction& ins) {
         const Index receiver = arg(ins, 0);
         const Index source = arg(ins, 1);
-        const Type rec_type = slot_type(receiver);
+        const Type raw_rec_type = slot_type(receiver);
+        const bool from_ref = raw_rec_type.kind == Type::Ref;
+        const Type rec_type = from_ref ? ctx_.module.refs.at(raw_rec_type.shape).element : raw_rec_type;
         const Type type = structure_of(ctx_.module, rec_type).fields.at(ins.target);
         if (slot_type(source) != type) invalid("field assignment type mismatch");
         if (ctx_.unboxed.is_unboxed_struct(rec_type)) {
             const auto& st = ctx_.unboxed.structs[rec_type.shape];
+            const std::string struct_ptr = from_ref ? load(receiver) : unboxed_ptr(receiver);
             const std::string cell = temp();
-            line(cell + " = getelementptr inbounds " + st.llvm_type + ", ptr " + unboxed_ptr(receiver) +
+            line(cell + " = getelementptr inbounds " + st.llvm_type + ", ptr " + struct_ptr +
                  ", i32 0, i32 " + std::to_string(ins.target));
             if (ctx_.unboxed.type_needs_drop(type)) {
                 const std::string old_ptr = "%unbox.old." + std::to_string(current_pc_);
@@ -4359,7 +4457,15 @@ private:
             line("store " + fty + ' ' + next + ", ptr " + cell);
             return;
         }
-        const std::string cell = owned_cell(load(receiver), std::to_string(ins.target));
+        std::string obj_handle;
+        if (from_ref) {
+            const std::string ref_ptr = load(receiver);
+            obj_handle = temp();
+            line(obj_handle + " = load ptr, ptr " + ref_ptr);
+        } else {
+            obj_handle = load(receiver);
+        }
+        const std::string cell = owned_cell(obj_handle, std::to_string(ins.target));
         const std::string next = load_value(source);
         const bool boxed_owned_field = owns_type(type) && !ctx_.unboxed.is_unboxed(type);
         std::string old;
@@ -4865,13 +4971,17 @@ private:
         const Type elem = ctx_.module.refs[src_t.shape].element;
         if (slot_type(ins.dst) != elem) invalid("RefRead destination type mismatch");
         const std::string addr = load(src);
+        if (is_unboxed_borrowed_slot(ins.dst)) {
+            store_borrowed_ptr(ins.dst, addr);
+            return;
+        }
         if (ctx_.unboxed.is_unboxed(elem)) {
             emit_unboxed_copy(slot_name(ins.dst), addr, elem);
             return;
         }
         const std::string val = temp();
         line(val + " = load " + val_llvm_type(elem) + ", ptr " + addr);
-        if (owns_type(elem)) {
+        if (owns_type(elem) && owner_slot_[ins.dst]) {
             ctx_.runtime.owned_clone_copy = true;
             const std::string cloned = throwing_call("ptr", "@salus_owned_clone_copy", "ptr " + val);
             place_owned(ins.dst, elem, cloned);
@@ -4948,6 +5058,107 @@ private:
         } else if (is_counted(elem)) {
             release(old, elem);
         }
+    }
+
+    void raw_ptr_from_ref(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported raw pointer operation");
+        if (ins.args.size() != 1) invalid("RawPtrFromRef takes one operand");
+        const Index src = arg(ins, 0);
+        const Type src_t = slot_type(src);
+        std::string ptr_val;
+        if (src_t.kind == Type::Struct) {
+            ptr_val = ctx_.unboxed.is_unboxed(src_t) ? unboxed_ptr(src) : load(src);
+        } else if (src_t.kind == Type::Ref) {
+            ptr_val = load(src);
+        } else {
+            invalid("RawPtrFromRef requires Ref or Struct operand");
+        }
+        store(ins.dst, Type::RawPtr, ptr_val);
+    }
+
+    void raw_ptr_read(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported raw pointer operation");
+        if (ins.args.size() != 1) invalid("RawPtrRead takes one operand");
+        const std::string addr = load(arg(ins, 0));
+        const std::string nonnull = temp();
+        line(nonnull + " = icmp ne ptr " + addr + ", null");
+        check(nonnull, ins.pos, "panic.null", "null pointer dereference");
+        if (ins.dst == none) return;
+        const Type elem = slot_type(ins.dst);
+        if (ctx_.unboxed.is_unboxed(elem)) {
+            emit_unboxed_copy(slot_name(ins.dst), addr, elem);
+            return;
+        }
+        if (elem.kind == Type::Struct) invalid("RawPtrRead on boxed struct");
+        const std::string val = temp();
+        line(val + " = load " + val_llvm_type(elem) + ", ptr " + addr);
+        assign(ins.dst, elem, val, false);
+    }
+
+    void raw_ptr_write(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported raw pointer operation");
+        if (ins.args.size() != 2) invalid("RawPtrWrite takes two operands");
+        const Index target = arg(ins, 0);
+        const Index val_slot = arg(ins, 1);
+        const Type elem = slot_type(val_slot);
+        const std::string addr = load(target);
+        const std::string nonnull = temp();
+        line(nonnull + " = icmp ne ptr " + addr + ", null");
+        check(nonnull, ins.pos, "panic.null", "null pointer dereference");
+        if (ctx_.unboxed.is_unboxed(elem)) {
+            hit("mir.bind", ins.pos);
+            emit_unboxed_copy(addr, unboxed_ptr(val_slot), elem);
+            return;
+        }
+        if (elem.kind == Type::Struct) invalid("RawPtrWrite on boxed struct");
+        const std::string next = load_value(val_slot);
+        const bool counted = is_counted(elem);
+        std::string old;
+        if (counted) {
+            old = temp();
+            line(old + " = load ptr, ptr " + addr);
+            retain(next, elem);
+        }
+        hit("mir.bind", ins.pos);
+        line("store " + val_llvm_type(elem) + ' ' + next + ", ptr " + addr);
+        if (counted) release(old, elem);
+    }
+
+    void slice_from_raw_parts(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported raw pointer operation");
+        if (ins.args.size() != 2) invalid("SliceFromRawParts takes two operands");
+        const Type dst_t = slot_type(ins.dst);
+        if (dst_t.kind != Type::Slice || dst_t.shape >= ctx_.module.slices.size())
+            invalid("SliceFromRawParts destination must be Slice");
+        const Type elem = ctx_.module.slices[dst_t.shape].element;
+        const std::string addr = load(arg(ins, 0));
+        const std::string len64 = load(arg(ins, 1));
+        const std::string nonnull = temp();
+        line(nonnull + " = icmp ne ptr " + addr + ", null");
+        check(nonnull, ins.pos, "panic.null", "null pointer passed to slice::from_raw_parts");
+        const std::string fits = temp();
+        line(fits + " = icmp ule i64 " + len64 + ", 2147483647");
+        check(fits, ins.pos, "panic.index", "slice::from_raw_parts length exceeds i32 range");
+        if (ins.dst == none) return;
+        const std::string len32 = temp();
+        line(len32 + " = trunc i64 " + len64 + " to i32");
+        const std::string sp = temp();
+        const std::string stride64 = temp();
+        const std::string stride = temp();
+        line(sp + " = getelementptr " + val_llvm_type(elem) + ", ptr null, i32 1");
+        line(stride64 + " = ptrtoint ptr " + sp + " to i64");
+        line(stride + " = trunc i64 " + stride64 + " to i32");
+        const std::string is_empty = temp();
+        const std::string data = temp();
+        line(is_empty + " = icmp eq i32 " + len32 + ", 0");
+        line(data + " = select i1 " + is_empty + ", ptr null, ptr " + addr);
+        const std::string s0 = temp();
+        const std::string s1 = temp();
+        const std::string packed = temp();
+        line(s0 + " = insertvalue { ptr, i32, i32 } poison, ptr " + data + ", 0");
+        line(s1 + " = insertvalue { ptr, i32, i32 } " + s0 + ", i32 " + len32 + ", 1");
+        line(packed + " = insertvalue { ptr, i32, i32 } " + s1 + ", i32 " + stride + ", 2");
+        store(ins.dst, dst_t, packed);
     }
 
     void fn_ref(const Instruction& ins) {

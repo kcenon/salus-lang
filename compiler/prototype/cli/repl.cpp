@@ -190,6 +190,7 @@ void check_native_cell_support(const Statement& cell, const detail::Analysis& an
             builtin == Builtin::TextParseI64Ok || builtin == Builtin::TextParseI64 ||
             builtin == Builtin::BoundedRangeFromStr ||
             builtin == Builtin::StringFrom || builtin == Builtin::VecNew || builtin == Builtin::ArcNew ||
+            builtin == Builtin::BoxNew ||
             builtin == Builtin::FromAbsolute || builtin == Builtin::PointNew || builtin == Builtin::AffineFlip ||
             builtin == Builtin::PhiNew || builtin == Builtin::LogInfo || builtin == Builtin::TraceAudit;
         if ((!supported_type || !supported_call) &&

@@ -63,6 +63,7 @@ void cleanup_ephemeral_infer_wrappers(Analysis& analysis) {
     erase_if_infer(analysis.explicit_results);
     erase_if_infer(analysis.options);
     erase_if_infer(analysis.arcs);
+    erase_if_infer(analysis.boxes);
     erase_if_infer(analysis.mutexes);
     erase_if_infer(analysis.mutex_guards);
     erase_if_infer(analysis.rwlocks);
@@ -152,6 +153,9 @@ std::string Checker::format_display_type(const Type& raw, std::unordered_set<con
         }
         if (info.is_arc() && !info.fields.empty()) {
             return "Arc<" + format_display_type(info.fields.front(), seen) + ">";
+        }
+        if (info.is_box() && !info.fields.empty()) {
+            return "Box<" + format_display_type(info.fields.front(), seen) + ">";
         }
         if (info.sync_kind() != SyncKind::None && info.sync_payload()) {
             const char* prefix = "Mutex<";
@@ -347,6 +351,9 @@ Type Checker::materialize_type(const Type& type, Position pos, bool apply_defaul
             if (vec_info) out = struct_type(*vec_info);
         } else if (info.is_arc() && !info.fields.empty()) {
             out = struct_type(arc_type(
+                materialize_type(info.fields.front(), effective_pos, apply_default), effective_pos));
+        } else if (info.is_box() && !info.fields.empty()) {
+            out = struct_type(box_type(
                 materialize_type(info.fields.front(), effective_pos, apply_default), effective_pos));
         } else if (info.sync_kind() == SyncKind::Mutex && info.sync_payload()) {
             out = struct_type(mutex_type(
@@ -567,6 +574,9 @@ bool Checker::try_unify(const Type& expected, const Type& actual, Position pos, 
             return av && try_unify(*ev, *av, pos, unit_mismatch);
         }
         if (ei.is_arc() && ai.is_arc() && !ei.fields.empty() && !ai.fields.empty()) {
+            return try_unify(ei.fields.front(), ai.fields.front(), pos, unit_mismatch);
+        }
+        if (ei.is_box() && ai.is_box() && !ei.fields.empty() && !ai.fields.empty()) {
             return try_unify(ei.fields.front(), ai.fields.front(), pos, unit_mismatch);
         }
         if (ei.sync_kind() != SyncKind::None && ei.sync_kind() == ai.sync_kind() &&
@@ -2272,7 +2282,7 @@ Type Checker::check_construct(const Expr& e, const Scope& scope) {
     const StructInfo* found = (e.path_generic && e.path_generic->rest.empty())
         ? nominal_generic(e.path_generic->base, e.path_generic->args, e.pos)
         : nominal(e.text, e.pos);
-    if (!found || found->is_vector() || found->is_arc() || found->is_sync())
+    if (!found || found->is_vector() || found->is_arc() || found->is_box() || found->is_sync())
         fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
     found = unwrap_alias_struct(found, e.pos);
     if (!found) fail(e.pos, "E_TYPE", "type `" + e.text + "` is not a struct");
@@ -2421,17 +2431,25 @@ Type Checker::check_field(const Expr& e, const Scope& scope) {
         const Type ref_t = inner_shared && inner.kind == Expr::Kind::Name
             ? check_name(inner, scope, true) : check_expr(inner, scope);
         if (ref_t.kind == Kind::Never) return record(e, ref_t);
-        if (!ref_t.is_ref() || !ref_t.is_borrowed_value()) {
+        if ((!ref_t.is_ref() || !ref_t.is_borrowed_value()) && !is_box(ref_t)) {
             fail(target.pos, "E_TYPE",
                  "cannot dereference a value of type " + display_type(ref_t) + " that is not a reference");
         }
-        receiver = record(target, strip_borrow(ref_t));
+        receiver = record(target, ref_t.is_ref() ? strip_borrow(ref_t) : box_payload(ref_t));
     } else {
         const bool shared = shared_structure_place(target, scope);
         receiver = shared && target.kind == Expr::Kind::Name
             ? check_name(target, scope, true) : check_expr(target, scope);
     }
     if (receiver.kind == Kind::Never) return record(e, receiver);
+    std::size_t box_deref_depth = 0;
+    while (is_box(receiver.referent())) {
+        const Type inner = box_payload(receiver.referent());
+        receiver = receiver.is_ref() && receiver.is_borrowed_value()
+            ? ref_type(inner, receiver.is_exclusive_borrow() ? Mutability::Mutable : Mutability::Shared)
+            : inner;
+        ++box_deref_depth;
+    }
     const Type& recv_val = receiver.referent();
     if (recv_val.kind != Kind::Struct) {
         fail(e.pos, is_protected(receiver) ? "E_PHI" : "E_TYPE",
@@ -2447,6 +2465,7 @@ Type Checker::check_field(const Expr& e, const Scope& scope) {
         fail(e.pos, "E_NAME", "`" + spelled(structure, e.pos.file) + "` has no field `" + e.text + "`");
     }
     ExprInfo info;
+    info.box_deref_depth = box_deref_depth;
     info.field_index = found->second;
     info.type = structure.fields[info.field_index];
     // 다른 모듈의 구조체는 `export` 필드만 읽을 수 있다. 값의 타입을 적었는지 추론했는지와 무관하다.
@@ -2506,6 +2525,36 @@ Type Checker::check_dereference(const Expr& e, const Scope& scope) {
     const Type value = (operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope))
         ? check_name(operand, scope, true)
         : check_expr(operand, scope);
+    if (value.kind == Kind::Never) return record(e, value);
+    if (value.kind == Kind::RawPtr) {
+        if (in_phi_map_) {
+            fail(e.pos, "E_PHI",
+                 "Phi.map closure must be pure and cannot dereference a raw pointer [CL-72]");
+        }
+        if (in_contract_) {
+            fail(e.pos, "E_TYPE", "a contract or assert predicate cannot dereference a raw pointer");
+        }
+        if (unsafe_depth_ == 0) {
+            fail(e.pos, "E_TYPE",
+                 "raw pointer dereference can only be used inside a #[safety(\"...\")] unsafe block");
+        }
+        if (!value.element || value.element->kind == Kind::Void) {
+            fail(e.pos, "E_TYPE",
+                 "cannot dereference void raw pointer `" + display_type(value) +
+                     "`; cast to a typed pointer first with `.cast::<T>()`");
+        }
+        Type inner = resolve_type_vars(*value.element);
+        if (!is_raw_ptr_data_type(inner)) {
+            fail(e.pos, is_copy_type(inner) ? "E_TYPE" : "E_BORROW",
+                 "cannot read non-FFI/non-Copy value of type `" + type_text(inner) +
+                     "` out of raw pointer `" + display_type(value) + "`");
+        }
+        return record(e, std::move(inner));
+    }
+    if (!value.is_ref() && is_box(value)) {
+        Type inner = resolve_type_vars(box_payload(value));
+        return record(e, std::move(inner));
+    }
     if (value.is_borrowed_value() && value.kind == Kind::Ref) {
         Type inner = resolve_type_vars(strip_borrow(value));
         if (is_copy_type(inner)) return record(e, std::move(inner));
@@ -2609,27 +2658,7 @@ Type Checker::check_unary(const Expr& e, const Scope& scope, const Type* expect)
             return check_slice_borrow(e, scope, is_mut, expect);
         }
         if (operand.kind == Expr::Kind::Unary && compact(operand.text) == "*") {
-            const Expr& inner = operand.args.front();
-            const Type ref_t = inner.kind == Expr::Kind::Name && shared_structure_place(inner, scope)
-                ? check_name(inner, scope, true)
-                : check_expr(inner, scope);
-            if (!ref_t.is_ref() || !ref_t.is_borrowed_value())
-                fail(operand.pos, "E_TYPE", "cannot reborrow non-reference type `" + display_type(ref_t) + "`");
-            if (is_mut && !ref_t.is_exclusive_borrow())
-                fail(e.pos, "E_BORROW", "cannot mutably borrow through a shared `&` reference");
-            const Expr& root = place_root(inner);
-            if (is_mut && in_contract_ && root.kind == Expr::Kind::Name) {
-                if (const auto* rb = scope.find(root.text); rb && predicate_outer_->find(root.text) == rb)
-                    fail(e.pos, "E_TYPE", "a contract or assert predicate cannot mutably borrow an enclosing binding");
-            }
-            Type stripped = strip_borrow(ref_t);
-            record(operand, stripped);
-            ExprInfo info;
-            info.type = ref_type(std::move(stripped), is_mut ? Mutability::Mutable : Mutability::Shared);
-            info.is_reborrow = true;
-            const auto* ib = place_binding(inner, scope);
-            info.param_borrow = ib && ib->param_borrow;
-            return record(e, std::move(info));
+            return check_reborrow_chain(e, operand, scope, is_mut);
         }
         const Type value = operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope)
             ? check_name(operand, scope, true)
@@ -2829,19 +2858,66 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
         const Type ref_t = inner.kind == Expr::Kind::Name && shared_structure_place(inner, scope)
             ? check_name(inner, scope, true)
             : check_expr(inner, scope);
-        if (!ref_t.is_ref() || !ref_t.is_borrowed_value()) {
+        if (ref_t.kind == Kind::RawPtr) {
+            if (in_phi_map_) {
+                fail(target.pos, "E_PHI",
+                     "Phi.map closure must be pure and cannot write through a raw pointer [CL-72]");
+            }
+            if (in_contract_) {
+                fail(target.pos, "E_TYPE", "a contract or assert predicate cannot write through a raw pointer");
+            }
+            if (unsafe_depth_ == 0) {
+                fail(target.pos, "E_TYPE",
+                     "raw pointer write dereference can only be used inside a #[safety(\"...\")] unsafe block");
+            }
+            if (!ref_t.is_mutable_ptr()) {
+                fail(target.pos, "E_BORROW",
+                     "cannot assign through immutable raw pointer `" + display_type(ref_t) + "`; use `*mut`");
+            }
+            if (!ref_t.element || ref_t.element->kind == Kind::Void) {
+                fail(target.pos, "E_TYPE",
+                     "cannot assign through void raw pointer `" + display_type(ref_t) +
+                         "`; cast to a typed pointer first with `.cast::<T>()`");
+            }
+            const Type expected = resolve_type_vars(*ref_t.element);
+            if (!is_raw_ptr_data_type(expected)) {
+                fail(target.pos, is_copy_type(expected) ? "E_TYPE" : "E_BORROW",
+                     "cannot write non-FFI/non-Copy value of type `" + type_text(expected) +
+                         "` through raw pointer `" + display_type(ref_t) + "`");
+            }
+            record(target, expected);
+            const bool exp_qty = leaf_type(expected).quantity;
+            const Type raw_actual = e.text == "="
+                ? check_expected(e.args[1], scope, expected)
+                : check_binary(e, scope, e.text.substr(0, e.text.size() - 1), &expected);
+            const Type actual = resolve_type_vars(raw_actual);
+            if (!actual.text_loans.empty())
+                fail(e.args[1].pos, "E_BORROW", "assign a borrowed string to an immutable let binding");
+            require_signature_type(expected, actual, e.pos, "raw pointer write");
+            const Type final_actual = resolve_type_vars(actual);
+            const Type& leaf_act = leaf_type(final_actual);
+            if ((leaf_act.kind == Kind::Number || leaf_act.is_numeric_var()) && leaf_act.quantity && !exp_qty)
+                fail(e.pos, "E_UNIT", "dereference assignment would erase a dimensionless unit; declare the binding as f64[1]");
+            note_drops(expected, e.pos);
+            return record(e, final_actual.kind == Kind::Never ? final_actual : void_type());
+        }
+        if ((!ref_t.is_ref() || !ref_t.is_borrowed_value()) && !is_box(ref_t)) {
             fail(target.pos, "E_TYPE",
                  "cannot assign through `*` on non-reference type `" + display_type(ref_t) + "`");
         }
-        if (!ref_t.is_exclusive_borrow()) {
+        if (ref_t.is_ref() && !ref_t.is_exclusive_borrow()) {
             fail(target.pos, "E_BORROW",
                  "cannot assign through shared reference `" + display_type(ref_t) + "`; use `&mut`");
         }
         const Expr& root = place_root(inner);
         const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+        if (is_box(ref_t) && (!binding || !(binding->is_mutable || binding->is_exclusive_borrow()))) {
+            fail(target.pos, "E_BORROW",
+                 "cannot assign through `*` on immutable `Box`; declare it with `var`");
+        }
         if (in_contract_ && binding && predicate_outer_->find(root.text) == binding)
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
-        const Type expected = resolve_type_vars(strip_borrow(ref_t));
+        const Type expected = resolve_type_vars(ref_t.is_ref() ? strip_borrow(ref_t) : box_payload(ref_t));
         record(target, expected);
         const bool exp_qty = leaf_type(expected).quantity;
         const Type raw_actual = e.text == "="
@@ -2875,8 +2951,26 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
         fail(target.pos, "E_TYPE", "field assignment requires a mutable `var` binding or `&mut` receiver");
     if (indexed) {
         const Expr& seq_expr = target.args.front();
-        const Type seq_type = seq_expr.kind == Expr::Kind::Name && shared_structure_place(seq_expr, scope)
-            ? check_name(seq_expr, scope, true) : check_expr(seq_expr, scope);
+        Type seq_type;
+        if (seq_expr.kind == Expr::Kind::Unary && compact(seq_expr.text) == "*") {
+            const Expr& inner = seq_expr.args.front();
+            const Type ref_t = inner.kind == Expr::Kind::Name && shared_structure_place(inner, scope)
+                ? check_name(inner, scope, true) : check_expr(inner, scope);
+            if ((!ref_t.is_ref() || !ref_t.is_borrowed_value()) && !is_box(ref_t)) {
+                fail(seq_expr.pos, "E_TYPE",
+                     "cannot dereference a value of type " + display_type(ref_t) + " that is not a reference");
+            }
+            seq_type = ref_t.is_ref() ? strip_borrow(ref_t) : box_payload(ref_t);
+        } else {
+            seq_type = seq_expr.kind == Expr::Kind::Name && shared_structure_place(seq_expr, scope)
+                ? check_name(seq_expr, scope, true) : check_expr(seq_expr, scope);
+        }
+        while (is_box(seq_type.referent())) {
+            const Type inner = box_payload(seq_type.referent());
+            seq_type = seq_type.is_ref() && seq_type.is_borrowed_value()
+                ? ref_type(inner, seq_type.is_exclusive_borrow() ? Mutability::Mutable : Mutability::Shared)
+                : inner;
+        }
         const Type& seq_val = seq_type.referent();
         const bool is_vec = seq_val.kind == Kind::Struct && seq_val.structure && seq_val.structure->is_vector();
         const bool is_array = seq_val.kind == Kind::Array;
@@ -3492,14 +3586,22 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
         const Type ref_t = inner.kind == Expr::Kind::Name && shared_structure_place(inner, scope)
             ? check_name(inner, scope, true) : check_expr(inner, scope);
         if (ref_t.kind == Kind::Never) return record(e, ref_t);
-        if (!ref_t.is_ref() || !ref_t.is_borrowed_value()) {
+        if ((!ref_t.is_ref() || !ref_t.is_borrowed_value()) && !is_box(ref_t)) {
             fail(target.pos, "E_TYPE",
                  "cannot dereference a value of type " + display_type(ref_t) + " that is not a reference");
         }
-        receiver = record(target, strip_borrow(ref_t));
+        receiver = record(target, ref_t.is_ref() ? strip_borrow(ref_t) : box_payload(ref_t));
     } else {
         receiver = target.kind == Expr::Kind::Name && shared_structure_place(target, scope)
             ? check_name(target, scope, true) : check_expr(target, scope);
+    }
+    std::size_t box_deref_depth = 0;
+    while (is_box(receiver.referent())) {
+        const Type inner = box_payload(receiver.referent());
+        receiver = receiver.is_ref() && receiver.is_borrowed_value()
+            ? ref_type(inner, receiver.is_exclusive_borrow() ? Mutability::Mutable : Mutability::Shared)
+            : inner;
+        ++box_deref_depth;
     }
     const Type index = check_expected(e.args[1], scope, simple_type(Kind::Int32));
     require_value(receiver, e.args[0].pos, "indexing");
@@ -3521,7 +3623,10 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
         return record(e, simple_type(Kind::Never));
     }
     // 배열과 같이 원소를 빌려 읽는다. 복사 가능한 원소만 값으로 꺼낼 수 있고, 이동 전용 원소의 이동은 이동 검사가 거부한다.
-    return record(e, vector ? *recv_val.structure->vector_element() : *recv_val.element);
+    ExprInfo info;
+    info.box_deref_depth = box_deref_depth;
+    info.type = vector ? *recv_val.structure->vector_element() : *recv_val.element;
+    return record(e, std::move(info));
 }
 
 Type Checker::check_cast(const Expr& e, const Scope& scope) {

@@ -1602,6 +1602,20 @@ RUNTIME_CASES = (
          (1, "", "$SRC:4:5: [E_AST] the frozen AST interpreter does not support raw pointer types "
                  "(`*const T` / `*mut T`); run with `--engine mir` (default `salus run`) or `salus build`\n"),
          ("run --engine ast",)),
+    Case("E_AST-box-frozen", "동결된 AST 인터프리터는 출력 전에 Box<T>를 E_AST로 거부한다",
+         "docs/adr/adr-017-execution-engine-consolidation.md (#611, #591); compiler/prototype/typeck/engine_interpreter.cpp",
+         'module m;\nfn main() {\n    io::println("before");\n    let b = Box::new(1);\n'
+         '    io::println(*b);\n}\n',
+         (1, "", "$SRC:4:5: [E_AST] the frozen AST interpreter does not support heap indirection (`Box<T>`); "
+                 "run with `--engine mir` (default `salus run`) or `salus build`\n"),
+         ("run --engine ast",)),
+    Case("E_AST-nested-vec-frozen", "동결된 AST 인터프리터는 출력 전에 중첩 Vec<T>를 E_AST로 거부한다",
+         "docs/adr/adr-017-execution-engine-consolidation.md (#611, #591); compiler/prototype/typeck/engine_interpreter.cpp",
+         'module m;\nfn main() {\n    io::println("before");\n    let vv = Vec::<Vec<i32>>::new();\n'
+         '    io::println(vv.len());\n}\n',
+         (1, "", "$SRC:4:5: [E_AST] the frozen AST interpreter does not support nested `Vec<T>` compositions; "
+                 "run with `--engine mir` (default `salus run`) or `salus build`\n"),
+         ("run --engine ast",)),
     Case("OK-ast-freeze-mir-native", "위 E_AST 사례의 동일 소스는 기본 MIR과 네이티브 엔진에서 정상 실행된다",
          "docs/adr/adr-017-execution-engine-consolidation.md (#611)",
          'module m;\nfn main() {\n    io::println("before");\n    let p: Option<*const u8> = None;\n'
@@ -2076,6 +2090,30 @@ MIR_CASES = (
          "}\n",
          (0, "11:16\n", ""), RUNTIME,
          mir=(("type.kind", "FnPtr"),)),
+    Case("OK-mir-phase2c-box-and-raw-ptr", "Box::new·Box.clone과 FFI 경계 원시 포인터·슬라이스 생성을 MIR·네이티브 두 엔진이 실행한다",
+         f"{MIR_BASIS}; tests/prototype/test_phase2c_box_vec_ptr_json.py",
+         "module m;\nfn main() {\n"
+         "    let b = Box::new(10);\n"
+         "    let b2 = b.clone();\n"
+         "    var arr: [i32; 2] = [*b, *b2];\n"
+         "    let p_c: *const i32 = ptr::from_ref(&arr[0]);\n"
+         "    let p_m: *mut i32 = ptr::from_mut(&mut arr[1]);\n"
+         "    let n_c: *const u8 = ptr::null::<u8>();\n"
+         "    let n_m: *mut u8 = ptr::null_mut::<u8>();\n"
+         "    let p_cast: *const u8 = p_c.cast::<u8>();\n"
+         "    #[safety(\"MIR catalog raw pointer slice and null check\")]\n"
+         "    unsafe {\n"
+         "        let len2: usize = 2;\n"
+         "        let len1: usize = 1;\n"
+         "        let s1: &[i32] = slice::from_raw_parts(p_c, len2);\n"
+         "        let s2: &mut [i32] = slice::from_raw_parts_mut(p_m, len1);\n"
+         "        s2[0] = *p_c + 5;\n"
+         "        io::println(f\"{s1[0]}:{arr[1]}:{n_c.is_null()}:{n_m.is_null()}:{p_cast.is_null()}\");\n"
+         "    }\n"
+         "}\n",
+         (0, "10:15:true:true:false\n", ""), RUNTIME,
+         mir=(("meta.builtin", "BoxNew PtrFromRef PtrFromMut PtrNull PtrNullMut SliceFromRawParts SliceFromRawPartsMut"),
+              ("meta.method", "BoxClone PtrCast PtrIsNull"))),
 )
 
 DOCUMENTATION_CASES = (

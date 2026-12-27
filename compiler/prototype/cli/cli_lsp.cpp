@@ -2693,7 +2693,7 @@ inline bool is_cloneable_completion_type(const salus::detail::Type& raw_type, co
     if (!is_owned_completion_type(type) || type.owned_text) return true;
     if (type.kind == Kind::Struct && type.structure) {
         const StructInfo* st = type.structure;
-        if (st->is_arc()) return true;
+        if (st->is_arc() || st->is_box()) return true;
         if (const salus::detail::Type* vec_elem = st->vector_element()) {
             return is_cloneable_completion_type(*vec_elem, analysis, phi_context, depth + 1);
         }
@@ -2764,6 +2764,15 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
         if (st->is_arc()) {
             push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(type));
             if (!st->fields.empty()) {
+                emit_member_completions_for_type(st->fields[0], prog, analysis, push, depth + 1);
+            }
+            return;
+        }
+        if (st->is_box()) {
+            if (!st->fields.empty()) {
+                if (is_cloneable_completion_type(st->fields[0], analysis)) {
+                    push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(type));
+                }
                 emit_member_completions_for_type(st->fields[0], prog, analysis, push, depth + 1);
             }
             return;

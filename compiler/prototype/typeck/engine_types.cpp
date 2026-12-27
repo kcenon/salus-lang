@@ -196,6 +196,15 @@ const Type& arc_receiver_type(const Type& receiver) {
     return *type;
 }
 
+bool is_box(const Type& type) {
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure && r.structure->is_box();
+}
+
+const Type& box_payload(const Type& type) {
+    return type.referent().structure->fields.front();
+}
+
 bool is_mutex(const Type& type) {
     const Type& r = type.referent();
     return r.kind == Kind::Struct && r.structure->sync_kind() == SyncKind::Mutex;
@@ -344,8 +353,8 @@ bool is_copy_type_impl(const Type& type, std::unordered_set<const StructInfo*>& 
         return type.element && is_copy_type_impl(*type.element, seen);
     case Kind::Struct: {
         const StructInfo* s = type.structure;
-        if (!s || (s->decl && s->decl->destructor) || s->is_vector() || s->is_arc() || s->is_sync() ||
-            s->owned_future()) {
+        if (!s || (s->decl && s->decl->destructor) || s->is_vector() || s->is_arc() || s->is_box() ||
+            s->is_sync() || s->owned_future()) {
             return false;
         }
         if (!seen.insert(s).second) return true;
@@ -368,6 +377,59 @@ bool is_copy_type_impl(const Type& type, std::unordered_set<const StructInfo*>& 
 bool is_copy_type(const Type& type) {
     std::unordered_set<const StructInfo*> seen;
     return is_copy_type_impl(type, seen);
+}
+
+bool is_raw_ptr_data_type_impl(const Type& type, std::unordered_set<const StructInfo*>& active,
+                               std::unordered_set<const StructInfo*>& verified) {
+    if (type.owned_text || type.is_borrowed_value() || is_protected(type)) return false;
+    switch (type.kind) {
+    case Kind::Bool:
+    case Kind::Char:
+    case Kind::Int8:
+    case Kind::Int16:
+    case Kind::Int32:
+    case Kind::Int64:
+    case Kind::UInt8:
+    case Kind::UInt16:
+    case Kind::UInt32:
+    case Kind::UInt64:
+    case Kind::USize:
+    case Kind::Float32:
+    case Kind::Number:
+    case Kind::IntVar:
+    case Kind::FloatVar:
+    case Kind::RawPtr:
+    case Kind::FnPtr:
+        return true;
+    case Kind::Array:
+        return type.element && is_raw_ptr_data_type_impl(*type.element, active, verified);
+    case Kind::Struct: {
+        const StructInfo* s = type.structure;
+        if (!s || s->is_vector() || s->is_arc() || s->is_box() || s->is_sync() || s->owned_future() ||
+            (s->decl && s->decl->destructor) || !s->variants.empty()) {
+            return false;
+        }
+        if (verified.contains(s)) return true;
+        if (!active.insert(s).second) return false;
+        for (const Type& f : s->fields) {
+            if (!is_raw_ptr_data_type_impl(f, active, verified)) {
+                active.erase(s);
+                return false;
+            }
+        }
+        active.erase(s);
+        verified.insert(s);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+bool is_raw_ptr_data_type(const Type& type) {
+    std::unordered_set<const StructInfo*> active;
+    std::unordered_set<const StructInfo*> verified;
+    return is_raw_ptr_data_type_impl(type, active, verified);
 }
 
 Type ref_type(Type inner, Mutability mut) {
@@ -968,6 +1030,9 @@ TypeExpr type_expr_from_type(const Type& t, Position pos) {
         if (info.is_arc()) {
             return TypeExpr::generic(pos, "Arc", {type_expr_from_type(info.fields.front(), pos)});
         }
+        if (info.is_box()) {
+            return TypeExpr::generic(pos, "Box", {type_expr_from_type(info.fields.front(), pos)});
+        }
         if (info.sync_kind() != SyncKind::None && info.sync_payload()) {
             const char* wrapper = "Mutex";
             switch (info.sync_kind()) {
@@ -1527,6 +1592,9 @@ TypeId TypeInterner::intern_type(const Type& type) {
         }
         if (info.is_arc() && !info.fields.empty()) {
             return builtin_wrapper(BuiltinWrapperKind::Arc, {intern_type(info.fields.front())}, type.structure);
+        }
+        if (info.is_box() && !info.fields.empty()) {
+            return builtin_wrapper(BuiltinWrapperKind::Box, {intern_type(info.fields.front())}, type.structure);
         }
         if (info.sync_kind() != SyncKind::None && info.sync_payload()) {
             BuiltinWrapperKind wk = BuiltinWrapperKind::Mutex;
