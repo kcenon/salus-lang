@@ -1114,7 +1114,7 @@ fn main() {
             ("option: DeidOption) -> Profile", "option: Profile) -> Profile", (143, 15, "E_TYPE"), "of `.with` expects"),
             ("option: DeidOption) -> Profile", "option: DeidOption) -> DeidOption", (143, 10, "E_TYPE"), "of `.with` expects"),
             ("uid_map: &UidMap", "uid_map: &Original", (146, 5, "E_TYPE"), "receives &med.doc_deid::UidMap"),
-            ("uid_map: &UidMap", "uid_map: UidMap", (146, 5, "E_BORROW"), "shared structure reference"),
+            ("uid_map: &UidMap", "uid_map: UidMap", (146, 5, "E_TYPE"), "expects med.doc_deid::UidMap but receives &med.doc_deid::UidMap"),
             ("-> Result<Dataset<Pseudonymized>>", "-> Dataset<Pseudonymized>", (147, 2, "E_TYPE"), "expects a Result"),
             ("-> Result<Dataset<Pseudonymized>>", "-> Result<Dataset<Pseudonymized>, Original>",
              (147, 2, "E_TYPE"), "error type expects Error"),
