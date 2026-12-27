@@ -395,6 +395,8 @@ private:
                 if (out >= 0) out = build_expr(target.args[1], out, facts, queries);
             } else if (target.kind == K::Field) {
                 out = build_expr(target.args.front(), out, facts, queries);
+            } else if (target.kind == K::Unary && target.text == "*") {
+                out = build_expr(target.args.front(), out, facts, queries);
             } else if (e.text != "=") {
                 out = build_expr(target, out, facts, queries);
             }
@@ -675,6 +677,10 @@ private:
             break;
         }
         case K::Call:
+            if (!e.indirect_call && !e.text.empty() && e.text.find("::") == std::string::npos) {
+                if (const int v = lookup_var(e.text); v >= 0) mark_use(cur, v);
+            }
+            [[fallthrough]];
         case K::Format:
         case K::Unary:
         case K::Cast:
@@ -745,17 +751,24 @@ public:
     explicit MoveChecker(const MoveQueries& queries) : queries_(queries), facts_(queries.expression) {}
 
     void run(const Function& fn, std::optional<std::size_t> checked_prefix) {
-        returns_ref_ = fn.result.is_shared_structure_param() || fn.result.is_slice();
+        const auto is_tracked_return_ref = [](const TypeExpr& t) {
+            return (t.kind == TypeExpr::Kind::Ref && !t.is_str_ref() && !t.is_shared_cell_ref() &&
+                    !t.is_live_handle_borrow()) || t.is_slice();
+        };
+        returns_ref_ = is_tracked_return_ref(fn.result);
+        returns_mut_ref_ = returns_ref_ && fn.result.is_mut;
         scopes_.push_back({});
         const std::span<const Statement> body(fn.body);
-        if (!checked_prefix) liveness_.build(fn, body, facts_, queries_);
+        const std::span<const Statement> active_body = checked_prefix ? body.first(*checked_prefix) : body;
+        liveness_.build(fn, active_body, facts_, queries_);
         std::vector<int> params;
         for (std::size_t pi = 0; pi < fn.params.size(); ++pi) {
             const Parameter& p = fn.params[pi];
-            const int id = declare(p.name, (p.name == "self" && fn.name.starts_with('~')) ||
-                                            p.type.is_live_handle_borrow() ||
-                                            p.type.is_shared_structure_param() ||
-                                            p.type.is_slice(), p.pos,
+            const bool param_borrowed = (p.name == "self" && fn.name.starts_with('~')) ||
+                p.type.is_live_handle_borrow() ||
+                (p.type.kind == TypeExpr::Kind::Ref && !p.type.is_str_ref() && !p.type.is_shared_cell_ref()) ||
+                p.type.is_slice();
+            const int id = declare(p.name, param_borrowed, p.pos,
                                             (p.name == "self" && fn.mutable_receiver()) ||
                                             ((p.type.kind == TypeExpr::Kind::Ref ||
                                               p.type.kind == TypeExpr::Kind::Slice) && p.type.is_mut),
@@ -770,7 +783,7 @@ public:
         // 앞 문장만 검사할 때는 뒤 문장의 읽기를 모른다. 재대입 검사도 선언 단위의 사용 검사처럼
         // 본문 전체를 검사한 뒤에만 판정해, 검사를 멈춘 오류보다 먼저 보고되지 않게 한다.
         check_unread_ = !checked_prefix;
-        block(checked_prefix ? body.first(*checked_prefix) : body);
+        block(active_body);
         if (checked_prefix) return; // 완전한 반환 경로가 없으므로 계약은 판정하지 않는다.
         if (state_.live) record_return();
 
@@ -786,7 +799,8 @@ public:
                 state_ = State{};
                 state_.live = false; // 정상 반환이 없다: 사후 조건은 결코 평가되지 않는다.
             }
-            returns_ref_ = fn.result.is_shared_structure_param() || fn.result.is_slice();
+            returns_ref_ = is_tracked_return_ref(fn.result);
+            returns_mut_ref_ = returns_ref_ && fn.result.is_mut;
             scopes_.push_back({});
             if (!c.binding.empty()) declare(c.binding, true);
             expr(c.predicate, Mode::Borrow);
@@ -904,6 +918,7 @@ private:
     std::optional<State> returned_; // 모든 정상 반환에 대한 합집합이다.
     bool in_contract_ = false;
     bool returns_ref_ = false;
+    bool returns_mut_ref_ = false;
     bool check_unread_ = true; // 읽지 않은 Result·소유 퓨처의 재대입을 검사한다.
     int parameter_count_ = 0;
     int borrowed_until_ = 0; // assert 술어 시작 시점에 이미 스코프에 있는 바인딩들이다.
@@ -1183,6 +1198,11 @@ private:
                     "cannot return reference borrowing local value '" +
                     std::string(bindings_.at(b.var).name) + "'"};
             }
+            if (returns_mut_ref_ && !bindings_.at(b.var).exclusive) {
+                throw Diagnostic{value.pos, "E_BORROW",
+                    "cannot return mutable reference borrowing shared parameter '" +
+                    std::string(bindings_.at(b.var).name) + "'"};
+            }
         }
     }
 
@@ -1221,12 +1241,12 @@ private:
                                      (local_struct_ref && value.text == "&mut") || facts_(value).is_exclusive_borrow(),
                                      liveness_.var_of(&s));
             bindings_[id].loan_owner = owner;
-            bindings_[id].holds_sync_guard = facts_(value).returns_sync_guard;
+            if (s.name != "_") bindings_[id].holds_sync_guard = facts_(value).returns_sync_guard;
             for (auto& p : propagated) {
                 p.ref_var = id;
                 scopes_.back().local_borrows.push_back(std::move(p));
             }
-            if (state_.live) {
+            if (state_.live && s.name != "_") {
                 if (const auto* ll = lock_loans_of(value)) {
                     append_lock_loans(bindings_[id].lock_loans, *ll);
                     append_lock_loans(scopes_.back().lock_loans, *ll);
@@ -1246,7 +1266,8 @@ private:
             }
             const int before_vars = static_cast<int>(bindings_.size());
             declare_pattern(s.patterns.front(), s.patterns.front(), false);
-            if (state_.live && !all_err_patterns(s.patterns, &s.values.front())) {
+            if (state_.live && before_vars < static_cast<int>(bindings_.size()) &&
+                !all_err_patterns(s.patterns, &s.values.front())) {
                 if (const auto* ll = lock_loans_of(s.values.front())) {
                     append_lock_loans(scopes_.back().lock_loans, *ll);
                     for (int vid = before_vars; vid < static_cast<int>(bindings_.size()); ++vid) {
@@ -1312,6 +1333,23 @@ private:
             break;
         case K::Assign: {
             const Expr& target = e.args.front();
+            if (target.kind == K::Unary && target.text == "*") {
+                expr(target.args.front(), Mode::Borrow);
+                const auto indexed_base = indexed_.size();
+                const auto place = place_of(target);
+                if (place) {
+                    indexed_.push_back(*place);
+                    hold_place_borrows(*place);
+                }
+                expr(e.args[1], Mode::Move);
+                indexed_.resize(indexed_base);
+                if (!state_.live) return;
+                if (place) {
+                    require_writable(*place, target.pos, true);
+                    observe_parameter(*place, CaptureAccess::Mutate);
+                }
+                break;
+            }
             const bool field_over_index = target.kind == K::Field && !place_of(target);
             if (target.kind == K::Index || field_over_index) {
                 const Expr& recv = target.kind == K::Index ? target.args[0] : target.args.front();
@@ -1636,6 +1674,10 @@ private:
             call(e);
             break;
         case K::Unary:
+            if (e.text == "*") {
+                expr(e.args.front(), Mode::Borrow);
+                break;
+            }
             if (e.text == "&" || e.text == "&mut") {
                 const Expr& owner = e.args.front();
                 const bool range_slice = owner.kind == K::Index && owner.args.size() == 2 &&
@@ -1677,6 +1719,14 @@ private:
                         }
                         std::vector<Scope::LocalBorrow> out;
                         resolve_place_borrows(*place, e.text == "&mut", out);
+                        expr_borrows_[&e] = std::move(out);
+                    } else if (const auto* ob = borrows_of(*target)) {
+                        std::vector<Scope::LocalBorrow> out;
+                        for (auto b : *ob) {
+                            b.ref_var = -1;
+                            if (e.text == "&mut") b.exclusive = true;
+                            out.push_back(std::move(b));
+                        }
                         expr_borrows_[&e] = std::move(out);
                     }
                 }
@@ -1792,6 +1842,10 @@ private:
             use_place(*closure, e);
             require_writable(*closure, e.pos, true);
             exclusive_receivers_.push_back(*closure);
+        } else if (!e.indirect_call && !e.text.empty() && e.text.find("::") == std::string::npos) {
+            if (const int fn_var = lookup(e.text); fn_var >= 0) {
+                use_place(Place{fn_var, e.text, {}, {}}, e);
+            }
         }
         for (std::size_t i = 0; i < e.args.size() && state_.live; ++i) {
             const Expr& argument = e.args[i];
@@ -2260,6 +2314,9 @@ private:
         if (e.kind == Expr::Kind::Name) {
             if (facts_(e).constant_value) return std::nullopt;
             return Place{lookup(e.text), e.text, {}, {}};
+        }
+        if (e.kind == Expr::Kind::Unary && e.text == "*") {
+            return place_of(e.args[0]);
         }
         if (e.kind != Expr::Kind::Field) return std::nullopt;
         auto p = place_of(e.args[0]);

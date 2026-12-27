@@ -238,9 +238,12 @@ std::vector<bool> ahead_kernels(const Module& module, std::vector<Index> job_tar
     std::vector<Index> work;
     for (Index i = 0; i < count; ++i) {
         const auto& fn = module.functions[i];
-        for (const auto& ins : fn.code)
+        bool indirect = false;
+        for (const auto& ins : fn.code) {
             if (ins.op == Op::Call) callers.at(ins.target).push_back(i);
-        if (std::any_of(fn.slots.begin(), fn.slots.end(), [&](Type type) { return module.owns(type); })) {
+            else if (ins.op == Op::CallIndirect) indirect = true;
+        }
+        if (indirect || std::any_of(fn.slots.begin(), fn.slots.end(), [&](Type type) { return module.owns(type); })) {
             ordered[i] = true;
             work.push_back(i);
         }
@@ -349,13 +352,14 @@ void analyze_coroutines(const Module& module, bool repl,
         for (const Instruction& ins : module.functions[i].code) {
             if (ins.op == Op::SpawnJob && ins.target < count) mark_sync(ins.target);
             if (ins.op == Op::Supervise && ins.secondary_target < count) mark_sync(ins.secondary_target);
+            if (ins.op == Op::FnRef && ins.target < count) mark_sync(ins.target);
         }
     }
     while (!sync_work.empty()) {
         const Index cur = sync_work.back();
         sync_work.pop_back();
         for (const Instruction& ins : module.functions[cur].code) {
-            if (ins.op == Op::Call && ins.target < count) {
+            if ((ins.op == Op::Call || ins.op == Op::FnRef) && ins.target < count) {
                 mark_sync(ins.target);
             }
         }
@@ -502,8 +506,10 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
         case Type::F32:
             sz = 4; al = 4; ty = "float"; return true;
         case Type::I64: case Type::U64: case Type::USize: case Type::CellRef: case Type::RawPtr:
+        case Type::Ref: case Type::FnPtr:
             sz = 8; al = 8; ty = "i64";
-            if (t.kind == Type::CellRef || t.kind == Type::RawPtr) ty = "ptr";
+            if (t.kind == Type::CellRef || t.kind == Type::RawPtr || t.kind == Type::Ref || t.kind == Type::FnPtr)
+                ty = "ptr";
             return true;
         case Type::F64:
             sz = 8; al = 8; ty = "double"; return true;
@@ -934,6 +940,32 @@ public:
                 if (sl_ty.kind == Type::Slice && sl_ty.shape < ctx_.module.slices.size()) {
                     const Type et = ctx_.module.slices[sl_ty.shape].element;
                     if (ctx_.unboxed.type_needs_drop(et)) unbox_old_allocas_.push_back({pc, et});
+                }
+            } else if (ins.op == Op::RefWrite && !ins.args.empty() && ins.args[0] < fn_.slots.size()) {
+                const Type t = slot_type(ins.args[0]);
+                Type elem = Type::Unit;
+                if (t.kind == Type::Struct) elem = t;
+                else if (t.kind == Type::Ref && t.shape < ctx_.module.refs.size()) elem = ctx_.module.refs[t.shape].element;
+                if (elem.kind != Type::Unit && ctx_.unboxed.type_needs_drop(elem)) {
+                    unbox_old_allocas_.push_back({pc, elem});
+                }
+            } else if (ins.op == Op::CallIndirect && !ins.args.empty() && ins.args[0] < fn_.slots.size()) {
+                const Type fp_ty = slot_type(ins.args[0]);
+                if (fp_ty.kind == Type::FnPtr && fp_ty.shape < ctx_.module.fn_ptrs.size()) {
+                    const FnPtrShape& shape = ctx_.module.fn_ptrs[fp_ty.shape];
+                    if (ins.dst == none && shape.result != Type::Unit && !shape.result_borrowed &&
+                        ctx_.unboxed.is_unboxed(shape.result) &&
+                        (ctx_.unboxed.type_needs_drop(shape.result) || is_unboxed_indirect(shape.result))) {
+                        unbox_discard_allocas_.push_back({pc, shape.result});
+                    }
+                    for (std::size_t k = 0; k < shape.params.size() && 1 + k < ins.args.size(); ++k) {
+                        const Type pt = shape.params[k];
+                        const bool borrowed = k < shape.param_borrowed.size() && shape.param_borrowed[k];
+                        if (!borrowed && ctx_.unboxed.is_unboxed(pt) && is_unboxed_indirect(pt) &&
+                            ctx_.unboxed.type_needs_drop(pt)) {
+                            unbox_arg_allocas_.push_back({pc, k, pt});
+                        }
+                    }
                 }
             } else if (ins.op == Op::Call && ins.target < ctx_.module.functions.size()) {
                 const bool repl_dispatch = ctx_.repl && !ins.local_closure_call;
@@ -1476,7 +1508,7 @@ private:
         for (Index pc = 0; pc < fn_.code.size(); ++pc) {
             const auto& ins = fn_.code[pc];
             // 재귀 계산은 역방향 점프 하나 없이도 스코프보다 오래 지속될 수 있다.
-            if (ins.op == Op::Call && ctx_.ahead_kernels[index_]) job_poll_[0] = true;
+            if ((ins.op == Op::Call || ins.op == Op::CallIndirect) && ctx_.ahead_kernels[index_]) job_poll_[0] = true;
             if (ins.op == Op::Branch) {
                 mark(ins.target, pc);
                 mark(ins.otherwise, pc);
@@ -1494,6 +1526,10 @@ private:
             const SliceShape& sb = ctx_.module.slices[b.shape];
             return sa.element == sb.element && sa.element_unit == sb.element_unit &&
                    sa.element_protected == sb.element_protected;
+        }
+        if (a.kind == Type::Ref && b.kind == Type::Ref &&
+            a.shape < ctx_.module.refs.size() && b.shape < ctx_.module.refs.size()) {
+            return ctx_.module.refs[a.shape].element == ctx_.module.refs[b.shape].element;
         }
         return false;
     }
@@ -2221,7 +2257,7 @@ private:
         case Op::CellSwap: {
             const Type elem = slot_type(ins.dst);
             const bool boxed_owned = owns_type(elem) && !ctx_.unboxed.is_unboxed(elem);
-            const std::string addr = load(ins.args.at(0));
+            const std::string addr = load(arg(ins, 0));
             const std::string old = temp();
             line(old + " = load " + val_llvm_type(elem) + ", ptr " + addr);
             const std::string next = load_value(ins.args.at(1));
@@ -2233,6 +2269,27 @@ private:
             else assign(ins.dst, elem, old, true);
             return;
         }
+        case Op::RefAddress:
+            ref_address(ins);
+            return;
+        case Op::RefField:
+            ref_field(ins);
+            return;
+        case Op::RefIndex:
+            ref_index(ins);
+            return;
+        case Op::RefRead:
+            ref_read(ins);
+            return;
+        case Op::RefWrite:
+            ref_write(ins);
+            return;
+        case Op::FnRef:
+            fn_ref(ins);
+            return;
+        case Op::CallIndirect:
+            call_indirect(ins);
+            return;
         case Op::MutexNew:
         case Op::RwLockNew:
             emit_sync_new(ins);
@@ -2535,7 +2592,7 @@ private:
         }
         if (ctx_.unboxed.is_unboxed(type)) {
             if (ins.dst == none) {
-                if (ctx_.unboxed.type_needs_drop(type)) {
+                if (ctx_.unboxed.type_needs_drop(type) && !is_unboxed_borrowed_slot(src)) {
                     emit_drop_unboxed_at(unboxed_ptr(src), type, false);
                 }
                 return;
@@ -2553,6 +2610,13 @@ private:
         const std::string value = load(src);
         if (!owns_type(type)) {
             assign(ins.dst, type, value, false);
+            return;
+        }
+        if (ins.dst != none && !owner_slot_[ins.dst]) {
+            store(ins.dst, type, value);
+            return;
+        }
+        if (ins.dst == none && !owner_slot_[src]) {
             return;
         }
         if (ins.dst == src) {
@@ -3038,6 +3102,13 @@ private:
             line(result + " = icmp " + pred + " ptr " + a + ", " + b);
             break;
         }
+        case Type::FnPtr: {
+            if (!equality) {
+                invalid("ordered comparison of function pointers");
+            }
+            line(result + " = icmp " + (op == "==" ? "eq" : "ne") + " ptr " + a + ", " + b);
+            break;
+        }
         case Type::F64: case Type::F32: {
             const std::string pred = op == "==" ? "oeq" : op == "!=" ? "une" : op == "<" ? "olt"
                                    : op == "<=" ? "ole" : op == ">" ? "ogt" : "oge";
@@ -3070,6 +3141,7 @@ private:
         case Type::Struct:
         case Type::Range:
         case Type::CellRef:
+        case Type::Ref:
             invalid("comparison of protected or aggregate values");
         case Type::Channel:
         case Type::TaskScope:
@@ -3508,7 +3580,9 @@ private:
         }
         const Index array = arg(ins, 0);
         const Index index = arg(ins, 1);
-        const Type array_type = slot_type(array);
+        const Type raw_array_type = slot_type(array);
+        const bool from_ref = raw_array_type.kind == Type::Ref;
+        const Type array_type = from_ref ? ctx_.module.refs.at(raw_array_type.shape).element : raw_array_type;
         const ArrayShape& shape = shape_of(ctx_.module, array_type);
         if (slot_type(index) != Type::I32) {
             invalid("array index must be i32");
@@ -3522,12 +3596,12 @@ private:
             line(in_bounds + " = icmp ult i32 " + position + ", " + std::to_string(shape.length));
             check(in_bounds, ins.pos, "panic.index", "array index out of bounds");
             if (ins.dst == none) return;
-            if (ins.op == Op::TakeElement && !owns_type(array_type)) {
+            if (ins.op == Op::TakeElement && (!owns_type(array_type) || from_ref)) {
                 invalid("taking an element requires a move-only array");
             }
             const std::string cell = temp();
             line(cell + " = getelementptr inbounds " + ctx_.unboxed.arrays[array_type.shape].llvm_type + ", ptr " +
-                 unboxed_ptr(array) + ", i32 0, i32 " + position);
+                 (from_ref ? load(array) : unboxed_ptr(array)) + ", i32 0, i32 " + position);
             if (is_unboxed_borrowed_slot(ins.dst)) {
                 if (ins.op == Op::TakeElement) invalid("cannot take an element into a borrowed slot");
                 store_borrowed_ptr(ins.dst, cell);
@@ -3548,7 +3622,14 @@ private:
             assign(ins.dst, shape.element, value, false);
             return;
         }
-        const std::string handle = load(array);
+        std::string handle;
+        if (from_ref) {
+            const std::string ref_ptr = load(array);
+            handle = temp();
+            line(handle + " = load ptr, ptr " + ref_ptr);
+        } else {
+            handle = load(array);
+        }
         const std::string in_bounds = temp();
         line(in_bounds + " = icmp ult i32 " + position + ", " + std::to_string(shape.length));
         check(in_bounds, ins.pos, "panic.index", "array index out of bounds");
@@ -3556,6 +3637,7 @@ private:
             return;
         }
         if (owns_type(array_type)) {
+            if (from_ref && ins.op == Op::TakeElement) invalid("cannot take an element through a reference");
             const std::string cell = owned_cell(handle, position);
             if (is_unboxed_borrowed_slot(ins.dst)) {
                 if (ins.op == Op::TakeElement) invalid("cannot take an element into a borrowed slot");
@@ -3738,7 +3820,9 @@ private:
         if (slot_type(lo_slot) != Type::I32 || slot_type(hi_slot) != Type::I32) {
             invalid("slice bounds must be i32");
         }
-        const Type base_type = slot_type(base);
+        const Type raw_base_type = slot_type(base);
+        const bool from_ref = raw_base_type.kind == Type::Ref;
+        const Type base_type = from_ref ? ctx_.module.refs.at(raw_base_type.shape).element : raw_base_type;
         const bool inclusive = (ins.integer & 1) != 0;
         const std::string lo = load(lo_slot);
         const std::string hi = load(hi_slot);
@@ -3791,7 +3875,7 @@ private:
         } else if (base_type.kind == Type::Array && ctx_.unboxed.is_unboxed_array(base_type)) {
             const ArrayShape& ash = shape_of(ctx_.module, base_type);
             new_len = check_and_len(std::to_string(ash.length));
-            const std::string base_ptr = unboxed_ptr(base);
+            const std::string base_ptr = from_ref ? load(base) : unboxed_ptr(base);
             const std::string elem_ty = val_llvm_type(ash.element);
             const std::string sp = temp();
             const std::string stride64 = temp();
@@ -3812,7 +3896,14 @@ private:
         } else if (base_type.kind == Type::Array && !owns_type(base_type)) {
             const ArrayShape& ash = shape_of(ctx_.module, base_type);
             new_len = check_and_len(std::to_string(ash.length));
-            const std::string handle = load(base);
+            std::string handle;
+            if (from_ref) {
+                const std::string ref_ptr = load(base);
+                handle = temp();
+                line(handle + " = load ptr, ptr " + ref_ptr);
+            } else {
+                handle = load(base);
+            }
             ctx_.runtime.array_slice = true;
             data = temp();
             stride = temp();
@@ -3820,7 +3911,14 @@ private:
             line(stride + " = call i32 @salus_array_slice_stride(ptr " + handle + ")");
         } else {
             std::string base_len;
-            const std::string handle = load(base);
+            std::string handle;
+            if (from_ref) {
+                const std::string ref_ptr = load(base);
+                handle = temp();
+                line(handle + " = load ptr, ptr " + ref_ptr);
+            } else {
+                handle = load(base);
+            }
             if (base_type.kind == Type::Array) {
                 base_len = std::to_string(shape_of(ctx_.module, base_type).length);
             } else {
@@ -4582,6 +4680,416 @@ private:
         store(ins.dst, Type::Bool, ok);
     }
 
+    void ref_address(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported reference operation");
+        if (ins.args.size() != 1) invalid("RefAddress takes one operand");
+        const Index src = arg(ins, 0);
+        const Type dst_t = slot_type(ins.dst);
+        if (dst_t.kind != Type::Ref || dst_t.shape >= ctx_.module.refs.size())
+            invalid("RefAddress destination must be Ref");
+        if (slot_type(src) != ctx_.module.refs[dst_t.shape].element)
+            invalid("RefAddress source type mismatch");
+        const std::string addr = is_unboxed_borrowed_slot(src) ? unboxed_ptr(src) : slot_name(src);
+        store(ins.dst, dst_t, addr);
+    }
+
+    void ref_field(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported reference operation");
+        if (ins.args.size() != 1) invalid("RefField takes one operand");
+        const Index base = arg(ins, 0);
+        const Type raw_base_t = slot_type(base);
+        const bool from_ref = raw_base_t.kind == Type::Ref;
+        const Type base_t = from_ref ? ctx_.module.refs.at(raw_base_t.shape).element : raw_base_t;
+        const Type dst_t = slot_type(ins.dst);
+        if (dst_t.kind != Type::Ref || dst_t.shape >= ctx_.module.refs.size())
+            invalid("RefField destination must be Ref");
+        const StructShape& sh = structure_of(ctx_.module, base_t);
+        if (ctx_.module.refs[dst_t.shape].element != sh.fields.at(ins.target))
+            invalid("RefField element type mismatch");
+        std::string cell;
+        if (ctx_.unboxed.is_unboxed_struct(base_t)) {
+            const auto& st = ctx_.unboxed.structs[base_t.shape];
+            const std::string struct_ptr = from_ref ? load(base) : unboxed_ptr(base);
+            cell = temp();
+            line(cell + " = getelementptr inbounds " + st.llvm_type + ", ptr " + struct_ptr +
+                 ", i32 0, i32 " + std::to_string(ins.target));
+        } else {
+            std::string obj_handle;
+            if (from_ref) {
+                const std::string ref_ptr = load(base);
+                obj_handle = temp();
+                line(obj_handle + " = load ptr, ptr " + ref_ptr);
+            } else {
+                obj_handle = load(base);
+            }
+            cell = owned_cell(obj_handle, std::to_string(ins.target));
+        }
+        store(ins.dst, dst_t, cell);
+    }
+
+    void ref_index(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported reference operation");
+        if (ins.args.size() != 2) invalid("RefIndex takes two operands");
+        const Index base = arg(ins, 0);
+        const Index idx_slot = arg(ins, 1);
+        if (slot_type(idx_slot) != Type::I32) invalid("RefIndex index must be i32");
+        const Type raw_t = slot_type(base);
+        const bool from_ref = raw_t.kind == Type::Ref;
+        const Type seq_t = from_ref ? ctx_.module.refs.at(raw_t.shape).element : raw_t;
+        const Type dst_t = slot_type(ins.dst);
+        if (dst_t.kind != Type::Ref || dst_t.shape >= ctx_.module.refs.size())
+            invalid("RefIndex destination must be Ref");
+        const Type elem = ctx_.module.refs[dst_t.shape].element;
+        const std::string pos = load(idx_slot);
+        std::string cell;
+        if (seq_t.kind == Type::Slice) {
+            if (seq_t.shape >= ctx_.module.slices.size() || ctx_.module.slices[seq_t.shape].element != elem)
+                invalid("RefIndex slice element mismatch");
+            std::string sv;
+            if (from_ref) {
+                const std::string ptr_addr = load(base);
+                sv = temp();
+                line(sv + " = load { ptr, i32, i32 }, ptr " + ptr_addr);
+            } else {
+                sv = load(base);
+            }
+            const std::string data = temp();
+            const std::string len = temp();
+            const std::string stride = temp();
+            line(data + " = extractvalue { ptr, i32, i32 } " + sv + ", 0");
+            line(len + " = extractvalue { ptr, i32, i32 } " + sv + ", 1");
+            line(stride + " = extractvalue { ptr, i32, i32 } " + sv + ", 2");
+            const std::string in_bounds = temp();
+            line(in_bounds + " = icmp ult i32 " + pos + ", " + len);
+            check(in_bounds, ins.pos, "panic.index", "slice index out of bounds");
+            const std::string pos64 = temp();
+            const std::string stride64 = temp();
+            const std::string off = temp();
+            cell = temp();
+            line(pos64 + " = zext i32 " + pos + " to i64");
+            line(stride64 + " = zext i32 " + stride + " to i64");
+            line(off + " = mul i64 " + pos64 + ", " + stride64);
+            line(cell + " = getelementptr i8, ptr " + data + ", i64 " + off);
+        } else if (seq_t.kind == Type::Struct) {
+            const auto& sh = structure_of(ctx_.module, seq_t);
+            if (!sh.vector_element || *sh.vector_element != elem)
+                invalid("RefIndex vector element mismatch");
+            std::string handle;
+            if (from_ref) {
+                const std::string ptr_addr = load(base);
+                handle = temp();
+                line(handle + " = load ptr, ptr " + ptr_addr);
+            } else {
+                handle = load(base);
+            }
+            const std::string length = vector_length(handle);
+            const std::string in_bounds = temp();
+            line(in_bounds + " = icmp ult i32 " + pos + ", " + length);
+            check(in_bounds, ins.pos, "panic.index", vector_index_error);
+            cell = owned_cell(handle, pos);
+        } else {
+            const ArrayShape& ash = shape_of(ctx_.module, seq_t);
+            if (ash.element != elem) invalid("RefIndex array element mismatch");
+            const std::string in_bounds = temp();
+            line(in_bounds + " = icmp ult i32 " + pos + ", " + std::to_string(ash.length));
+            check(in_bounds, ins.pos, "panic.index", "array index out of bounds");
+            if (ctx_.unboxed.is_unboxed_array(seq_t)) {
+                const std::string& arr_ty = ctx_.unboxed.arrays[seq_t.shape].llvm_type;
+                const std::string arr_ptr = from_ref ? load(base) : unboxed_ptr(base);
+                cell = temp();
+                line(cell + " = getelementptr inbounds " + arr_ty + ", ptr " + arr_ptr + ", i32 0, i32 " + pos);
+            } else if (owns_type(seq_t)) {
+                std::string handle;
+                if (from_ref) {
+                    const std::string ptr_addr = load(base);
+                    handle = temp();
+                    line(handle + " = load ptr, ptr " + ptr_addr);
+                } else {
+                    handle = load(base);
+                }
+                cell = owned_cell(handle, pos);
+            } else {
+                std::string handle;
+                if (from_ref) {
+                    const std::string ref_slot_addr = load(base);
+                    handle = temp();
+                    line(handle + " = load ptr, ptr " + ref_slot_addr);
+                    if ((ins.integer & 1) != 0) {
+                        forbid_class_c_alloc(ins.pos, "array copy-on-write allocation");
+                        ctx_.runtime.array_for_write = true;
+                        ctx_.runtime.array_release = true;
+                        const std::string writable = temp();
+                        line(writable + " = call ptr @salus_array_for_write(ptr " + handle + ", i32 " +
+                             std::to_string(ash.length) + ", i32 1)");
+                        line("store ptr " + writable + ", ptr " + ref_slot_addr);
+                        line("call void @salus_array_release(ptr " + handle + ")");
+                        handle = writable;
+                    }
+                } else {
+                    handle = load(base);
+                    if ((ins.integer & 1) != 0) {
+                        forbid_class_c_alloc(ins.pos, "array copy-on-write allocation");
+                        ctx_.runtime.array_for_write = true;
+                        const std::string writable = temp();
+                        line(writable + " = call ptr @salus_array_for_write(ptr " + handle + ", i32 " +
+                             std::to_string(ash.length) + ", i32 1)");
+                        assign(base, seq_t, writable, true);
+                        handle = load(base);
+                    }
+                }
+                cell = array_at(handle, pos);
+            }
+        }
+        store(ins.dst, dst_t, cell);
+    }
+
+    void ref_read(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported reference operation");
+        if (ins.args.size() != 1) invalid("RefRead takes one operand");
+        const Index src = arg(ins, 0);
+        const Type src_t = slot_type(src);
+        if (src_t.kind == Type::Struct) {
+            if (slot_type(ins.dst) != src_t) invalid("RefRead struct type mismatch");
+            if (ctx_.unboxed.is_unboxed(src_t)) {
+                emit_unboxed_copy(slot_name(ins.dst), unboxed_ptr(src), src_t);
+                return;
+            }
+            ctx_.runtime.owned_clone_copy = true;
+            const std::string cloned = throwing_call("ptr", "@salus_owned_clone_copy", "ptr " + load(src));
+            place_owned(ins.dst, src_t, cloned);
+            return;
+        }
+        if (src_t.kind != Type::Ref || src_t.shape >= ctx_.module.refs.size())
+            invalid("RefRead requires Ref operand");
+        const Type elem = ctx_.module.refs[src_t.shape].element;
+        if (slot_type(ins.dst) != elem) invalid("RefRead destination type mismatch");
+        const std::string addr = load(src);
+        if (ctx_.unboxed.is_unboxed(elem)) {
+            emit_unboxed_copy(slot_name(ins.dst), addr, elem);
+            return;
+        }
+        const std::string val = temp();
+        line(val + " = load " + val_llvm_type(elem) + ", ptr " + addr);
+        if (owns_type(elem)) {
+            ctx_.runtime.owned_clone_copy = true;
+            const std::string cloned = throwing_call("ptr", "@salus_owned_clone_copy", "ptr " + val);
+            place_owned(ins.dst, elem, cloned);
+            return;
+        }
+        assign(ins.dst, elem, val, false);
+    }
+
+    void ref_write(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported reference operation");
+        if (ins.args.size() != 2) invalid("RefWrite takes two operands");
+        const Index target = arg(ins, 0);
+        const Index val_slot = arg(ins, 1);
+        const Type target_t = slot_type(target);
+        if (target_t.kind == Type::Struct) {
+            if (slot_type(val_slot) != target_t) invalid("RefWrite struct type mismatch");
+            if (ctx_.unboxed.is_unboxed(target_t)) {
+                const std::string cell = unboxed_ptr(target);
+                if (ctx_.unboxed.type_needs_drop(target_t)) {
+                    const std::string old_ptr = "%unbox.old." + std::to_string(current_pc_);
+                    emit_unboxed_copy(old_ptr, cell, target_t);
+                    hit("mir.bind", ins.pos);
+                    const std::string sp = unboxed_ptr(val_slot);
+                    emit_unboxed_copy(cell, sp, target_t);
+                    emit_clear_unboxed_at(sp, target_t);
+                    emit_drop_unboxed_at(old_ptr, target_t, false);
+                    return;
+                }
+                hit("mir.bind", ins.pos);
+                emit_unboxed_copy(cell, unboxed_ptr(val_slot), target_t);
+                return;
+            }
+            const std::string dst_obj = load(target);
+            const std::string src_obj = load(val_slot);
+            hit("mir.bind", ins.pos);
+            clear(val_slot);
+            ctx_.runtime.owned_assign = true;
+            throwing_call("void", "@salus_owned_assign", "ptr " + dst_obj + ", ptr " + src_obj + ", i32 %depth");
+            return;
+        }
+        if (target_t.kind != Type::Ref || target_t.shape >= ctx_.module.refs.size())
+            invalid("RefWrite requires Ref operand");
+        const Type elem = ctx_.module.refs[target_t.shape].element;
+        if (!types_match(slot_type(val_slot), elem)) invalid("RefWrite value type mismatch");
+        const std::string addr = load(target);
+        if (ctx_.unboxed.is_unboxed(elem)) {
+            if (ctx_.unboxed.type_needs_drop(elem)) {
+                const std::string old_ptr = "%unbox.old." + std::to_string(current_pc_);
+                emit_unboxed_copy(old_ptr, addr, elem);
+                hit("mir.bind", ins.pos);
+                const std::string vp = unboxed_ptr(val_slot);
+                emit_unboxed_copy(addr, vp, elem);
+                emit_clear_unboxed_at(vp, elem);
+                emit_drop_unboxed_at(old_ptr, elem, false);
+                return;
+            }
+            hit("mir.bind", ins.pos);
+            emit_unboxed_copy(addr, unboxed_ptr(val_slot), elem);
+            return;
+        }
+        const bool boxed_owned = owns_type(elem);
+        std::string old;
+        if (boxed_owned || is_counted(elem)) {
+            old = temp();
+            line(old + " = load ptr, ptr " + addr);
+        }
+        const std::string next = load_value(val_slot);
+        if (is_counted(elem)) retain(next, elem);
+        hit("mir.bind", ins.pos);
+        line("store " + val_llvm_type(elem) + ' ' + next + ", ptr " + addr);
+        if (boxed_owned) {
+            clear(val_slot);
+            drop_owned(old);
+        } else if (is_counted(elem)) {
+            release(old, elem);
+        }
+    }
+
+    void fn_ref(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported function pointer operation");
+        if (ins.target >= ctx_.module.functions.size()) invalid("FnRef target out of range");
+        const Type dst_t = slot_type(ins.dst);
+        if (dst_t.kind != Type::FnPtr) invalid("FnRef destination must be FnPtr");
+        store(ins.dst, dst_t, function_symbol(ins.target));
+    }
+
+    void call_indirect(const Instruction& ins) {
+        if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported function pointer operation");
+        if (ins.args.empty()) invalid("CallIndirect requires callee operand");
+        const Index fp_slot = arg(ins, 0);
+        const Type fp_ty = slot_type(fp_slot);
+        if (fp_ty.kind != Type::FnPtr || fp_ty.shape >= ctx_.module.fn_ptrs.size())
+            invalid("CallIndirect callee must be FnPtr");
+        const FnPtrShape& shape = ctx_.module.fn_ptrs[fp_ty.shape];
+        if (ins.args.size() != 1 + shape.params.size()) invalid("CallIndirect argument count mismatch");
+        const auto is_shape_borrowed_param = [&](std::size_t k) {
+            const Type pt = shape.params[k];
+            const bool borrowed = k < shape.param_borrowed.size() && shape.param_borrowed[k];
+            return owns_type(pt) && ctx_.unboxed.is_unboxed(pt) && borrowed;
+        };
+        const auto is_shape_indirect_param = [&](std::size_t k) {
+            const Type pt = shape.params[k];
+            return !is_shape_borrowed_param(k) && is_unboxed_indirect(pt);
+        };
+        const auto shape_param_ll_type = [&](std::size_t k) {
+            if (is_shape_borrowed_param(k) || is_shape_indirect_param(k)) return std::string("ptr");
+            return val_llvm_type(shape.params[k]);
+        };
+        const bool indirect_ret =
+            shape.result != Type::Unit && !shape.result_borrowed && is_unboxed_indirect(shape.result);
+        const std::string res_ll_ty = indirect_ret ? std::string("void")
+            : (shape.result != Type::Unit && owns_type(shape.result) && ctx_.unboxed.is_unboxed(shape.result) &&
+               shape.result_borrowed)
+                ? std::string("ptr")
+                : val_llvm_type(shape.result);
+        const std::string callee_ptr = load(fp_slot);
+        std::vector<std::string> values;
+        values.reserve(shape.params.size());
+        for (std::size_t k = 0; k < shape.params.size(); ++k) {
+            const Index src = arg(ins, 1 + k);
+            const Type pt = shape.params[k];
+            if (!types_match(slot_type(src), pt)) invalid("CallIndirect argument type mismatch");
+            const bool borrowed = k < shape.param_borrowed.size() && shape.param_borrowed[k];
+            if (ctx_.unboxed.is_unboxed(pt)) {
+                if (is_shape_borrowed_param(k)) {
+                    values.push_back(unboxed_ptr(src));
+                } else if (is_shape_indirect_param(k)) {
+                    if (!borrowed && ctx_.unboxed.type_needs_drop(pt)) {
+                        values.emplace_back();
+                    } else {
+                        values.push_back(unboxed_ptr(src));
+                    }
+                } else {
+                    values.push_back(load_unboxed_val(src));
+                }
+            } else {
+                values.push_back(load(src));
+            }
+        }
+        hit("mir.call", ins.pos);
+        if (ctx_.owning) {
+            ctx_.runtime.check_call = true;
+            throwing_call("void", "@salus_check_call",
+                          "i32 %depth, ptr " + ctx_.pool.c_string("<fn>") + ", ptr " +
+                              ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos));
+            for (std::size_t k = 0; k < shape.params.size(); ++k) {
+                const Type pt = shape.params[k];
+                const bool borrowed = k < shape.param_borrowed.size() && shape.param_borrowed[k];
+                if (borrowed) continue;
+                if (ctx_.unboxed.is_unboxed(pt)) {
+                    if (ctx_.unboxed.type_needs_drop(pt)) {
+                        const std::string sp = unboxed_ptr(arg(ins, 1 + k));
+                        if (is_shape_indirect_param(k)) {
+                            const std::string arg_ptr =
+                                "%unbox.arg." + std::to_string(current_pc_) + "." + std::to_string(k);
+                            emit_unboxed_copy(arg_ptr, sp, pt);
+                            values[k] = arg_ptr;
+                        }
+                        emit_clear_unboxed_at(sp, pt);
+                    }
+                } else if (owns_type(pt)) {
+                    clear(arg(ins, 1 + k));
+                }
+            }
+        } else {
+            ctx_.runtime.check_call_fail = true;
+            line("call void @salus_check_call_fail(i32 %depth, ptr " + ctx_.pool.c_string("<fn>") + ", ptr " +
+                 ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos) + ")");
+        }
+        const std::string depth = temp();
+        line(depth + " = add nuw nsw i32 %depth, 1");
+        if (shape.result == Type::Unit && ins.dst != none) invalid("unit CallIndirect with destination slot");
+        std::string list = "i32 " + depth;
+        std::string indirect_sret_ptr;
+        if (indirect_ret) {
+            indirect_sret_ptr =
+                ins.dst != none ? slot_name(ins.dst) : ("%unbox.discard." + std::to_string(current_pc_));
+            list += ", ptr " + indirect_sret_ptr;
+        }
+        for (std::size_t k = 0; k < values.size(); ++k)
+            list += ", " + shape_param_ll_type(k) + ' ' + values[k];
+        if (!indirect_sret_ptr.empty()) {
+            throwing_call("void", callee_ptr, list);
+            if (ins.dst == none && ctx_.unboxed.type_needs_drop(shape.result)) {
+                emit_drop_unboxed_at(indirect_sret_ptr, shape.result, false);
+            }
+            return;
+        }
+        const std::string result = throwing_call(res_ll_ty, callee_ptr, list);
+        if (shape.result == Type::Unit) return;
+        if (ctx_.unboxed.is_unboxed(shape.result)) {
+            if (ins.dst == none) {
+                if (!shape.result_borrowed && ctx_.unboxed.type_needs_drop(shape.result)) {
+                    const std::string dptr = "%unbox.discard." + std::to_string(current_pc_);
+                    line("store " + res_ll_ty + ' ' + result + ", ptr " + dptr);
+                    emit_drop_unboxed_at(dptr, shape.result, false);
+                }
+                return;
+            }
+            if (is_unboxed_borrowed_slot(ins.dst)) {
+                store_borrowed_ptr(ins.dst, result);
+            } else if (shape.result_borrowed) {
+                emit_unboxed_copy(slot_name(ins.dst), result, shape.result);
+            } else {
+                store_unboxed_owned(ins.dst, shape.result, result);
+            }
+            return;
+        }
+        if (owns_type(shape.result)) {
+            if (shape.result_borrowed) {
+                if (ins.dst != none) store(ins.dst, shape.result, result);
+            } else {
+                place_owned(ins.dst, shape.result, result);
+            }
+        } else {
+            assign(ins.dst, shape.result, result, true);
+        }
+    }
+
     void call(const Instruction& ins) {
         if (ins.target >= ctx_.module.functions.size()) {
             invalid("call target out of range");
@@ -4714,8 +5222,13 @@ private:
                 emit_drop_unboxed_at(discard_drop_ptr, callee.result, false);
             }
             if (callee.result == Type::Unit || ctx_.unboxed.is_unboxed(callee.result)) return;
-            if (owns_type(callee.result)) place_owned(ins.dst, callee.result, result);
-            else assign(ins.dst, callee.result, result, true);
+            if (owns_type(callee.result)) {
+                if (callee.result_borrowed) {
+                    if (ins.dst != none) store(ins.dst, callee.result, result);
+                } else {
+                    place_owned(ins.dst, callee.result, result);
+                }
+            } else assign(ins.dst, callee.result, result, true);
             return;
         }
         std::string list = "i32 " + depth;
@@ -4755,8 +5268,13 @@ private:
             }
             return;
         }
-        if (owns_type(callee.result)) place_owned(ins.dst, callee.result, result);
-        else assign(ins.dst, callee.result, result, true);
+        if (owns_type(callee.result)) {
+            if (callee.result_borrowed) {
+                if (ins.dst != none) store(ins.dst, callee.result, result);
+            } else {
+                place_owned(ins.dst, callee.result, result);
+            }
+        } else assign(ins.dst, callee.result, result, true);
     }
 
     void repl_call(const Instruction& ins, const Function& callee, const std::vector<std::string>& values,
@@ -4903,6 +5421,10 @@ private:
             invalid("print of struct value");
         case Type::CellRef:
             invalid("print of shared Cell reference");
+        case Type::Ref:
+            invalid("print of reference");
+        case Type::FnPtr:
+            invalid("print of function pointer");
         case Type::RawPtr:
             invalid("print of raw pointer");
         case Type::Channel:
@@ -5277,7 +5799,7 @@ private:
             } else {
                 value = load(src);
                 if (is_counted(fn_.result)) retain(value, fn_.result); // 프레임 정리 후 호출자에게 이전된다.
-                if (owns_type(fn_.result)) clear(src);       // 호출자에게 이동된다.
+                if (owns_type(fn_.result) && !fn_.result_borrowed) clear(src); // 호출자에게 이동된다.
                 if (coroutine_ || has_counted_slots_) line("store " + res_ty + ' ' + value + ", ptr %retval");
             }
         }
@@ -6541,7 +7063,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
             walk_type(fn.result);
             for (const Type& sty : fn.slots) walk_type(sty);
             for (const Instruction& ins : fn.code) {
-                if (ins.op == Op::Call || ins.op == Op::Spawn || ins.op == Op::SpawnJob ||
+                if (ins.op == Op::Call || ins.op == Op::FnRef || ins.op == Op::Spawn || ins.op == Op::SpawnJob ||
                     ins.op == Op::Supervise) {
                     mark_fn(ins.target);
                     if (ins.op == Op::Supervise) mark_fn(ins.secondary_target);

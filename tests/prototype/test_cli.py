@@ -5118,8 +5118,8 @@ async fn next() -> i32 { 1 }
                  "E_TYPE", "total(&meter);", "does not produce a storable future"),
                 ("async fn main() { let meter = Meter { value: 1 }; assert(meter.read().await > 0); }",
                  "E_TYPE", "await", "a contract or assert predicate cannot use"),
-                ("struct Fault { async fn invalid(&mut self) {} } fn main() {}",
-                 "E_BORROW", "&mut self", "a mutable method receiver requires a synchronous function")):
+                ("struct Fault { v: i32; async fn invalid(&mut self) { self.v += 1; } } async fn main() { var f = Fault { v: 0 }; let _x = f.invalid(); }",
+                 "E_BORROW", "invalid()", "await the call directly")):
             with self.subTest(body=body):
                 error = self.reject(declarations + body + "\n", code, 10)
                 self.assertIn(f":10:{body.rindex(token) + 1}: [{code}]", error)

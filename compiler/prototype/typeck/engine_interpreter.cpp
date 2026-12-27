@@ -78,6 +78,8 @@ struct Value {
     std::shared_ptr<coop::Channel> channel;
     std::shared_ptr<coop::Group> group;
     std::shared_ptr<coop::AtomicI32> atomic; // 복사본과 복제본은 셀을 공유한다.
+    const Function* fn_ptr = nullptr;
+    Value* ref_cell = nullptr;
 };
 
 // 소유권이 이동하면 객체의 소유자 토큰을 바꾼다. 예전 정리 목록에 항목이 남아도 토큰이 맞는 소유자만 실제 해제를 수행한다.
@@ -680,20 +682,253 @@ private:
         }
     }
 
+    static bool uses_borrowed_struct_interp(const Type& ref_ty) {
+        return ref_ty.kind == Kind::Ref && !ref_ty.is_str_ref() && !ref_ty.is_cell_ref() &&
+               ref_ty.element && (ref_ty.element->kind == Kind::Struct || ref_ty.element->kind == Kind::Closure) &&
+               !(ref_ty.is_mut() && ref_ty.element->structure && ref_ty.element->structure->is_arc());
+    }
+
+    static void detach_copy_array(Value& v, std::int32_t logical_len) {
+        if (!v.items) return;
+        const std::size_t len = static_cast<std::size_t>(logical_len > 0 ? logical_len : 0);
+        if (v.items.use_count() > 1 || (v.items->size() == 1 && len > 1)) {
+            v.items = v.items->size() == 1
+                ? std::make_shared<std::vector<Value>>(len, v.items->front())
+                : std::make_shared<std::vector<Value>>(*v.items);
+        }
+    }
+
+    Value clone_copy_value(const Value& src, const Type& raw_type) {
+        const Type& t = raw_type.referent();
+        if (src.object) {
+            std::vector<Value> cloned_slots;
+            cloned_slots.reserve(src.object->slots.size());
+            if (!src.object->structure) {
+                const Type elem_t = t.element ? *t.element : Type{};
+                for (const Value& el : src.object->slots) {
+                    cloned_slots.push_back(clone_copy_value(el, elem_t));
+                }
+                return own(nullptr, std::move(cloned_slots));
+            }
+            if (!t.structure->variants.empty()) {
+                const std::int32_t tag = src.object->slots.front().integer;
+                cloned_slots.push_back(src.object->slots.front());
+                const auto& vfields = t.structure->variants.at(static_cast<std::size_t>(tag)).fields;
+                for (std::size_t i = 0; i < vfields.size() && 1 + i < src.object->slots.size(); ++i) {
+                    cloned_slots.push_back(clone_copy_value(src.object->slots[1 + i], vfields[i]));
+                }
+                return own(t.structure, std::move(cloned_slots));
+            }
+            const auto& fields = t.structure->fields;
+            for (std::size_t i = 0; i < src.object->slots.size(); ++i) {
+                const Type ft = i < fields.size() ? fields[i] : Type{};
+                cloned_slots.push_back(clone_copy_value(src.object->slots[i], ft));
+            }
+            return own(t.structure, std::move(cloned_slots));
+        }
+        if (src.items) {
+            const Type elem_t = t.element ? *t.element : Type{};
+            auto copy = std::make_shared<std::vector<Value>>();
+            copy->reserve(src.items->size());
+            for (const Value& el : *src.items) {
+                copy->push_back(clone_copy_value(el, elem_t));
+            }
+            Value v;
+            v.items = std::move(copy);
+            return v;
+        }
+        return src;
+    }
+
+    Value read_through_ref(const Value& ref_val, const Type& elem_type) {
+        if (ref_val.ref_cell != nullptr) return clone_copy_value(*ref_val.ref_cell, elem_type);
+        return clone_copy_value(ref_val, elem_type);
+    }
+
+    static void swap_object_contents(const std::shared_ptr<Object>& dst, const std::shared_ptr<Object>& src) {
+        std::swap(dst->slots, src->slots);
+        std::swap(dst->resource, src->resource);
+        std::swap(dst->sync_resource, src->sync_resource);
+        std::swap(dst->retain_gap, src->retain_gap);
+        std::swap(dst->arc, src->arc);
+        for (Value& child : dst->slots) {
+            if (child.object) child.object->owner = dst->children;
+        }
+        for (Value& child : src->slots) {
+            if (child.object) child.object->owner = src->children;
+        }
+    }
+
+    void write_through_ref(const Value& ref_val, Value next) {
+        if (ref_val.ref_cell != nullptr) {
+            if (next.object && ref_val.ref_cell->object) {
+                swap_object_contents(ref_val.ref_cell->object, next.object);
+                release(Owned{next.object, next.object->owner});
+                return;
+            }
+            *ref_val.ref_cell = std::move(next);
+            return;
+        }
+        if (ref_val.object && next.object) {
+            swap_object_contents(ref_val.object, next.object);
+            release(Owned{next.object, next.object->owner});
+        }
+    }
+
+    coop::Routine<Value*> resolve_place_cell(const Expr& place, Env& env, bool is_mut) {
+        if (place.kind == Expr::Kind::Name) {
+            Local* local = env.find(place.text);
+            if (!local) fail(place.pos, "E_RUNTIME", "no value for checked binding `" + place.text + "`");
+            Value* cell = local->value.ref_cell ? local->value.ref_cell : &local->value;
+            const Type& pt = info(place).type.referent();
+            if (is_mut && pt.kind == Kind::Array && !is_owned(pt)) detach_copy_array(*cell, pt.length);
+            co_return cell;
+        }
+        if (place.kind == Expr::Kind::Unary && place.text == "*") {
+            const Value inner = co_await eval(place.args[0], env);
+            if (!inner.ref_cell) fail(place.pos, "E_RUNTIME", "cannot resolve non-cell dereference place");
+            const Type& pt = info(place).type.referent();
+            if (is_mut && pt.kind == Kind::Array && !is_owned(pt)) detach_copy_array(*inner.ref_cell, pt.length);
+            co_return inner.ref_cell;
+        }
+        if (place.kind == Expr::Kind::Field) {
+            const Value receiver = co_await borrow(place.args[0], env);
+            Value* cell = &receiver.object->slots.at(info(place).field_index);
+            const Type& ft = info(place).type.referent();
+            if (is_mut && ft.kind == Kind::Array && !is_owned(ft)) detach_copy_array(*cell, ft.length);
+            co_return cell;
+        }
+        if (place.kind == Expr::Kind::Index) {
+            const Type& seq_ty = info(place.args[0]).type.referent();
+            if (seq_ty.kind == Kind::Slice) {
+                Value seq_val = co_await borrow(place.args[0], env);
+                if (seq_val.ref_cell) seq_val = *seq_val.ref_cell;
+                const Value idx_v = co_await eval(place.args[1], env);
+                const std::int32_t idx = idx_v.integer;
+                const auto& sl = *seq_val.slice;
+                if (idx < 0 || idx >= sl.length) fail(place.pos, "E_RUNTIME", "slice index out of bounds");
+                const std::size_t pos_idx = static_cast<std::size_t>(sl.offset) + static_cast<std::size_t>(idx);
+                if (sl.object) {
+                    sl.object->retain_gap.finish(sl.object->slots);
+                    co_return &sl.object->slots.at(pos_idx);
+                }
+                const std::size_t phys = sl.items->size() == 1 ? 0 : pos_idx;
+                co_return &sl.items->at(phys);
+            }
+            if (seq_ty.kind == Kind::Struct) {
+                Value seq_val = co_await borrow(place.args[0], env);
+                if (seq_val.ref_cell) seq_val = *seq_val.ref_cell;
+                const Value idx_v = co_await eval(place.args[1], env);
+                const std::int32_t idx = idx_v.integer;
+                seq_val.object->retain_gap.finish(seq_val.object->slots);
+                if (idx < 0 || static_cast<std::size_t>(idx) >= seq_val.object->slots.size())
+                    fail(place.pos, "E_RUNTIME", std::string(vector_index_error));
+                co_return &seq_val.object->slots.at(static_cast<std::size_t>(idx));
+            }
+            Value* arr_cell = co_await resolve_place_cell(place.args[0], env, is_mut);
+            const Value idx_v = co_await eval(place.args[1], env);
+            const std::int32_t idx = idx_v.integer;
+            if (idx < 0 || idx >= seq_ty.length) fail(place.pos, "E_RUNTIME", "array index out of bounds");
+            if (arr_cell->object) co_return &arr_cell->object->slots.at(static_cast<std::size_t>(idx));
+            if (is_mut) detach_copy_array(*arr_cell, seq_ty.length);
+            const std::size_t phys = arr_cell->items->size() == 1 ? 0 : static_cast<std::size_t>(idx);
+            Value* elem = &arr_cell->items->at(phys);
+            const Type& et = info(place).type.referent();
+            if (is_mut && et.kind == Kind::Array && !is_owned(et)) detach_copy_array(*elem, et.length);
+            co_return elem;
+        }
+        fail(place.pos, "E_RUNTIME", "unsupported reference place");
+    }
+
+    Value* resolve_place_cell_sync(const Expr& place, Env& env, bool is_mut) {
+        if (place.kind == Expr::Kind::Name) {
+            Local* local = env.find(place.text);
+            if (!local) fail(place.pos, "E_RUNTIME", "no value for checked binding `" + place.text + "`");
+            Value* cell = local->value.ref_cell ? local->value.ref_cell : &local->value;
+            const Type& pt = info(place).type.referent();
+            if (is_mut && pt.kind == Kind::Array && !is_owned(pt)) detach_copy_array(*cell, pt.length);
+            return cell;
+        }
+        if (place.kind == Expr::Kind::Unary && place.text == "*") {
+            const Value inner = eval_sync(place.args[0], env);
+            if (!inner.ref_cell) fail(place.pos, "E_RUNTIME", "cannot resolve non-cell dereference place");
+            const Type& pt = info(place).type.referent();
+            if (is_mut && pt.kind == Kind::Array && !is_owned(pt)) detach_copy_array(*inner.ref_cell, pt.length);
+            return inner.ref_cell;
+        }
+        if (place.kind == Expr::Kind::Field) {
+            const Value receiver = borrow_sync(place.args[0], env);
+            Value* cell = &receiver.object->slots.at(info(place).field_index);
+            const Type& ft = info(place).type.referent();
+            if (is_mut && ft.kind == Kind::Array && !is_owned(ft)) detach_copy_array(*cell, ft.length);
+            return cell;
+        }
+        if (place.kind == Expr::Kind::Index) {
+            const Type& seq_ty = info(place.args[0]).type.referent();
+            if (seq_ty.kind == Kind::Slice) {
+                Value seq_val = borrow_sync(place.args[0], env);
+                if (seq_val.ref_cell) seq_val = *seq_val.ref_cell;
+                const std::int32_t idx = eval_sync(place.args[1], env).integer;
+                const auto& sl = *seq_val.slice;
+                if (idx < 0 || idx >= sl.length) fail(place.pos, "E_RUNTIME", "slice index out of bounds");
+                const std::size_t pos_idx = static_cast<std::size_t>(sl.offset) + static_cast<std::size_t>(idx);
+                if (sl.object) {
+                    sl.object->retain_gap.finish(sl.object->slots);
+                    return &sl.object->slots.at(pos_idx);
+                }
+                const std::size_t phys = sl.items->size() == 1 ? 0 : pos_idx;
+                return &sl.items->at(phys);
+            }
+            if (seq_ty.kind == Kind::Struct) {
+                Value seq_val = borrow_sync(place.args[0], env);
+                if (seq_val.ref_cell) seq_val = *seq_val.ref_cell;
+                const std::int32_t idx = eval_sync(place.args[1], env).integer;
+                seq_val.object->retain_gap.finish(seq_val.object->slots);
+                if (idx < 0 || static_cast<std::size_t>(idx) >= seq_val.object->slots.size())
+                    fail(place.pos, "E_RUNTIME", std::string(vector_index_error));
+                return &seq_val.object->slots.at(static_cast<std::size_t>(idx));
+            }
+            Value* arr_cell = resolve_place_cell_sync(place.args[0], env, is_mut);
+            const std::int32_t idx = eval_sync(place.args[1], env).integer;
+            if (idx < 0 || idx >= seq_ty.length) fail(place.pos, "E_RUNTIME", "array index out of bounds");
+            if (arr_cell->object) return &arr_cell->object->slots.at(static_cast<std::size_t>(idx));
+            if (is_mut) detach_copy_array(*arr_cell, seq_ty.length);
+            const std::size_t phys = arr_cell->items->size() == 1 ? 0 : static_cast<std::size_t>(idx);
+            Value* elem = &arr_cell->items->at(phys);
+            const Type& et = info(place).type.referent();
+            if (is_mut && et.kind == Kind::Array && !is_owned(et)) detach_copy_array(*elem, et.length);
+            return elem;
+        }
+        fail(place.pos, "E_RUNTIME", "unsupported reference place");
+    }
+
     // 소유권을 가져가지 않고 수신자를 평가한다. 바인딩, 필드,
     // 원소는 제자리에서 대여하고, 다른 표현식은 임시값을 낸다.
     coop::Routine<Value> borrow(const Expr& e, Env& env) {
-        if (info(e).variant || info(e).constant || info(e).explicit_nonfinite) co_return co_await eval(e, env);
+        const ExprInfo& meta = info(e);
+        if (meta.variant || meta.constant || meta.explicit_nonfinite) co_return co_await eval(e, env);
         switch (e.kind) {
         case Expr::Kind::Name:
+            if (meta.type.kind == Kind::FnPtr && meta.callee) {
+                Value fnv;
+                fnv.fn_ptr = meta.callee;
+                co_return fnv;
+            }
             if (const Local* local = env.find(e.text)) {
                 Value copy = local->value;
                 co_return copy;
             }
             fail(e.pos, "E_RUNTIME", "no value for checked binding `" + e.text + "`");
+        case Expr::Kind::Unary:
+            if (e.text == "*" && info(e.args[0]).type.kind == Kind::Ref) {
+                const Value inner = co_await eval(e.args[0], env);
+                if (inner.ref_cell) co_return *inner.ref_cell;
+                co_return inner;
+            }
+            co_return co_await eval(e, env);
         case Expr::Kind::Field: {
             const Value receiver = co_await borrow(e.args[0], env);
-            Value slot = receiver.object->slots.at(info(e).field_index);
+            Value slot = receiver.object->slots.at(meta.field_index);
             co_return slot;
         }
         case Expr::Kind::Index: {
@@ -1046,6 +1281,12 @@ private:
 
     coop::Routine<Value> eval(const Expr& e, Env& env) {
         const ExprInfo& meta = info(e);
+        if (meta.type.kind == Kind::FnPtr && meta.callee &&
+            (e.kind == Expr::Kind::Name || e.kind == Expr::Kind::Closure)) {
+            Value v;
+            v.fn_ptr = meta.callee;
+            co_return v;
+        }
         if (meta.variant) co_return co_await construct(e, meta, env);
         if (meta.unit_result_argument) co_return co_await eval(e.args.front(), env);
         if (meta.i8_literal) {
@@ -1211,7 +1452,7 @@ private:
             co_return co_await eval_call(e, meta, env);
         }
         case Expr::Kind::Method: {
-            if (meta.callee) co_return co_await eval_call(e, meta, env);
+            if (meta.callee || meta.indirect_call) co_return co_await eval_call(e, meta, env);
             co_return co_await eval_method(e, meta, env);
         }
         case Expr::Kind::Propagate: {
@@ -1251,15 +1492,32 @@ private:
                 if (meta.type.kind == Kind::Slice || meta.slice_source != ExprInfo::SliceSource::None)
                     co_return co_await eval_slice_borrow(e, meta, env);
                 if (meta.type.is_str_ref() || meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
-                if (meta.type.is_borrowed_value()) co_return co_await borrow(e.args.front(), env);
+                if (meta.type.is_cell_ref()) {
+                    Value reference;
+                    auto& owner = env.find(e.args.front().text)->value;
+                    reference.cell_box = owner.cell_box ? owner.cell_box : owner.object;
+                    co_return reference;
+                }
+                const Expr& operand = e.args.front();
+                if (uses_borrowed_struct_interp(meta.type)) {
+                    if (operand.kind == Expr::Kind::Unary && operand.text == "*")
+                        co_return co_await eval(operand.args.front(), env);
+                    co_return co_await borrow(operand, env);
+                }
+                if (operand.kind == Expr::Kind::Unary && operand.text == "*") {
+                    co_return co_await eval(operand.args.front(), env);
+                }
                 Value reference;
-                auto& owner = env.find(e.args.front().text)->value;
-                reference.cell_box = owner.cell_box ? owner.cell_box : owner.object;
+                reference.ref_cell = co_await resolve_place_cell(operand, env, e.text == "&mut");
                 co_return reference;
             }
             Value v = co_await eval(e.args[0], env);
-            // `*`는 대여한 패턴이 묶은 복사 스칼라만 받으므로(check_dereference) 바인딩의 값이 곧 결과다.
-            if (e.text == "*") co_return v;
+            if (e.text == "*") {
+                if (info(e.args[0]).type.kind == Kind::Ref) {
+                    co_return read_through_ref(v, meta.type);
+                }
+                co_return v;
+            }
             if (e.text == "!") {
                 v.boolean = !v.boolean;
             } else if (e.text == "~") {
@@ -1301,14 +1559,49 @@ private:
             co_return co_await eval_binary(e, env, e.text, meta.type.kind);
         case Expr::Kind::Assign: {
             const Expr& target = e.args.front();
+            if (target.kind == Expr::Kind::Unary && target.text == "*") {
+                const Value ref_val = co_await eval(target.args.front(), env);
+                Value next;
+                if (e.text == "=") {
+                    next = co_await eval(e.args[1], env);
+                } else {
+                    const Value lhs_val = read_through_ref(ref_val, info(target).type);
+                    const Value rhs_val = co_await eval(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
+                write_through_ref(ref_val, std::move(next));
+                co_return Value{};
+            }
             if (target.kind == Expr::Kind::Index) {
                 const Expr* root_expr = nullptr;
                 const auto steps = index_assign_steps(target, root_expr);
-                const Local* root_local = root_expr->kind == Expr::Kind::Name ? env.find(root_expr->text) : nullptr;
-                if (!root_local) fail(root_expr->pos, "E_RUNTIME", "no value for checked binding `" + root_expr->text + "`");
+                if (root_expr->kind == Expr::Kind::Unary && root_expr->text == "*" &&
+                    info(root_expr->args.front()).type.kind == Kind::Ref &&
+                    !uses_borrowed_struct_interp(info(root_expr->args.front()).type)) {
+                    Value* cell = co_await resolve_place_cell(target, env, true);
+                    Value next;
+                    if (e.text == "=") {
+                        next = co_await eval(e.args[1], env);
+                    } else {
+                        const Value rhs_val = co_await eval(e.args[1], env);
+                        next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                                   info(target).type.kind, *cell, rhs_val);
+                    }
+                    Value ref_wrap;
+                    ref_wrap.ref_cell = cell;
+                    write_through_ref(ref_wrap, std::move(next));
+                    co_return Value{};
+                }
                 std::vector<Value> containers(steps.size());
                 std::vector<std::int32_t> indices(steps.size(), 0);
-                containers[0] = root_local->value;
+                if (root_expr->kind == Expr::Kind::Unary && root_expr->text == "*") {
+                    containers[0] = co_await eval(root_expr->args.front(), env);
+                } else {
+                    const Local* root_local = root_expr->kind == Expr::Kind::Name ? env.find(root_expr->text) : nullptr;
+                    if (!root_local) fail(root_expr->pos, "E_RUNTIME", "no value for checked binding `" + root_expr->text + "`");
+                    containers[0] = root_local->value;
+                }
                 for (std::size_t k = 0; k + 1 < steps.size(); ++k) {
                     const Expr& step = *steps[k];
                     if (step.kind == Expr::Kind::Field) {
@@ -1355,7 +1648,7 @@ private:
             if (e.text == "=") next = co_await eval(e.args[1], env);
             else next = co_await eval_binary(e, env, e.text.substr(0, e.text.size() - 1), info(target).type.kind);
             Local& local = *env.find(target.text);
-            if (next.object) {
+            if (next.object && !info(target).type.is_borrowed_value()) {
                 // 기존 소멸자가 성공할 때까지 RHS를 임시값으로 등록된 상태로 유지한다.
                 // 자기 자신으로의 이동은 이미 기존 등록을 무효화했다.
                 release(std::exchange(owned_.at(local.owner_slot), Owned{}));
@@ -1632,7 +1925,8 @@ private:
     }
 
     coop::Routine<Value> eval_index(const Expr& e, Env& env) {
-        const Value receiver = co_await borrow(e.args[0], env);
+        Value receiver = co_await borrow(e.args[0], env);
+        if (receiver.ref_cell) receiver = *receiver.ref_cell;
         const Value index = co_await eval(e.args[1], env);
         co_return read_indexed_element(e, receiver, index.integer);
     }
@@ -1649,14 +1943,14 @@ private:
             const Expr* root_expr = nullptr;
             const auto steps = index_assign_steps(base, root_expr);
             const std::size_t len = static_cast<std::size_t>(base_type.length);
-            if (steps.empty()) {
+            if (root_expr->kind == Expr::Kind::Unary && root_expr->text == "*") {
+                Value* cell = co_await resolve_place_cell(base, env, true);
+                base_val = *cell;
+            } else if (steps.empty()) {
                 Local* local = env.find(root_expr->text);
-                if (local->value.items->size() != len || local->value.items.use_count() > 1) {
-                    local->value.items = local->value.items->size() == 1
-                        ? std::make_shared<std::vector<Value>>(len, local->value.items->front())
-                        : std::make_shared<std::vector<Value>>(*local->value.items);
-                }
-                base_val = local->value;
+                Value& target_v = local->value.ref_cell ? *local->value.ref_cell : local->value;
+                detach_copy_array(target_v, base_type.length);
+                base_val = target_v;
             } else {
                 std::vector<Value> containers(steps.size() + 1);
                 std::vector<std::int32_t> indices(steps.size(), 0);
@@ -1682,6 +1976,7 @@ private:
             }
         } else {
             base_val = co_await borrow(base, env);
+            if (base_val.ref_cell) base_val = *base_val.ref_cell;
         }
         std::shared_ptr<std::vector<Value>> items;
         std::shared_ptr<Object> object;
@@ -2179,6 +2474,38 @@ private:
                  "extern \"C\" call `" + meta.extern_callee +
                  "` requires native compilation (salus build); AST/MIR interpreters do not execute C FFI");
         }
+        if (meta.indirect_call) {
+            Value fn_val;
+            std::size_t arg_offset = 0;
+            if (e.indirect_call) {
+                fn_val = co_await eval(e.args.at(0), env);
+                arg_offset = 1;
+            } else if (meta.ref_field_call) {
+                const Value recv = co_await borrow(e.args.at(0), env);
+                fn_val = recv.object->slots.at(meta.field_index);
+                arg_offset = 1;
+            } else {
+                const Local* local = env.find(e.text);
+                if (!local) fail(e.pos, "E_RUNTIME", "missing local function pointer `" + e.text + "`");
+                fn_val = local->value;
+            }
+            if (!fn_val.fn_ptr) fail(e.pos, "E_RUNTIME", "missing function pointer target in indirect call");
+            const Function& callee = *fn_val.fn_ptr;
+            const auto& parameters = analysis_.signatures.at(&callee).params;
+            if (e.args.size() - arg_offset != parameters.size())
+                fail(e.pos, "E_RUNTIME", "indirect call arity mismatch");
+            std::vector<Value> args;
+            args.reserve(parameters.size());
+            for (std::size_t k = 0; k < parameters.size(); ++k) {
+                const Expr& arg = e.args[arg_offset + k];
+                args.push_back(parameters[k].is_borrowed_value()
+                    ? co_await borrow(arg, env)
+                    : co_await eval(arg, env));
+            }
+            if (sync_eval_depth_ < sync_expression_limit && is_sync_fn(callee))
+                co_return call_sync(callee, std::move(args), e.pos);
+            co_return co_await call(callee, std::move(args), e.pos);
+        }
         if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
         const bool consume = meta.closure && meta.closure->access == CaptureAccess::Consume;
         Value* environment = meta.closure && !meta.closure->captures.empty() ? &env.find(e.text)->value : nullptr;
@@ -2616,7 +2943,7 @@ private:
         }
         case Method::Len: {
             Value n;
-            n.integer = info(e.args[0]).type.length;
+            n.integer = info(e.args[0]).type.referent().length;
             co_return n;
         }
         case Method::ChannelSend: {
@@ -2965,6 +3292,7 @@ private:
         if (is_unsigned_integer(kind)) return compare_numbers(op, unsigned_value(left, kind), unsigned_value(right, kind));
         if (kind == Kind::Number) return compare_numbers(op, left.number, right.number);
         if (kind == Kind::Float32) return compare_numbers(op, left.number32, right.number32);
+        if (kind == Kind::FnPtr) return (left.fn_ptr == right.fn_ptr) == (op == "==");
         const bool equal = kind == Kind::Bool ? left.boolean == right.boolean : left.text == right.text;
         return equal == (op == "==");
     }
@@ -3151,7 +3479,10 @@ private:
                         }
                         if (meta.type.kind == Kind::Cell || meta.type.is_cell_ref() ||
                             meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice ||
-                            meta.slice_source != ExprInfo::SliceSource::None) {
+                            meta.slice_source != ExprInfo::SliceSource::None ||
+                            meta.indirect_call || meta.ref_field_call ||
+                            (meta.type.kind == Kind::Ref && !meta.type.is_str_ref() &&
+                             !uses_borrowed_struct_interp(meta.type))) {
                             ok = false;
                         }
                         if (is_async_method(meta.method)) ok = false;
@@ -3355,8 +3686,20 @@ private:
         if (meta.variant || meta.constant || meta.explicit_nonfinite) return eval_sync(e, env);
         switch (e.kind) {
         case Expr::Kind::Name:
+            if (meta.type.kind == Kind::FnPtr && meta.callee) {
+                Value fnv;
+                fnv.fn_ptr = meta.callee;
+                return fnv;
+            }
             if (const Local* local = env.find(e.text)) return local->value;
             fail(e.pos, "E_RUNTIME", "no value for checked binding `" + e.text + "`");
+        case Expr::Kind::Unary:
+            if (e.text == "*" && info(e.args[0]).type.kind == Kind::Ref) {
+                const Value inner = eval_sync(e.args[0], env);
+                if (inner.ref_cell) return *inner.ref_cell;
+                return inner;
+            }
+            return eval_sync(e, env);
         case Expr::Kind::Field: {
             const Value receiver = borrow_sync(e.args[0], env);
             return receiver.object->slots.at(meta.field_index);
@@ -3617,6 +3960,7 @@ private:
     }
 
     Value eval_call_sync(const Expr& e, const ExprInfo& meta, Env& env) {
+        if (meta.indirect_call) return eval_call(e, meta, env).sync();
         if (meta.builtin == Builtin::LiveIo && !live_io::is_async_socket_op(meta.live_op)) {
             return eval_live_io_sync(e, meta, env);
         }
@@ -3658,6 +4002,12 @@ private:
         if (sync_eval_depth_ >= sync_expression_limit) return eval(e, env).sync();
         const ScopedCount nesting(sync_eval_depth_);
         const ExprInfo& meta = info(e);
+        if (meta.type.kind == Kind::FnPtr && meta.callee &&
+            (e.kind == Expr::Kind::Name || e.kind == Expr::Kind::Closure)) {
+            Value v;
+            v.fn_ptr = meta.callee;
+            return v;
+        }
         if (meta.variant) return eval(e, env).sync();
         if (meta.unit_result_argument) return eval_sync(e.args.front(), env);
         if (meta.i8_literal) { Value v; v.i8 = *meta.i8_literal; return v; }
@@ -3762,14 +4112,32 @@ private:
         case Expr::Kind::Unary: {
             if (e.text == "&" || e.text == "&mut") {
                 if (meta.type.is_str_ref() || meta.type.kind == Kind::Text) return eval_sync(e.args.front(), env);
-                if (meta.type.is_borrowed_value()) return borrow_sync(e.args.front(), env);
+                if (meta.type.is_cell_ref()) {
+                    Value reference;
+                    auto& owner = env.find(e.args.front().text)->value;
+                    reference.cell_box = owner.cell_box ? owner.cell_box : owner.object;
+                    return reference;
+                }
+                const Expr& operand = e.args.front();
+                if (uses_borrowed_struct_interp(meta.type)) {
+                    if (operand.kind == Expr::Kind::Unary && operand.text == "*")
+                        return eval_sync(operand.args.front(), env);
+                    return borrow_sync(operand, env);
+                }
+                if (operand.kind == Expr::Kind::Unary && operand.text == "*") {
+                    return eval_sync(operand.args.front(), env);
+                }
                 Value reference;
-                auto& owner = env.find(e.args.front().text)->value;
-                reference.cell_box = owner.cell_box ? owner.cell_box : owner.object;
+                reference.ref_cell = resolve_place_cell_sync(operand, env, e.text == "&mut");
                 return reference;
             }
             Value v = eval_sync(e.args[0], env);
-            if (e.text == "*") return v;
+            if (e.text == "*") {
+                if (info(e.args[0]).type.kind == Kind::Ref) {
+                    return read_through_ref(v, meta.type);
+                }
+                return v;
+            }
             if (e.text == "!") v.boolean = !v.boolean;
             else if (e.text == "~") {
                 if (meta.type.kind == Kind::Int8) v.i8 = static_cast<std::int8_t>(~v.i8);
@@ -3794,14 +4162,49 @@ private:
             return eval_binary_sync(e, env, e.text, meta.type.kind);
         case Expr::Kind::Assign: {
             const Expr& target = e.args.front();
+            if (target.kind == Expr::Kind::Unary && target.text == "*") {
+                const Value ref_val = eval_sync(target.args.front(), env);
+                Value next;
+                if (e.text == "=") {
+                    next = eval_sync(e.args[1], env);
+                } else {
+                    const Value lhs_val = read_through_ref(ref_val, info(target).type);
+                    const Value rhs_val = eval_sync(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
+                write_through_ref(ref_val, std::move(next));
+                return Value{};
+            }
             if (target.kind == Expr::Kind::Index) {
                 const Expr* root_expr = nullptr;
                 const auto steps = index_assign_steps(target, root_expr);
-                const Local* root_local = root_expr->kind == Expr::Kind::Name ? env.find(root_expr->text) : nullptr;
-                if (!root_local) fail(root_expr->pos, "E_RUNTIME", "no value for checked binding `" + root_expr->text + "`");
+                if (root_expr->kind == Expr::Kind::Unary && root_expr->text == "*" &&
+                    info(root_expr->args.front()).type.kind == Kind::Ref &&
+                    !uses_borrowed_struct_interp(info(root_expr->args.front()).type)) {
+                    Value* cell = resolve_place_cell_sync(target, env, true);
+                    Value next;
+                    if (e.text == "=") {
+                        next = eval_sync(e.args[1], env);
+                    } else {
+                        const Value rhs_val = eval_sync(e.args[1], env);
+                        next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                                   info(target).type.kind, *cell, rhs_val);
+                    }
+                    Value ref_wrap;
+                    ref_wrap.ref_cell = cell;
+                    write_through_ref(ref_wrap, std::move(next));
+                    return Value{};
+                }
                 std::vector<Value> containers(steps.size());
                 std::vector<std::int32_t> indices(steps.size(), 0);
-                containers[0] = root_local->value;
+                if (root_expr->kind == Expr::Kind::Unary && root_expr->text == "*") {
+                    containers[0] = eval_sync(root_expr->args.front(), env);
+                } else {
+                    const Local* root_local = root_expr->kind == Expr::Kind::Name ? env.find(root_expr->text) : nullptr;
+                    if (!root_local) fail(root_expr->pos, "E_RUNTIME", "no value for checked binding `" + root_expr->text + "`");
+                    containers[0] = root_local->value;
+                }
                 for (std::size_t k = 0; k + 1 < steps.size(); ++k) {
                     const Expr& step = *steps[k];
                     if (step.kind == Expr::Kind::Field) {
@@ -3847,7 +4250,7 @@ private:
             if (e.text == "=") next = eval_sync(e.args[1], env);
             else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, e.text.size() - 1), info(target).type.kind);
             Local& local = *env.find(target.text);
-            if (next.object) {
+            if (next.object && !info(target).type.is_borrowed_value()) {
                 release(std::exchange(owned_.at(local.owner_slot), Owned{}));
                 owned_.at(local.owner_slot) = Owned{next.object, claim(*next.object)};
             }

@@ -99,6 +99,8 @@ struct RuntimeUse {
     bool owned_cell = false;
     bool owned_tag = false;
     bool owned_drop = false;
+    bool owned_assign = false;
+    bool owned_clone_copy = false;
     bool unboxed_dtor = false;
     bool object_slice = false;
     bool arc = false;

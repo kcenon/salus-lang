@@ -287,6 +287,89 @@ bool is_owned(const Type& type) {
         is_live_handle(leaf.kind);
 }
 
+namespace {
+
+bool is_copy_type_impl(const Type& type, std::unordered_set<const StructInfo*>& seen) {
+    if (type.owned_text) return false;
+    switch (type.kind) {
+    case Kind::Void:
+    case Kind::Never:
+    case Kind::TaskScope:
+    case Kind::Closure:
+    case Kind::Cell:
+    case Kind::Phi:
+    case Kind::PatientId:
+    case Kind::Slice:
+        return false;
+    case Kind::Bytes:
+    case Kind::TcpListener:
+    case Kind::TcpStream:
+    case Kind::Terminal:
+    case Kind::StrMap:
+        return false;
+    case Kind::Ref:
+        return type.is_str_ref() || (!type.is_mut() && !type.is_cell_ref());
+    case Kind::Text:
+    case Kind::LoincCode:
+    case Kind::SnomedCode:
+    case Kind::Kcd8Code:
+    case Kind::Kcd9Code:
+    case Kind::Bool:
+    case Kind::Char:
+    case Kind::Int8:
+    case Kind::Int16:
+    case Kind::Int32:
+    case Kind::Int64:
+    case Kind::UInt8:
+    case Kind::UInt16:
+    case Kind::UInt32:
+    case Kind::UInt64:
+    case Kind::USize:
+    case Kind::Float32:
+    case Kind::Number:
+    case Kind::IntVar:
+    case Kind::FloatVar:
+    case Kind::JobPriority:
+    case Kind::RoundingMode:
+    case Kind::Range:
+    case Kind::RangeValue:
+    case Kind::Point:
+    case Kind::Affine:
+    case Kind::RawPtr:
+    case Kind::FnPtr:
+    case Kind::Atomic:
+    case Kind::Channel:
+        return true;
+    case Kind::Array:
+        return type.element && is_copy_type_impl(*type.element, seen);
+    case Kind::Struct: {
+        const StructInfo* s = type.structure;
+        if (!s || (s->decl && s->decl->destructor) || s->is_vector() || s->is_arc() || s->is_sync() ||
+            s->owned_future()) {
+            return false;
+        }
+        if (!seen.insert(s).second) return true;
+        for (const Type& f : s->fields) {
+            if (!is_copy_type_impl(f, seen)) return false;
+        }
+        for (const auto& v : s->variants) {
+            for (const Type& f : v.fields) {
+                if (!is_copy_type_impl(f, seen)) return false;
+            }
+        }
+        return true;
+    }
+    }
+    return false;
+}
+
+} // namespace
+
+bool is_copy_type(const Type& type) {
+    std::unordered_set<const StructInfo*> seen;
+    return is_copy_type_impl(type, seen);
+}
+
 Type ref_type(Type inner, Mutability mut) {
     std::vector<TextLoan> loans = std::move(inner.text_loans);
     inner.text_loans.clear();
@@ -295,6 +378,13 @@ Type ref_type(Type inner, Mutability mut) {
     t.mutability = mut;
     t.element = std::make_shared<const Type>(std::move(inner));
     t.text_loans = std::move(loans);
+    return t;
+}
+
+Type fn_ptr_type(std::vector<Type> params, Type result) {
+    Type t;
+    t.kind = Kind::FnPtr;
+    t.fn_sig = std::make_shared<const FnPtrSig>(FnPtrSig{std::move(params), std::move(result)});
     return t;
 }
 
@@ -429,7 +519,8 @@ bool equatable(const Type& type) {
     if (is_unit_enum(r)) return true;
     return ordered_scalar(r.kind) || r.kind == Kind::Bool ||
         r.kind == Kind::Text || is_terminology_code(r.kind) || r.kind == Kind::JobPriority ||
-        r.kind == Kind::RoundingMode || r.kind == Kind::RangeValue || r.kind == Kind::RawPtr;
+        r.kind == Kind::RoundingMode || r.kind == Kind::RangeValue || r.kind == Kind::RawPtr ||
+        r.kind == Kind::FnPtr;
 }
 
 bool widens_to_i64(Kind kind) {
@@ -455,7 +546,7 @@ const Type& duration_type() {
 }
 
 bool same_type(const Type& a, const Type& b) {
-    if (a.is_text() && b.is_text()) {
+    if (!(a.is_borrowed_value() || b.is_borrowed_value()) && a.is_text() && b.is_text()) {
         return true;
     }
     if (a.kind != b.kind) {
@@ -477,7 +568,23 @@ bool same_type(const Type& a, const Type& b) {
     case Kind::Array:
         return a.length == b.length && same_type(*a.element, *b.element);
     case Kind::Ref:
-        return a.mutability == b.mutability && a.element && b.element && same_type(*a.element, *b.element);
+        return a.mutability == b.mutability && a.element && b.element && same_type(*a.element, *b.element) &&
+            leaf_type(*a.element).quantity == leaf_type(*b.element).quantity &&
+            leaf_type(*a.element).owned_text == leaf_type(*b.element).owned_text &&
+            leaf_type(*a.element).is_str_ref() == leaf_type(*b.element).is_str_ref();
+    case Kind::FnPtr: {
+        if (!a.fn_sig || !b.fn_sig || a.fn_sig->params.size() != b.fn_sig->params.size()) return false;
+        const auto same_sig_ty = [](const Type& x, const Type& y) {
+            return same_type(x, y) && leaf_type(x).quantity == leaf_type(y).quantity &&
+                leaf_type(x).owned_text == leaf_type(y).owned_text &&
+                leaf_type(x).is_str_ref() == leaf_type(y).is_str_ref();
+        };
+        if (!same_sig_ty(a.fn_sig->result, b.fn_sig->result)) return false;
+        for (std::size_t i = 0; i < a.fn_sig->params.size(); ++i) {
+            if (!same_sig_ty(a.fn_sig->params[i], b.fn_sig->params[i])) return false;
+        }
+        return true;
+    }
     case Kind::Phi: {
         const Type ia = phi_inner(a);
         const Type ib = phi_inner(b);
@@ -537,7 +644,7 @@ bool same_type(const Type& a, const Type& b) {
 // 이미 같다고 알려진 두 타입을 결합하되, 어느 한쪽에서라도 양(quantity)인
 // 모든 무차원 수의 quantity 플래그를 유지한다.
 Type join_types(Type a, const Type& b) {
-    if (a.is_text() && b.is_text()) {
+    if (!(a.is_borrowed_value() || b.is_borrowed_value()) && a.is_text() && b.is_text()) {
         const bool either_ref = a.is_str_ref() || b.is_str_ref();
         const bool either_owned = a.is_owned_text() || b.is_owned_text();
         std::vector<TextLoan> loans = std::move(a.text_loans);
@@ -639,7 +746,21 @@ std::string type_text(const Type& t) {
         if (t.is_str_ref()) return "str";
         if (t.element && t.element->kind == Kind::Closure) return type_text(*t.element);
         return std::string(t.is_mut() ? "&mut " : "&") +
-            (t.element ? type_text(*t.element) : std::string("void"));
+            (t.element ? payload_spelling(*t.element) : std::string("void"));
+    }
+    case Kind::FnPtr: {
+        std::string out = "fn(";
+        if (t.fn_sig) {
+            for (std::size_t i = 0; i < t.fn_sig->params.size(); ++i) {
+                if (i) out += ", ";
+                out += payload_spelling(t.fn_sig->params[i]);
+            }
+        }
+        out += ")";
+        if (t.fn_sig && t.fn_sig->result.kind != Kind::Void) {
+            out += " -> " + payload_spelling(t.fn_sig->result);
+        }
+        return out;
     }
     case Kind::Bytes: return "Bytes";
     case Kind::TcpListener: return "TcpListener";
@@ -799,6 +920,17 @@ TypeExpr type_expr_from_type(const Type& t, Position pos) {
     case Kind::Ref:
         return TypeExpr::ref(
             pos, t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::unit_type(pos), t.is_mut());
+    case Kind::FnPtr: {
+        std::vector<TypeExpr> params;
+        if (t.fn_sig) {
+            params.reserve(t.fn_sig->params.size());
+            for (const Type& p : t.fn_sig->params) params.push_back(type_expr_from_type(p, pos));
+        }
+        TypeExpr ret = (t.fn_sig && t.fn_sig->result.kind != Kind::Void)
+            ? type_expr_from_type(t.fn_sig->result, pos)
+            : TypeExpr::unit_type(pos);
+        return TypeExpr::fn_ptr(pos, std::move(params), std::move(ret));
+    }
     case Kind::Channel:
         return TypeExpr::generic(pos, "Channel", {type_expr_from_type(channel_element(t), pos)});
     case Kind::RawPtr:
@@ -1292,6 +1424,13 @@ namespace {
 bool contains_numeric_var(const Type& type, std::unordered_set<const StructInfo*>* seen = nullptr) {
     if (type.is_numeric_var()) return true;
     if (type.element && contains_numeric_var(*type.element, seen)) return true;
+    if (type.kind == Kind::FnPtr && type.fn_sig) {
+        if (contains_numeric_var(type.fn_sig->result, seen)) return true;
+        for (const Type& p : type.fn_sig->params) {
+            if (contains_numeric_var(p, seen)) return true;
+        }
+        return false;
+    }
     if (type.kind != Kind::Struct && type.kind != Kind::Closure && type.kind != Kind::RangeValue)
         return false;
     if (!type.structure) return false;
@@ -1332,6 +1471,16 @@ TypeId TypeInterner::intern_type(const Type& type) {
     case Kind::Ref: {
         const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);
         return ref(type.mutability, elem);
+    }
+    case Kind::FnPtr: {
+        std::vector<TypeId> params;
+        TypeId res = prim(Kind::Void);
+        if (type.fn_sig) {
+            params.reserve(type.fn_sig->params.size());
+            for (const Type& p : type.fn_sig->params) params.push_back(intern_type(p));
+            res = intern_type(type.fn_sig->result);
+        }
+        return fn_ptr(std::move(params), res);
     }
     case Kind::Slice: {
         const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);

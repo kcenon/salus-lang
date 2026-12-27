@@ -3318,15 +3318,22 @@ void test_type_id_core() {
                 "&Cell<i32> unifies under Ref(Shared, BuiltinWrapper(Cell))",
                 "true", yes(cell_ok));
 
-    const std::string scalar_ref_diag = attempt([&] {
-        const auto bad = salus::parse("module u;\nfn bad(x: &i32) {}\nfn main() {}\n");
+    const auto scalar_ref_ok = salus::parse(
+        "module u;\nfn add1(x: &i32) -> i32 { *x + 1 }\nfn bump(x: &mut i32) { *x += 1; }\nfn main() {}\n");
+    const auto scalar_ref_analysis = analyze(scalar_ref_ok);
+    table.check("type-id/scalar-ref-params-accepted",
+                "General &i32 and &mut i32 parameters are accepted in Phase 2B",
+                "true", yes(!scalar_ref_analysis.functions.empty()));
+
+    const std::string field_ref_diag = attempt([&] {
+        const auto bad = salus::parse("module u;\nstruct Bad { x: &i32; }\nfn main() {}\n");
         static_cast<void>(analyze(bad));
         return std::string("accepted");
     });
-    table.check("type-id/preserve-scalar-ref-reject",
-                "Scalar &i32 parameter rejection is preserved unchanged in PR 2",
-                "2:11: [E_TYPE] a shared structure parameter needs a named struct type",
-                scalar_ref_diag);
+    table.check("type-id/reject-struct-field-ref",
+                "Struct field &i32 rejection is preserved",
+                "2:17: [E_TYPE] a shared structure reference is only allowed as a function or method parameter",
+                field_ref_diag);
 
     table.check("type-id/preserve-bare-int-default",
                 "Bare integer literal defaults to i32 (Kind::Int32) in Phase 2B",

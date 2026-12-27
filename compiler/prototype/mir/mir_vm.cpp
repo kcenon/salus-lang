@@ -54,6 +54,17 @@ struct Affine {};
 struct ArrayValue;
 using ArrayHandle = std::shared_ptr<ArrayValue>;
 
+struct FnRefValue {
+    const Module* image = nullptr;
+    Index function = none;
+    std::shared_ptr<const CodeRevision> retained{};
+    unsigned revision = 0;
+
+    bool operator==(const FnRefValue& other) const noexcept {
+        return image == other.image && function == other.function;
+    }
+};
+
 // 변경 가능한 소유 집합체로, 구조체이거나 구조체에 도달하는 배열이다. 소유
 // 슬롯은 유일한 소유 핸들을 가진다. 빌린 투영(필드, 인덱스로 접근한
 // 요소, 소멸자 self)은 결코 해제되지 않는 추가 공유 핸들을 가진다.
@@ -68,7 +79,7 @@ struct SliceValue {
 };
 
 using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, SliceValue, Point, Affine, I32Range, void*,
+                           ArrayHandle, ObjectHandle, SliceValue, Point, Affine, I32Range, void*, FnRefValue,
                            std::int8_t, std::int16_t, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
 
 // 공유 중에는 불변인 복사 배열이다. 반복 배열은 첫 쓰기 전까지 물리적 요소를
@@ -755,6 +766,12 @@ private:
         case Type::Channel: return "Channel<i32>";
         case Type::TaskScope: return "TaskScope";
         case Type::CellRef: return "CellRef";
+        case Type::Ref: {
+            if (type.shape >= module.refs.size()) return "&?";
+            const RefShape& rf = module.refs[type.shape];
+            return std::string(rf.is_mut ? "&mut " : "&") + debug_type_name(module, rf.element, "", false);
+        }
+        case Type::FnPtr: return "fn(...)";
         case Type::RawPtr: return "RawPtr";
         case Type::PointLps:
         case Type::PointRas:
@@ -818,6 +835,8 @@ private:
             if (!show_strings_) return {"<masked>"};
             return {sanitize_debug_text(as<std::string>(value))};
         case Type::RawPtr: return {as<void*>(value) ? "<ptr>" : "null"};
+        case Type::FnPtr: return {"<fn>"};
+        case Type::Ref: return {"<ref>"};
         case Type::Char:
             return {salus::format_char_literal(as<std::uint32_t>(value))};
         case Type::I8: case Type::I16: case Type::I32: case Type::I64:
@@ -1296,6 +1315,11 @@ private:
 
     bool move_only(const Frame& frame, Index index) const {
         return frame.image->owns(frame.function->slots.at(index));
+    }
+
+    static bool is_owner_slot(const Frame& frame, Index index) {
+        const auto& owners = frame.function->owners;
+        return std::find(owners.begin(), owners.end(), index) != owners.end();
     }
 
     // 슬롯에서 값을 이동하고 슬롯을 비워 둔다.
@@ -2080,6 +2104,10 @@ private:
                 using T = std::decay_t<decltype(a)>;
                 if constexpr (std::is_integral_v<T> || std::is_floating_point_v<T> || std::is_same_v<T, std::string>) {
                     return compare<T>(op, a, as<T>(right));
+                } else if constexpr (std::is_same_v<T, FnRefValue> || std::is_same_v<T, void*>) {
+                    if (op == "==") return a == as<T>(right);
+                    if (op == "!=") return a != as<T>(right);
+                    throw std::logic_error("mir::run: operands only support == and !=");
                 } else {
                     throw std::logic_error("mir::run: operands cannot be compared");
                 }
@@ -2198,9 +2226,18 @@ private:
     }
 
     void index_array(Frame& frame, const Instruction& inst) {
-        const Value& receiver = arg(frame, inst, 0);
+        Value receiver_storage;
+        const Type raw_slot_t = frame.function->slots.at(inst.args[0]);
+        const bool from_ref = raw_slot_t.kind == Type::Ref;
+        const Value* receiver_ptr = &arg(frame, inst, 0);
+        const Type arr_type = from_ref ? frame.image->refs.at(raw_slot_t.shape).element : raw_slot_t;
+        if (from_ref) {
+            receiver_storage = *static_cast<Value*>(as<void*>(*receiver_ptr));
+            receiver_ptr = &receiver_storage;
+        }
+        const Value& receiver = *receiver_ptr;
         const std::int32_t index = as<std::int32_t>(arg(frame, inst, 1));
-        const auto& shape = array_shape(frame, inst.args[0]);
+        const auto& shape = frame.image->arrays.at(arr_type.shape);
         if (index < 0 || index >= shape.length) {
             hit("panic.index", inst.pos);
             fail("bounds", inst.pos, "array index out of bounds");
@@ -2368,7 +2405,8 @@ void Machine::step() {
     case Op::Copy:
     case Op::Bind:
         if (inst.op == Op::Bind) hit("mir.bind", inst.pos);
-        store(frame, inst.dst, transfer(frame, inst.args.at(0)));
+        store(frame, inst.dst,
+              is_owner_slot(frame, inst.dst) ? transfer(frame, inst.args.at(0)) : slot(frame, inst.args.at(0)));
         break;
     case Op::Unary:
         store(frame, inst.dst, unary(inst, arg(frame, inst, 0)));
@@ -2481,7 +2519,12 @@ void Machine::step() {
         break;
     }
     case Op::MakeSlice: {
-        const Value& base = arg(frame, inst, 0);
+        Value deref_base;
+        const Type base_slot_t = frame.function->slots.at(inst.args[0]);
+        const Type base_t = base_slot_t.kind == Type::Ref ? frame.image->refs.at(base_slot_t.shape).element : base_slot_t;
+        const Value& base = base_slot_t.kind == Type::Ref
+            ? (deref_base = *static_cast<Value*>(as<void*>(arg(frame, inst, 0))))
+            : arg(frame, inst, 0);
         const std::int32_t lo = as<std::int32_t>(arg(frame, inst, 1));
         const std::int32_t hi = as<std::int32_t>(arg(frame, inst, 2));
         const bool inclusive = (inst.integer & 1) != 0;
@@ -2497,7 +2540,6 @@ void Machine::step() {
             base_len = slice_ptr->length;
         } else if (const auto* obj_ptr = std::get_if<ObjectHandle>(&base)) {
             obj = *obj_ptr;
-            const Type base_t = frame.function->slots.at(inst.args[0]);
             if (base_t.kind == Type::Array) {
                 base_len = frame.image->arrays.at(base_t.shape).length;
             } else {
@@ -2506,7 +2548,7 @@ void Machine::step() {
             }
         } else {
             arr = as<ArrayHandle>(base);
-            base_len = array_shape(frame, inst.args[0]).length;
+            base_len = frame.image->arrays.at(base_t.shape).length;
         }
         const bool ok = inclusive ? (lo >= 0 && hi >= lo && hi < base_len)
                                   : (lo >= 0 && hi >= lo && hi <= base_len);
@@ -2737,6 +2779,132 @@ void Machine::step() {
         Value next = transfer(frame, inst.args.at(1));
         Value old = std::exchange(*cell, std::move(next));
         store(frame, inst.dst, std::move(old));
+        break;
+    }
+    case Op::RefAddress: {
+        store(frame, inst.dst, static_cast<void*>(&frame.slots.at(inst.args.front())));
+        break;
+    }
+    case Op::RefField: {
+        const Type base_t = frame.function->slots.at(inst.args.front());
+        ObjectHandle obj = base_t.kind == Type::Ref
+            ? as<ObjectHandle>(*static_cast<Value*>(as<void*>(arg(frame, inst, 0))))
+            : as<ObjectHandle>(arg(frame, inst, 0));
+        store(frame, inst.dst, static_cast<void*>(&obj->children.at(inst.target)));
+        break;
+    }
+    case Op::RefIndex: {
+        const Type raw_t = frame.function->slots.at(inst.args.front());
+        const bool from_ref = raw_t.kind == Type::Ref;
+        Value* container_cell = from_ref ? static_cast<Value*>(as<void*>(arg(frame, inst, 0))) : &frame.slots.at(inst.args.front());
+        const Type seq_t = from_ref ? frame.image->refs.at(raw_t.shape).element : raw_t;
+        const std::int32_t idx = as<std::int32_t>(arg(frame, inst, 1));
+        if (seq_t.kind == Type::Slice) {
+            const auto& sl = as<SliceValue>(*container_cell);
+            if (idx < 0 || idx >= sl.length) {
+                hit("panic.index", inst.pos);
+                fail("index", inst.pos, "slice index out of bounds");
+            }
+            const auto pos_idx = static_cast<std::size_t>(sl.offset) + static_cast<std::size_t>(idx);
+            if (sl.object) {
+                sl.object->retain_gap.finish(sl.object->children);
+                store(frame, inst.dst, static_cast<void*>(&sl.object->children.at(pos_idx)));
+            } else {
+                const auto& arr = sl.array;
+                const auto phys = arr->elements.size() == 1 ? 0 : pos_idx;
+                store(frame, inst.dst, static_cast<void*>(&arr->elements.at(phys)));
+            }
+        } else if (seq_t.kind == Type::Struct) {
+            auto& vec = *as<ObjectHandle>(*container_cell);
+            vec.retain_gap.finish(vec.children);
+            if (idx < 0 || static_cast<std::size_t>(idx) >= vec.children.size()) {
+                hit("panic.index", inst.pos);
+                fail("index", inst.pos, std::string(vector_index_error));
+            }
+            store(frame, inst.dst, static_cast<void*>(&vec.children.at(static_cast<std::size_t>(idx))));
+        } else {
+            const auto& ash = frame.image->arrays.at(seq_t.shape);
+            if (idx < 0 || idx >= ash.length) {
+                hit("panic.index", inst.pos);
+                fail("bounds", inst.pos, "array index out of bounds");
+            }
+            if (auto* obj = std::get_if<ObjectHandle>(container_cell)) {
+                store(frame, inst.dst, static_cast<void*>(&(*obj)->children.at(static_cast<std::size_t>(idx))));
+            } else {
+                auto& arr = std::get<ArrayHandle>(*container_cell);
+                if ((inst.integer & 1) != 0 && (arr.use_count() > 1 || (arr->elements.size() == 1 && ash.length > 1))) {
+                    auto copy = std::make_shared<ArrayValue>();
+                    if (arr->elements.size() == 1 && ash.length > 1) {
+                        copy->elements.assign(static_cast<std::size_t>(ash.length), arr->elements.front());
+                    } else {
+                        copy->elements = arr->elements;
+                    }
+                    arr = std::move(copy);
+                }
+                const auto phys = arr->elements.size() == 1 ? 0 : static_cast<std::size_t>(idx);
+                store(frame, inst.dst, static_cast<void*>(&arr->elements.at(phys)));
+            }
+        }
+        break;
+    }
+    case Op::RefRead: {
+        auto clone_copy_value = [](auto& self, const Value& v) -> Value {
+            if (const auto* obj_ptr = std::get_if<ObjectHandle>(&v)) {
+                const ObjectHandle& src = *obj_ptr;
+                if (!src) return v;
+                auto cloned = std::make_shared<Object>();
+                cloned->origin = src->origin;
+                cloned->retained = src->retained;
+                cloned->type = src->type;
+                cloned->created = src->created;
+                cloned->children.reserve(src->children.size());
+                for (const Value& child : src->children) cloned->children.push_back(self(self, child));
+                return Value{std::move(cloned)};
+            }
+            if (const auto* arr_ptr = std::get_if<ArrayHandle>(&v)) {
+                const ArrayHandle& src = *arr_ptr;
+                if (!src) return v;
+                auto cloned = std::make_shared<ArrayValue>();
+                cloned->elements.reserve(src->elements.size());
+                for (const Value& elem : src->elements) cloned->elements.push_back(self(self, elem));
+                return Value{std::move(cloned)};
+            }
+            return v;
+        };
+        const Type src_t = frame.function->slots.at(inst.args.front());
+        const Value& raw = src_t.kind == Type::Struct
+            ? arg(frame, inst, 0)
+            : *static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
+        store(frame, inst.dst, clone_copy_value(clone_copy_value, raw));
+        break;
+    }
+    case Op::RefWrite: {
+        const Type target_t = frame.function->slots.at(inst.args.front());
+        if (target_t.kind == Type::Struct) {
+            ObjectHandle dst = as<ObjectHandle>(arg(frame, inst, 0));
+            Value next = transfer(frame, inst.args.at(1));
+            hit("mir.bind", inst.pos);
+            ObjectHandle src = std::exchange(std::get<ObjectHandle>(next), nullptr);
+            if (dst && src) {
+                std::swap(dst->children, src->children);
+                std::swap(dst->resource, src->resource);
+                std::swap(dst->sync_resource, src->sync_resource);
+                std::swap(dst->retain_gap, src->retain_gap);
+                std::swap(dst->created, src->created);
+                src->type = dst->type;
+                src->released = false;
+                drop_value(Value{std::move(src)});
+            }
+        } else {
+            Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
+            Value next = transfer(frame, inst.args.at(1));
+            hit("mir.bind", inst.pos);
+            drop_value(std::exchange(*cell, std::move(next)));
+        }
+        break;
+    }
+    case Op::FnRef: {
+        store(frame, inst.dst, FnRefValue{frame.image, inst.target, frame.retained, frame.revision});
         break;
     }
     case Op::MutexNew: {
@@ -3045,6 +3213,34 @@ void Machine::step() {
         }
         return;
     }
+    case Op::CallIndirect: {
+        hit("mir.call", inst.pos);
+        const FnRefValue fn_ref = as<FnRefValue>(arg(frame, inst, 0));
+        if (!fn_ref.image || fn_ref.function >= fn_ref.image->functions.size()) {
+            throw std::logic_error("mir::run: indirect call target out of range");
+        }
+        const Module& callee_image = *fn_ref.image;
+        const Function& callee = callee_image.functions[fn_ref.function];
+        const int limit = in_destructor_ > 0 ? destructor_call_limit : call_limit;
+        if (frames_.size() >= static_cast<std::size_t>(limit)) {
+            fail("recursion", inst.pos, "recursion limit of " + std::to_string(limit) +
+                               " nested calls exceeded in `" + callee.name + "`");
+        }
+        if (inst.args.size() != 1 + callee.parameters || callee.parameters > callee.slots.size()) {
+            throw std::logic_error("mir::run: indirect call arity mismatch for `" + callee.name + "`");
+        }
+        frame.pc = next;
+        push_frame(callee_image, fn_ref.function, inst.dst, fn_ref.retained);
+        Frame& caller_frame = frames_[frames_.size() - 2];
+        Frame& callee_frame = frames_.back();
+        const bool has_owners = !callee.owners.empty();
+        for (std::size_t i = 0; i < callee.parameters; ++i) {
+            const bool transfer_owner =
+                has_owners && std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
+            callee_frame.slots[i] = transfer_owner ? transfer(caller_frame, inst.args[1 + i]) : slot(caller_frame, inst.args[1 + i]);
+        }
+        return;
+    }
     case Op::Print:
         print(frame, inst, arg(frame, inst, 0));
         break;
@@ -3322,7 +3518,8 @@ void Machine::step() {
         // 취소된 호출은 빈 결과를 담는다. 호출자는 그 슬롯을 읽기 전에 토큰을
         // 검사한다. 정상적인 소유 결과는 호출자에게 이전된다.
         if (inst.op == Op::Return) hit("mir.return", inst.pos);
-        Value value = inst.args.empty() ? Value{} : transfer(frame, inst.args[0]);
+        Value value = inst.args.empty() ? Value{}
+            : (frame.function->result_borrowed ? slot(frame, inst.args[0]) : transfer(frame, inst.args[0]));
         const Index result_slot = frame.result_slot;
         pop_frame(); // `frame`을 무효화한다.
         if (frames_.empty()) {

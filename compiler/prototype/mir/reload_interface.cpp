@@ -89,6 +89,7 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
         && a.text == b.text
         && a.unit == b.unit
         && a.closure_invocation == b.closure_invocation
+        && a.indirect_call == b.indirect_call
         && a.closure_async == b.closure_async
         && a.for_await.has_value() == b.for_await.has_value()
         && a.update_base.has_value() == b.update_base.has_value()

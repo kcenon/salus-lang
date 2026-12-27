@@ -393,6 +393,7 @@ struct Expr {
     std::uint32_t char_value = 0; // Char 리터럴의 유니코드 스칼라 값이다.
     bool range_open_start = false; // `..hi` 또는 `..` 슬라이스 범위에서 하한을 생략했다.
     bool range_open_end = false;   // `lo..` 또는 `..` 슬라이스 범위에서 상한을 생략했다.
+    bool indirect_call = false;    // `(expr)(args)` / `arr[i](args)` indirect function-pointer call (`args[0]` is callee).
 };
 
 struct PlaintextAllow {

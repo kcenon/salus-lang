@@ -30,6 +30,8 @@ std::string llvm_type(Type type) {
     case Type::Phi:
     case Type::PatientId: return "ptr";
     case Type::CellRef: return "ptr";
+    case Type::Ref: return "ptr";
+    case Type::FnPtr: return "ptr";
     case Type::Array: return "ptr";
     case Type::Slice: return "{ ptr, i32, i32 }";
     case Type::Struct: return "ptr";
@@ -209,6 +211,8 @@ void RuntimeUse::emit(std::ostream& out) const {
         {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
         {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
         {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
+        {owned_assign, "declare void @salus_owned_assign(ptr, ptr, i32)"},
+        {owned_clone_copy, "declare ptr @salus_owned_clone_copy(ptr)"},
         {unboxed_dtor, "declare void @salus_unboxed_dtor(ptr, ptr, i32)"},
         {object_slice,
          "declare ptr @salus_object_slice_data(ptr, i32, i32)\n"

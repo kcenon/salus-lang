@@ -509,7 +509,7 @@ private:
                                        foreign_field(decl, info->field_index));
                 }
             }
-        } else if (e.kind == K::Call || e.kind == K::Method) {
+        } else if ((e.kind == K::Call && !e.indirect_call) || e.kind == K::Method) {
             int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
             if (e.kind == K::Call && !e.closure_invocation)
                 if (const int* local = scope.find(e.text); local &&

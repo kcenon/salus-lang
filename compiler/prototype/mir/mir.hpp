@@ -33,7 +33,7 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I8, I16, I32, F64, Bool, Text, Phi, PatientId, Array, Slice, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, USize, I64, Char, RawPtr, PointSpace, F32 };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, USize, I64, Char, RawPtr, PointSpace, F32, Ref, FnPtr };
     Kind kind;
     Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
@@ -73,6 +73,18 @@ struct SliceShape {
     std::string element_unit{};
     bool element_protected = false;
     bool is_mut = false;
+};
+
+struct RefShape {
+    Type element;
+    bool is_mut = false;
+};
+
+struct FnPtrShape {
+    std::vector<Type> params;
+    std::vector<bool> param_borrowed;
+    Type result = Type::Unit;
+    bool result_borrowed = false;
 };
 
 struct StructShape {
@@ -124,7 +136,9 @@ enum class Op {
     TextByteAt, TextSlice, TextIndexOf,
     TextParseIntOk, TextParseIntValue, CodeValid,
     IntUnitConvertOk, IntUnitConvertValue,
-    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, CellSwap, WidenUnsigned, WidenSigned, NarrowI32U8,
+    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, CellSwap,
+    RefAddress, RefField, RefIndex, RefRead, RefWrite, FnRef, CallIndirect,
+    WidenUnsigned, WidenSigned, NarrowI32U8,
     VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecSwapRemove, VecRetainKeep, VecRetainReject, VecRetainFinish,
     MutexNew, MutexLock, MutexTryLock, MutexIsPoisoned, MutexClearPoison, MutexIntoInner,
     RwLockNew, RwLockRead, RwLockTryRead, RwLockWrite, RwLockTryWrite, RwLockIsPoisoned, RwLockClearPoison, RwLockIntoInner,
@@ -348,6 +362,8 @@ struct Module {
     bool result_main = false; // `main -> Result<void>`는 호스트 끝에서 태그만 관찰한다.
     std::vector<ArrayShape> arrays;
     std::vector<SliceShape> slices;
+    std::vector<RefShape> refs;
+    std::vector<FnPtrShape> fn_ptrs;
     std::vector<StructShape> structures;
     std::vector<std::string> point_spaces{};
     // Position::file 번호별 진단 경로다. 네이티브 코드가 가져온 모듈의 실행 오류를 원래 파일로 보고할 때 쓴다.

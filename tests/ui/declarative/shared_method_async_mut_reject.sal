@@ -1,3 +1,9 @@
 module work;
-struct Bad { async fn invalid(&mut self) {} } // expect-error: E_BORROW requires a synchronous function
+struct Bad {
+    v: i32;
+    async fn invalid(&mut self) { self.v += 1; }
+}
+async fn ok_immediate() { var b = Bad { v: 1 }; b.invalid().await; }
+async fn c_store() { var b = Bad { v: 1 }; let _f = b.invalid(); } // expect-error: E_BORROW await the call directly
+async fn c_spawn() { task::scope(async |s| { var b = Bad { v: 1 }; s.spawn(b.invalid()); }).await; } // expect-error: E_BORROW await the call directly
 fn main() {}
