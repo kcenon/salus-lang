@@ -972,6 +972,7 @@ public:
         }
         suspend_id_.assign(fn_.code.size(), 0);
         ffi_marshals_.clear();
+        secret_staging_allocas_.clear();
         unbox_old_allocas_.clear();
         unbox_discard_allocas_.clear();
         unbox_arg_allocas_.clear();
@@ -1052,6 +1053,18 @@ public:
                         pt.shape < ctx_.unboxed.repr_c_structs.size() &&
                         !ctx_.unboxed.repr_c_structs[pt.shape].empty()) {
                         ffi_marshals_.push_back({pc, i, ctx_.unboxed.repr_c_structs[pt.shape]});
+                    }
+                }
+            }
+            if (ins.op == Op::SecretNew && !ins.args.empty() && ins.args[0] < fn_.slots.size()) {
+                const Type st = slot_type(ins.args[0]);
+                if (st != Type::Text && st.kind != Type::Struct) {
+                    if (st.kind == Type::Array) {
+                        if (ctx_.unboxed.is_unboxed_array(st)) {
+                            secret_staging_allocas_.push_back({pc, ctx_.unboxed.val_type(st)});
+                        }
+                    } else {
+                        secret_staging_allocas_.push_back({pc, llvm_type(st)});
                     }
                 }
             }
@@ -1181,6 +1194,9 @@ public:
         }
         for (const auto& m : ffi_marshals_) {
             line("%ffi.tmp." + std::to_string(m.pc) + "." + std::to_string(m.param) + " = alloca " + m.llvm_type);
+        }
+        for (const auto& s : secret_staging_allocas_) {
+            line("%secret.tmp." + std::to_string(s.pc) + " = alloca " + s.llvm_type);
         }
         emit_unbox_temp_allocas();
         for (Index s = fn_.parameters; s < fn_.slots.size(); ++s) {
@@ -1316,6 +1332,9 @@ public:
         for (const auto& m : ffi_marshals_) {
             line("%ffi.tmp." + std::to_string(m.pc) + "." + std::to_string(m.param) + " = alloca " + m.llvm_type);
         }
+        for (const auto& s : secret_staging_allocas_) {
+            line("%secret.tmp." + std::to_string(s.pc) + " = alloca " + s.llvm_type);
+        }
         emit_unbox_temp_allocas();
         for (Index s = 0; s < fn_.slots.size(); ++s) {
             if (fn_.slots[s] == Type::Unit) continue;
@@ -1370,7 +1389,12 @@ private:
         std::size_t param = 0;
         Type type{};
     };
+    struct SecretStagingAlloca {
+        Index pc = 0;
+        std::string llvm_type;
+    };
     std::vector<FfiMarshalAlloca> ffi_marshals_;
+    std::vector<SecretStagingAlloca> secret_staging_allocas_;
     std::vector<UnboxOldAlloca> unbox_old_allocas_;
     std::vector<UnboxOldAlloca> unbox_discard_allocas_;
     std::vector<UnboxArgAlloca> unbox_arg_allocas_;
@@ -2409,6 +2433,102 @@ private:
         case Op::GuardReplace:
             emit_guard_op(ins);
             return;
+        case Op::SecretNew: {
+            forbid_class_c_alloc(ins.pos, "Secret::new");
+            ctx_.runtime.secret_ops = true;
+            const Index src = arg(ins, 0);
+            const Type src_t = slot_type(src);
+            std::string obj;
+            if (src_t == Type::Text) {
+                obj = temp();
+                line(obj + " = call ptr @salus_secret_from_text(ptr " + load(src) + ", i32 " +
+                     std::to_string(ins.integer != 0 ? 1 : 0) + ")");
+            } else if (src_t.kind == Type::Struct) {
+                const std::string moved = load(src);
+                clear(src);
+                obj = temp();
+                line(obj + " = call ptr @salus_secret_from_bytes(ptr " + moved + ")");
+            } else if (src_t.kind == Type::Array) {
+                const std::int32_t arr_len = shape_of(ctx_.module, src_t).length;
+                if (ctx_.unboxed.is_unboxed_array(src_t)) {
+                    const std::string tmp_ptr = "%secret.tmp." + std::to_string(current_pc_);
+                    const std::string arr_ty = ctx_.unboxed.val_type(src_t);
+                    const std::string loaded = temp();
+                    line(loaded + " = load " + arr_ty + ", ptr " + unboxed_ptr(src));
+                    line("store " + arr_ty + ' ' + loaded + ", ptr " + tmp_ptr);
+                    obj = temp();
+                    line(obj + " = call ptr @salus_secret_from_raw(ptr " + tmp_ptr + ", i64 " +
+                         std::to_string(arr_len) + ")");
+                } else {
+                    obj = temp();
+                    line(obj + " = call ptr @salus_secret_from_u8_array(ptr " + load(src) + ", i32 " +
+                         std::to_string(arr_len) + ")");
+                }
+            } else {
+                const std::string tmp_ptr = "%secret.tmp." + std::to_string(current_pc_);
+                const std::string val = load(src);
+                line("store " + llvm_type(src_t) + ' ' + val + ", ptr " + tmp_ptr);
+                const std::int64_t byte_size =
+                    (src_t == Type::I8 || src_t == Type::U8) ? 1 :
+                    (src_t == Type::I16 || src_t == Type::U16) ? 2 :
+                    (src_t == Type::I32 || src_t == Type::U32) ? 4 : 8;
+                obj = temp();
+                line(obj + " = call ptr @salus_secret_from_raw(ptr " + tmp_ptr + ", i64 " +
+                     std::to_string(byte_size) + ")");
+            }
+            place_owned(ins.dst, slot_type(ins.dst), obj);
+            return;
+        }
+        case Op::SecretCtEq: {
+            ctx_.runtime.secret_ops = true;
+            const std::string r = temp();
+            line(r + " = call i32 @salus_secret_ct_eq(ptr " + load(arg(ins, 0)) + ", ptr " + load(arg(ins, 1)) + ")");
+            const std::string b = temp();
+            line(b + " = icmp ne i32 " + r + ", 0");
+            store(ins.dst, Type::Bool, b);
+            return;
+        }
+        case Op::SecretByteLen: {
+            ctx_.runtime.secret_ops = true;
+            const std::string r = temp();
+            line(r + " = call i32 @salus_secret_byte_len(ptr " + load(arg(ins, 0)) + ")");
+            store(ins.dst, Type::I32, r);
+            return;
+        }
+        case Op::SecretTryMlock: {
+            ctx_.runtime.secret_ops = true;
+            const std::string r = temp();
+            line(r + " = call i32 @salus_secret_try_mlock(ptr " + load(arg(ins, 0)) + ")");
+            const std::string b = temp();
+            line(b + " = icmp ne i32 " + r + ", 0");
+            store(ins.dst, Type::Bool, b);
+            return;
+        }
+        case Op::PatientIdNew: {
+            ctx_.runtime.patient_id_ops = true;
+            const std::string res = temp();
+            line(res + " = call ptr @salus_patient_id_normalize(ptr " + load(arg(ins, 0)) + ")");
+            assign(ins.dst, Type::PatientId, res, true);
+            return;
+        }
+        case Op::PatientIdEq: {
+            ctx_.runtime.patient_id_ops = true;
+            const std::string r = temp();
+            line(r + " = call i32 @salus_patient_id_ct_eq(ptr " + load(arg(ins, 0)) + ", ptr " + load(arg(ins, 1)) + ")");
+            const std::string b = temp();
+            line(b + " = icmp ne i32 " + r + ", 0");
+            store(ins.dst, Type::Bool, b);
+            return;
+        }
+        case Op::PatientIdIsEmpty: {
+            ctx_.runtime.patient_id_ops = true;
+            const std::string r = temp();
+            line(r + " = call i32 @salus_patient_id_is_empty(ptr " + load(arg(ins, 0)) + ")");
+            const std::string b = temp();
+            line(b + " = icmp ne i32 " + r + ", 0");
+            store(ins.dst, Type::Bool, b);
+            return;
+        }
         case Op::AtomicNew:
             ctx_.runtime.atomic_new = true;
             task_call(ins, "@salus_atomic_new", Type::Atomic, {Type::I32});
@@ -2485,14 +2605,52 @@ private:
             };
             std::string args;
             std::vector<std::string> allocated_cstrs;
+            std::vector<std::string> allocated_secret_cstrs;
             std::vector<BorrowedMarshal> marshals;
+            const bool is_audit_cp_secret =
+                ext.name == "salus_rt_audit_write_checkpoint_secret" ||
+                ext.name == "salus_rt_audit_verify_with_checkpoint_secret";
+            const auto is_secret_key_text_arg = [&](Index param_idx) {
+                if (param_idx == 0 &&
+                    (ext.name == "salus_rt_crypto_hmac_blake2b_hex_n" ||
+                     ext.name == "salus_rt_crypto_hmac_sha256_hex_n" ||
+                     ext.name == "salus_rt_crypto_aead_seal_hex_n" ||
+                     ext.name == "salus_rt_crypto_aead_open_str_n" ||
+                     ext.name == "salus_rt_crypto_aead_seal_bytes_hex_n" ||
+                     ext.name == "salus_rt_crypto_aead_open_bytes_hex_n")) {
+                    return true;
+                }
+                if (param_idx == 2 &&
+                    (ext.name == "salus_rt_audit_write_checkpoint" ||
+                     ext.name == "salus_rt_audit_verify_with_checkpoint")) {
+                    return true;
+                }
+                return false;
+            };
+            std::string audit_secret_key_cstr;
             for (Index i = 0; i < ext.params.size(); ++i) {
                 if (i > 0) args += ", ";
                 const Type pt = ext.params[i];
                 const bool borrowed = i < ext.param_borrowed.size() && ext.param_borrowed[i];
                 if (borrowed) {
                     const Index src = arg(ins, i);
-                    if (ctx_.unboxed.is_unboxed(pt)) {
+                    if (pt.kind == Type::Struct && pt.shape < ctx_.module.structures.size() &&
+                        ctx_.module.structures[pt.shape].is_secret) {
+                        forbid_class_c_alloc(ins.pos, "FFI wiped secret conversion");
+                        ctx_.runtime.secret_cstr = true;
+                        const std::string cptr = temp();
+                        line(cptr + " = call ptr @salus_secret_cstr_alloc(ptr " + load(src) + ")");
+                        allocated_secret_cstrs.push_back(cptr);
+                        if (is_audit_cp_secret && i == 2) audit_secret_key_cstr = cptr;
+                        args += "ptr " + cptr;
+                    } else if (pt == Type::PatientId) {
+                        forbid_class_c_alloc(ins.pos, "FFI wiped PatientId conversion");
+                        ctx_.runtime.secret_cstr = true;
+                        const std::string cptr = temp();
+                        line(cptr + " = call ptr @salus_text_secret_cstr_alloc(ptr " + load(src) + ")");
+                        allocated_secret_cstrs.push_back(cptr);
+                        args += "ptr " + cptr;
+                    } else if (ctx_.unboxed.is_unboxed(pt)) {
                         args += "ptr " + unboxed_ptr(src);
                     } else if (pt.kind == Type::Struct && pt.shape < ctx_.unboxed.repr_c_structs.size() &&
                                !ctx_.unboxed.repr_c_structs[pt.shape].empty()) {
@@ -2512,10 +2670,16 @@ private:
                         if (is_aead_n && (i % 2 == 0)) {
                             aead_text_len[i / 2] = text_parts(val).second;
                         }
-                        ctx_.runtime.text_cstr = true;
                         const std::string cptr = temp();
-                        line(cptr + " = call ptr @salus_text_cstr_alloc(ptr " + val + ")");
-                        allocated_cstrs.push_back(cptr);
+                        if (is_secret_key_text_arg(i)) {
+                            ctx_.runtime.secret_cstr = true;
+                            line(cptr + " = call ptr @salus_text_secret_cstr_alloc(ptr " + val + ")");
+                            allocated_secret_cstrs.push_back(cptr);
+                        } else {
+                            ctx_.runtime.text_cstr = true;
+                            line(cptr + " = call ptr @salus_text_cstr_alloc(ptr " + val + ")");
+                            allocated_cstrs.push_back(cptr);
+                        }
                         args += "ptr " + cptr;
                     } else if (is_aead_n && (i % 2 == 1)) {
                         const std::string oob = temp();
@@ -2529,6 +2693,9 @@ private:
                 }
             }
             const auto free_cstrs = [&] {
+                for (const std::string& cptr : allocated_secret_cstrs) {
+                    line("call void @salus_secret_cstr_free(ptr " + cptr + ")");
+                }
                 for (const std::string& cptr : allocated_cstrs) {
                     line("call void @salus_text_cstr_free(ptr " + cptr + ")");
                 }
@@ -2547,6 +2714,36 @@ private:
                 if (ctx_.repl) return;
                 line("call void @salus_ffi_fenv_restore(ptr %ffi.fenv, ptr " + ctx_.pool.c_string(ext.name) + ")");
             };
+            if (is_audit_cp_secret) {
+                ctx_.runtime.audit_checkpoint_c = true;
+                const std::string c_target =
+                    ext.name == "salus_rt_audit_write_checkpoint_secret"
+                        ? "@salus_rt_audit_write_checkpoint"
+                        : "@salus_rt_audit_verify_with_checkpoint";
+                const std::string has_nul = temp();
+                const std::string bad_nul = temp();
+                const std::string bad_lbl = fresh_label();
+                const std::string ok_lbl = fresh_label();
+                const std::string done_lbl = fresh_label();
+                line(has_nul + " = call i32 @salus_secret_cstr_has_nul(ptr " + audit_secret_key_cstr + ")");
+                line(bad_nul + " = icmp ne i32 " + has_nul + ", 0");
+                line("br i1 " + bad_nul + ", label %" + bad_lbl + ", label %" + ok_lbl);
+                start_block(bad_lbl);
+                line("br label %" + done_lbl);
+                start_block(ok_lbl);
+                const std::string call_res = temp();
+                save_fenv();
+                line(call_res + " = call i32 " + c_target + "(" + args + ")");
+                restore_fenv();
+                line("br label %" + done_lbl);
+                start_block(done_lbl);
+                const std::string res = temp();
+                line(res + " = phi i32 [ -7, %" + bad_lbl + " ], [ " + call_res + ", %" + ok_lbl + " ]");
+                free_cstrs();
+                write_back_marshals();
+                store(ins.dst, Type::I32, res);
+                return;
+            }
             if (ext.result == Type::Unit) {
                 save_fenv();
                 line("call void @" + ext.name + "(" + args + ")");
@@ -7301,6 +7498,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField ||
                 ins.op == Op::TextTrim || ins.op == Op::TextReplace || ins.op == Op::TextSlice ||
+                ins.op == Op::PatientIdNew ||
                 (ins.op == Op::ExternCall && ins.dst != none && function.slots.at(ins.dst) == Type::Text) ||
                 (ins.op == Op::LiveIo && ins.dst != none && function.slots.at(ins.dst) == Type::Text))
                 dynamic_text = true;
@@ -7389,6 +7587,15 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     pool.emit(ir);
     runtime.emit(ir);
     for (const auto& ext : module.externs) {
+        if (ext.name == "salus_rt_audit_write_checkpoint_secret" ||
+            ext.name == "salus_rt_audit_verify_with_checkpoint_secret") {
+            continue;
+        }
+        if (runtime.audit_checkpoint_c &&
+            (ext.name == "salus_rt_audit_write_checkpoint" ||
+             ext.name == "salus_rt_audit_verify_with_checkpoint")) {
+            continue;
+        }
         ir << "declare "
            << (ext.result == Type::Unit ? std::string("void")
                : ext.result == Type::Text ? std::string("ptr")
@@ -7459,6 +7666,16 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_arc_clone", "ptr", "ptr %source"},
         {"salus_arc_borrow", "ptr", "ptr %source"},
         {"salus_audit_validate_phi_reason", "ptr", "ptr %data, i64 %size"},
+        {"salus_secret_from_text", "ptr", "ptr %text, i32 %wipe"},
+        {"salus_secret_from_bytes", "ptr", "ptr %bytes"},
+        {"salus_secret_from_u8_array", "ptr", "ptr %arr, i32 %len"},
+        {"salus_secret_from_raw", "ptr", "ptr %buf, i64 %len"},
+        {"salus_secret_ct_eq", "i32", "ptr %a, ptr %b"},
+        {"salus_secret_byte_len", "i32", "ptr %s"},
+        {"salus_secret_try_mlock", "i32", "ptr %s"},
+        {"salus_patient_id_normalize", "ptr", "ptr %raw"},
+        {"salus_patient_id_ct_eq", "i32", "ptr %a, ptr %b"},
+        {"salus_patient_id_is_empty", "i32", "ptr %a"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_runtime(";
@@ -7585,6 +7802,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.arc = false;
     runtime.vector_len = runtime.vector_append = runtime.vector_erase = runtime.vector_swap_erase =
         runtime.vector_retain = false;
+    runtime.secret_ops = false;
+    runtime.patient_id_ops = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 

@@ -6812,9 +6812,9 @@ fn keep_id(value: PatientId) -> PatientId { value }
         commands += ':type PatientId::new("PRIVATE-ID")\ntext::byte_len(io::read_line())\n'
         run = self.repl(commands, "--engine", "native", "--input", fixture, self.source)
         self.assertEqual((run.returncode, run.stdout),
-                         (0, "token : Phi<str>\nstored : Phi<str>\nPhi<str>\n<masked>\n<masked>\n7\n"), run.stderr)
+                         (0, "token : Phi<str>\nstored : Phi<str>\nPhi<str>\n<masked>\n<masked>\nPatientId\n7\n"), run.stderr)
         self.assertEqual(run.stderr.count("[E_PHI]"), len(rejected), run.stderr)
-        self.assertEqual(run.stderr.count("[E_NAME]"), 1, run.stderr)
+        self.assertEqual(run.stderr.count("[E_NAME]"), 0, run.stderr)
         self.assertNotIn("PRIVATE-", run.stdout + run.stderr)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")

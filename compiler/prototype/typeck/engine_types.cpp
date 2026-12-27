@@ -264,6 +264,7 @@ bool is_storable_element(const Type& type) {
         return false;
     }
     if (leaf.kind == Kind::Phi) return !leaf.element || is_storable_element(*leaf.element);
+    if (leaf.kind == Kind::Secret) return true;
     return true;
 }
 
@@ -291,9 +292,9 @@ bool is_owned(const Type& type) {
     if (leaf.kind == Kind::Ref) {
         return !leaf.is_cell_ref() && !leaf.is_str_ref() && leaf.element && is_owned(*leaf.element);
     }
-    return leaf.owned_text || leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId ||
-        leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
-        is_live_handle(leaf.kind);
+    return leaf.owned_text || leaf.kind == Kind::Phi || leaf.kind == Kind::Secret ||
+        leaf.kind == Kind::PatientId || leaf.kind == Kind::Struct || leaf.kind == Kind::Cell ||
+        leaf.kind == Kind::Closure || is_live_handle(leaf.kind);
 }
 
 namespace {
@@ -307,6 +308,7 @@ bool is_copy_type_impl(const Type& type, std::unordered_set<const StructInfo*>& 
     case Kind::Closure:
     case Kind::Cell:
     case Kind::Phi:
+    case Kind::Secret:
     case Kind::PatientId:
     case Kind::Slice:
         return false;
@@ -498,6 +500,70 @@ Type phi_inner(const Type& phi) {
     return simple_type(Kind::Text);
 }
 
+Type secret_type(Type inner) {
+    Type t;
+    t.kind = Kind::Secret;
+    t.element = std::make_shared<const Type>(std::move(inner));
+    return t;
+}
+
+Type secret_inner(const Type& secret) {
+    const Type& r = secret.referent();
+    if (r.element) return *r.element;
+    return simple_type(Kind::Text);
+}
+
+bool is_allowed_secret_payload(const Type& inner) {
+    if (inner.is_borrowed() || inner.quantity) return false;
+    if (inner.kind == Kind::Text || inner.kind == Kind::Bytes) return true;
+    if (is_signed_integer(inner.kind) || is_unsigned_integer(inner.kind)) return true;
+    if (inner.kind == Kind::Array && inner.element && inner.element->kind == Kind::UInt8 &&
+        !inner.element->quantity && inner.length >= 0) {
+        return true;
+    }
+    return false;
+}
+
+namespace {
+
+bool contains_secret_impl(const Type& t, std::unordered_set<const StructInfo*>& seen) {
+    const Type& r = leaf_type(t).referent();
+    if (r.kind == Kind::Secret) return true;
+    if ((r.kind == Kind::Phi || r.kind == Kind::RawPtr || r.kind == Kind::Slice ||
+         r.kind == Kind::Cell || r.kind == Kind::Channel) && r.element) {
+        return contains_secret_impl(*r.element, seen);
+    }
+    if (r.kind == Kind::Struct && r.structure) {
+        const StructInfo* s = r.structure;
+        if (!seen.insert(s).second) return false;
+        for (const Type& f : s->fields) {
+            if (contains_secret_impl(f, seen)) return true;
+        }
+        for (const auto& v : s->variants) {
+            for (const Type& f : v.fields) {
+                if (contains_secret_impl(f, seen)) return true;
+            }
+        }
+        if (const Type* elem = s->vector_element()) {
+            if (contains_secret_impl(*elem, seen)) return true;
+        }
+        if (const Type* payload = s->sync_payload()) {
+            if (contains_secret_impl(*payload, seen)) return true;
+        }
+        if (const Type* aliased = s->aliased_type()) {
+            if (contains_secret_impl(*aliased, seen)) return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+bool contains_secret(const Type& type) {
+    std::unordered_set<const StructInfo*> seen;
+    return contains_secret_impl(type, seen);
+}
+
 Type void_type() { return Type{}; }
 
 Type number_type(Unit unit, bool quantity) {
@@ -653,6 +719,12 @@ bool same_type(const Type& a, const Type& b) {
         return same_type(ia, ib) && leaf_type(ia).quantity == leaf_type(ib).quantity &&
             leaf_type(ia).owned_text == leaf_type(ib).owned_text;
     }
+    case Kind::Secret: {
+        const Type ia = secret_inner(a);
+        const Type ib = secret_inner(b);
+        return same_type(ia, ib) && leaf_type(ia).quantity == leaf_type(ib).quantity &&
+            leaf_type(ia).owned_text == leaf_type(ib).owned_text;
+    }
     case Kind::Channel: {
         const Type ea = channel_element(a);
         const Type eb = channel_element(b);
@@ -753,7 +825,7 @@ bool is_protected(const Type& t) {
     if ((leaf.kind == Kind::Cell || leaf.kind == Kind::Channel) && leaf.element)
         return is_protected(*leaf.element);
     if (leaf.kind == Kind::Struct) return leaf.structure->protected_fields;
-    return leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId;
+    return leaf.kind == Kind::Phi || leaf.kind == Kind::Secret || leaf.kind == Kind::PatientId;
 }
 
 std::string frame_name(const Frame& frame) {
@@ -853,6 +925,8 @@ std::string type_text(const Type& t) {
         return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">";
     case Kind::Phi:
         return "Phi<" + (t.element ? payload_spelling(*t.element) : std::string("str")) + ">";
+    case Kind::Secret:
+        return "Secret<" + payload_spelling(secret_inner(t)) + ">";
     case Kind::RawPtr:
         return std::string(t.is_mutable_ptr() ? "*mut " : "*const ") +
             (t.element ? type_text(*t.element) : std::string("void"));
@@ -974,6 +1048,10 @@ TypeExpr type_expr_from_type(const Type& t, Position pos) {
     case Kind::Phi: {
         TypeExpr inner = t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::named(pos, "str");
         return TypeExpr::generic(pos, "Phi", {std::move(inner)});
+    }
+    case Kind::Secret: {
+        TypeExpr inner = type_expr_from_type(secret_inner(t), pos);
+        return TypeExpr::generic(pos, "Secret", {std::move(inner)});
     }
     case Kind::PatientId:
         return TypeExpr::named(pos, "PatientId");
@@ -1561,6 +1639,8 @@ TypeId TypeInterner::intern_type(const Type& type) {
     }
     case Kind::Phi:
         return builtin_wrapper(BuiltinWrapperKind::Phi, {intern_type(engine_detail::phi_inner(type))});
+    case Kind::Secret:
+        return builtin_wrapper(BuiltinWrapperKind::Secret, {intern_type(engine_detail::secret_inner(type))});
     case Kind::Channel:
         return builtin_wrapper(BuiltinWrapperKind::Channel, {intern_type(engine_detail::channel_element(type))});
     case Kind::Cell:

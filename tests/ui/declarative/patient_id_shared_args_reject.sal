@@ -17,6 +17,6 @@ fn c13(id: &PatientId) { let text = f"{id}"; } // expect-error: E_BORROW shared 
 fn c14(id: PatientId) { io::println(id); } // expect-error: E_PHI protected
 fn c15(id: PatientId) { let text = f"{id}"; } // expect-error: E_PHI protected
 async fn c16(id: &PatientId) -> PatientId { id } // expect-error: E_BORROW shared PatientId parameter
-fn c17(id: PatientId) { observe(&id, 0); let _ = PatientId::new("synthetic"); } // expect-error: E_NAME PatientId::new
+fn c17(id: PatientId) { observe(&id, 0); let _ = PatientId::unknown("synthetic"); } // expect-error: E_NAME PatientId::unknown
 
 fn main() {}

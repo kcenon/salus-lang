@@ -13,6 +13,15 @@ extern "C" {
     fn salus_rt_crypto_aead_open_str_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, sealed_hex: str, sealed_len: i64) -> str;
     fn salus_rt_crypto_aead_seal_bytes_hex_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, pt_hex: str, pt_hex_len: i64) -> str;
     fn salus_rt_crypto_aead_open_bytes_hex_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, sealed_hex: str, sealed_len: i64) -> str;
+    fn salus_rt_crypto_hmac_blake2b_secret(key: &Secret<str>, data: str, data_len: i64) -> str;
+    fn salus_rt_crypto_hmac_blake2b_bytes_secret(key: &Secret<Bytes>, data: str, data_len: i64) -> str;
+    fn salus_rt_crypto_hmac_sha256_secret(key: &Secret<str>, data: str, data_len: i64) -> str;
+    fn salus_rt_crypto_hmac_sha256_bytes_secret(key: &Secret<Bytes>, data: str, data_len: i64) -> str;
+    fn salus_rt_crypto_aead_seal_hex_secret(key_hex: &Secret<str>, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, pt: str, pt_len: i64) -> str;
+    fn salus_rt_crypto_aead_open_str_secret(key_hex: &Secret<str>, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, sealed_hex: str, sealed_len: i64) -> str;
+    fn salus_rt_crypto_aead_seal_bytes_hex_secret(key_hex: &Secret<str>, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, pt_hex: str, pt_hex_len: i64) -> str;
+    fn salus_rt_crypto_aead_open_bytes_hex_secret(key_hex: &Secret<str>, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, sealed_hex: str, sealed_len: i64) -> str;
+    fn salus_rt_crypto_pseudonymize_pid_secret(key: &Secret<str>, pid: &PatientId) -> str;
 }
 
 /// Computes the 256-bit (64 lowercase hex chars) BLAKE2b digest of `data` (binary/NUL-safe).
@@ -195,4 +204,134 @@ export fn aead_open_bytes_hex(key_hex: str, nonce_hex: str, ad: str, sealed_hex:
     let sl: i64 = text::byte_len(sealed_hex) as i64;
     let raw: str = call_aead_open_bytes_hex(key_hex, kl, nonce_hex, nl, ad, al, sealed_hex, sl);
     split_aead_status(raw)
+}
+
+/// Computes a 256-bit keyed BLAKE2b MAC using a pinned `Secret<str>` key whose FFI staging buffer is wiped immediately on return (CL-43).
+#[req("REQ-STD-CRYPTO")]
+export fn keyed_blake2b_hex_secret(key: &Secret<str>, data: str) -> str {
+    let dl: i64 = text::byte_len(data) as i64;
+    #[safety("salus_rt_crypto_hmac_blake2b_secret marshals key through salus_secret_cstr_alloc and wipes immediately via salus_secret_cstr_free")]
+    unsafe {
+        salus_rt_crypto_hmac_blake2b_secret(key, data, dl)
+    }
+}
+
+/// Computes a 256-bit keyed BLAKE2b MAC using a pinned binary `Secret<Bytes>` key (CL-43).
+#[req("REQ-STD-CRYPTO")]
+export fn keyed_blake2b_bytes_secret(key: &Secret<Bytes>, data: str) -> str {
+    let dl: i64 = text::byte_len(data) as i64;
+    #[safety("salus_rt_crypto_hmac_blake2b_bytes_secret marshals key through salus_secret_cstr_alloc and wipes immediately via salus_secret_cstr_free")]
+    unsafe {
+        salus_rt_crypto_hmac_blake2b_bytes_secret(key, data, dl)
+    }
+}
+
+/// Computes RFC 2104 HMAC-SHA256 using a pinned `Secret<str>` key whose FFI staging buffer is wiped immediately on return (CL-43).
+#[req("REQ-STD-CRYPTO")]
+export fn hmac_sha256_hex_secret(key: &Secret<str>, data: str) -> str {
+    let dl: i64 = text::byte_len(data) as i64;
+    #[safety("salus_rt_crypto_hmac_sha256_secret marshals key through salus_secret_cstr_alloc and wipes immediately via salus_secret_cstr_free")]
+    unsafe {
+        salus_rt_crypto_hmac_sha256_secret(key, data, dl)
+    }
+}
+
+/// Computes RFC 2104 HMAC-SHA256 using a pinned binary `Secret<Bytes>` key (CL-43).
+#[req("REQ-STD-CRYPTO")]
+export fn hmac_sha256_bytes_secret(key: &Secret<Bytes>, data: str) -> str {
+    let dl: i64 = text::byte_len(data) as i64;
+    #[safety("salus_rt_crypto_hmac_sha256_bytes_secret marshals key through salus_secret_cstr_alloc and wipes immediately via salus_secret_cstr_free")]
+    unsafe {
+        salus_rt_crypto_hmac_sha256_bytes_secret(key, data, dl)
+    }
+}
+
+/// Compares two pinned `Secret<str>` values in constant time without revealing bytes (CL-43).
+#[req("REQ-STD-CRYPTO")]
+export fn constant_time_eq_secret(a: &Secret<str>, b: &Secret<str>) -> bool {
+    a.ct_eq(b)
+}
+
+fn call_aead_seal_hex_secret(key_hex: &Secret<str>, nonce_hex: str, nl: i64, ad: str, al: i64, plaintext: str, pl: i64) -> str {
+    #[safety("salus_rt_crypto_aead_seal_hex_secret marshals key_hex through salus_secret_cstr_alloc and wipes immediately via salus_secret_cstr_free")]
+    unsafe {
+        salus_rt_crypto_aead_seal_hex_secret(key_hex, nonce_hex, nl, ad, al, plaintext, pl)
+    }
+}
+
+fn call_aead_open_str_secret(key_hex: &Secret<str>, nonce_hex: str, nl: i64, ad: str, al: i64, sealed_hex: str, sl: i64) -> str {
+    #[safety("salus_rt_crypto_aead_open_str_secret marshals key_hex through salus_secret_cstr_alloc and wipes immediately via salus_secret_cstr_free")]
+    unsafe {
+        salus_rt_crypto_aead_open_str_secret(key_hex, nonce_hex, nl, ad, al, sealed_hex, sl)
+    }
+}
+
+fn call_aead_seal_bytes_hex_secret(key_hex: &Secret<str>, nonce_hex: str, nl: i64, ad: str, al: i64, plaintext_hex: str, phl: i64) -> str {
+    #[safety("salus_rt_crypto_aead_seal_bytes_hex_secret marshals key_hex through salus_secret_cstr_alloc and wipes immediately via salus_secret_cstr_free")]
+    unsafe {
+        salus_rt_crypto_aead_seal_bytes_hex_secret(key_hex, nonce_hex, nl, ad, al, plaintext_hex, phl)
+    }
+}
+
+fn call_aead_open_bytes_hex_secret(key_hex: &Secret<str>, nonce_hex: str, nl: i64, ad: str, al: i64, sealed_hex: str, sl: i64) -> str {
+    #[safety("salus_rt_crypto_aead_open_bytes_hex_secret marshals key_hex through salus_secret_cstr_alloc and wipes immediately via salus_secret_cstr_free")]
+    unsafe {
+        salus_rt_crypto_aead_open_bytes_hex_secret(key_hex, nonce_hex, nl, ad, al, sealed_hex, sl)
+    }
+}
+
+/// Seals UTF-8 plaintext with XChaCha20-Poly1305 using a pinned `Secret<str>` hex key wiped immediately after the FFI call (CL-43).
+#[req("REQ-STD-CRYPTO")]
+export fn aead_seal_hex_secret(key_hex: &Secret<str>, nonce_hex: str, ad: str, plaintext: str) -> Result<str, CryptoError> {
+    let nl: i64 = text::byte_len(nonce_hex) as i64;
+    let al: i64 = text::byte_len(ad) as i64;
+    let pl: i64 = text::byte_len(plaintext) as i64;
+    let out: str = call_aead_seal_hex_secret(key_hex, nonce_hex, nl, ad, al, plaintext, pl);
+    if text::byte_len(out) == 0 {
+        return Err(CryptoError { message: "invalid_key_or_nonce" });
+    }
+    Ok(out)
+}
+
+/// Verifies and decrypts XChaCha20-Poly1305 ciphertext using a pinned `Secret<str>` hex key wiped immediately after the FFI call (CL-43).
+#[req("REQ-STD-CRYPTO")]
+export fn aead_open_str_secret(key_hex: &Secret<str>, nonce_hex: str, ad: str, sealed_hex: str) -> Result<str, CryptoError> {
+    let nl: i64 = text::byte_len(nonce_hex) as i64;
+    let al: i64 = text::byte_len(ad) as i64;
+    let sl: i64 = text::byte_len(sealed_hex) as i64;
+    let raw: str = call_aead_open_str_secret(key_hex, nonce_hex, nl, ad, al, sealed_hex, sl);
+    split_aead_status(raw)
+}
+
+/// Seals hex-encoded binary plaintext with XChaCha20-Poly1305 using a pinned `Secret<str>` hex key (CL-43).
+#[req("REQ-STD-CRYPTO")]
+export fn aead_seal_bytes_hex_secret(key_hex: &Secret<str>, nonce_hex: str, ad: str, plaintext_hex: str) -> Result<str, CryptoError> {
+    let nl: i64 = text::byte_len(nonce_hex) as i64;
+    let al: i64 = text::byte_len(ad) as i64;
+    let phl: i64 = text::byte_len(plaintext_hex) as i64;
+    let out: str = call_aead_seal_bytes_hex_secret(key_hex, nonce_hex, nl, ad, al, plaintext_hex, phl);
+    if text::byte_len(out) == 0 {
+        return Err(CryptoError { message: "invalid_input" });
+    }
+    Ok(out)
+}
+
+/// Verifies and decrypts XChaCha20-Poly1305 hex-encoded binary plaintext using a pinned `Secret<str>` hex key (CL-43).
+#[req("REQ-STD-CRYPTO")]
+export fn aead_open_bytes_hex_secret(key_hex: &Secret<str>, nonce_hex: str, ad: str, sealed_hex: str) -> Result<str, CryptoError> {
+    let nl: i64 = text::byte_len(nonce_hex) as i64;
+    let al: i64 = text::byte_len(ad) as i64;
+    let sl: i64 = text::byte_len(sealed_hex) as i64;
+    let raw: str = call_aead_open_bytes_hex_secret(key_hex, nonce_hex, nl, ad, al, sealed_hex, sl);
+    split_aead_status(raw)
+}
+
+/// Computes a domain-separated HMAC-SHA256 pseudonym (`salus-pid-v1:`) for a `PatientId` without revealing PHI (CL-04, CL-43).
+/// Returns an empty string when `pid` is empty.
+#[req("REQ-STD-CRYPTO")]
+export fn pseudonymize_patient_id(key: &Secret<str>, pid: &PatientId) -> str {
+    #[safety("salus_rt_crypto_pseudonymize_pid_secret marshals key and PatientId through salus_secret_cstr_alloc and wipes immediately via salus_secret_cstr_free")]
+    unsafe {
+        salus_rt_crypto_pseudonymize_pid_secret(key, pid)
+    }
 }

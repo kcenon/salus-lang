@@ -346,14 +346,142 @@ Type Checker::check_call(const Expr& e, const Scope& scope, const Type* expect) 
         return *res;
     if (const auto res = check_wrapper_new("RwLock", Builtin::RwLockNew, &is_rwlock, &sync_payload, &Checker::rwlock_type, true))
         return *res;
-    const auto is_user_box_declared = [&]() {
-        if (local_types_ && local_types_->find("Box") != nullptr) return true;
-        if (analysis_.structures.contains(scoped_name(e.pos.file, "Box"))) return true;
-        return selected_type("Box", e.pos) != nullptr;
+    const auto is_user_type_declared = [&](std::string_view type_name) {
+        const std::string name_str(type_name);
+        if (local_types_ && local_types_->find(name_str) != nullptr) return true;
+        if (analysis_.structures.contains(scoped_name(e.pos.file, name_str))) return true;
+        return selected_type(name_str, e.pos) != nullptr;
     };
-    if (!is_user_box_declared()) {
+    if (!is_user_type_declared("Box")) {
         if (const auto res = check_wrapper_new("Box", Builtin::BoxNew, &is_box, arc_expected_payload, &Checker::box_type, false))
             return *res;
+    }
+    const bool is_secret_explicit = !owner && e.path_generic &&
+        e.path_generic->base == "Secret" && e.path_generic->rest == "::new" &&
+        !imported_module("Secret", path, e.pos) && !is_user_type_declared("Secret");
+    if ((is_secret_explicit || (path == "Secret::new" && !owner && !imported_module("Secret", path, e.pos) &&
+                                !is_user_type_declared("Secret")))) {
+        if (in_phi_map_)
+            fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot create Secret [CL-72]");
+        if (in_contract_)
+            fail(e.pos, "E_TYPE", "a contract predicate cannot create Secret");
+        require_arity(e, path, 1, e.args.size());
+        const Expr& arg = e.args.front();
+        std::optional<Type> explicit_t;
+        if (is_secret_explicit) {
+            if (e.path_generic->args.size() != 1)
+                fail(e.pos, "E_TYPE", "Secret expects one type argument");
+            const TypeExpr& aexpr = e.path_generic->args[0];
+            Type inner = ((aexpr.kind == TypeExpr::Kind::Named && aexpr.base == "str") || aexpr.is_str_ref())
+                ? simple_type(Kind::Text)
+                : resolve_type(aexpr, e.pos);
+            if (inner.is_owned_text()) inner = simple_type(Kind::Text);
+            if (!is_allowed_secret_payload(inner)) {
+                fail(e.pos, "E_TYPE",
+                     "Secret<T> supports str, Bytes, integer scalars, and [u8; N], got `" + type_text(inner) + "`");
+            }
+            explicit_t = std::move(inner);
+        }
+        std::optional<Type> expected_inner;
+        if (explicit_t) {
+            expected_inner = *explicit_t;
+        } else if (expect && expect->kind == Kind::Secret) {
+            expected_inner = secret_inner(*expect);
+        }
+        Type actual = expected_inner ? check_expected(arg, scope, *expected_inner) : check_expr(arg, scope);
+        actual = materialize_default(actual, arg.pos);
+        if (actual.kind == Kind::Never) return record(e, actual);
+        if (actual.is_borrowed_value())
+            fail(arg.pos, "E_BORROW", "Secret::new needs an owned value or str");
+        if (is_protected(actual)) {
+            fail(arg.pos, "E_PHI", "Secret::new cannot wrap protected `" + type_text(actual) + "` [CL-43]");
+        }
+        if (expected_inner) {
+            require_assignable(*expected_inner, actual, arg.pos, "Secret payload");
+        }
+        Type payload = expected_inner ? *expected_inner : actual;
+        if (payload.is_owned_text() || payload.is_str_ref()) payload = simple_type(Kind::Text);
+        if (!is_allowed_secret_payload(payload)) {
+            fail(arg.pos, "E_TYPE",
+                 "Secret<T> supports str, Bytes, integer scalars, and [u8; N], got `" + type_text(payload) + "`");
+        }
+        info.builtin = Builtin::SecretNew;
+        info.type = secret_type(std::move(payload));
+        note_drops(info.type, e.pos);
+        return record(e, std::move(info));
+    }
+    if (!owner && !imported_module("PatientId", path, e.pos) && !is_user_type_declared("PatientId")) {
+        if (path == "PatientId::new") {
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot call `PatientId::new`");
+            require_arity(e, path, 1, e.args.size());
+            const Type actual = check_expected(e.args[0], scope, simple_type(Kind::Text));
+            if (actual.kind == Kind::Never) return record(e, actual);
+            require_assignable(simple_type(Kind::Text), actual, e.args[0].pos, "argument of `PatientId::new`");
+            info.builtin = Builtin::PatientIdNew;
+            info.type = simple_type(Kind::PatientId);
+            note_drops(info.type, e.pos);
+            return record(e, std::move(info));
+        }
+        if (path == "PatientId::from_phi") {
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot call `PatientId::from_phi`");
+            require_arity(e, path, 1, e.args.size());
+            const Type actual = check_shared_structure_argument(e.args[0], scope);
+            if (actual.kind == Kind::Never) return record(e, actual);
+            const Type expected_phi = ref_type(simple_type(Kind::Phi), Mutability::Shared);
+            require_assignable(expected_phi, actual, e.args[0].pos, "argument of `PatientId::from_phi`");
+            info.builtin = Builtin::PatientIdFromPhi;
+            info.type = simple_type(Kind::PatientId);
+            note_drops(info.type, e.pos);
+            return record(e, std::move(info));
+        }
+    }
+    if (!owner && !imported_module("Phi", path, e.pos)) {
+        const bool is_agg_count = path == "Phi::aggregate_count" ||
+            (e.path_generic && e.path_generic->base == "Phi" && e.path_generic->rest == "::aggregate_count");
+        const bool is_agg_sum = path == "Phi::aggregate_sum_i32";
+        if (is_agg_count || is_agg_sum) {
+            if (in_phi_map_)
+                fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot call `" + path + "` [CL-72]");
+            if (in_contract_)
+                fail(e.pos, "E_TYPE", "a contract predicate cannot call `" + path + "`");
+            require_arity(e, path, 2, e.args.size());
+            std::optional<Type> explicit_elem;
+            if (is_agg_count && e.path_generic) {
+                if (e.path_generic->args.size() != 1)
+                    fail(e.pos, "E_TYPE", "`Phi::aggregate_count` expects one type argument");
+                explicit_elem = resolve_type(e.path_generic->args[0], e.pos);
+            }
+            const Expr& slice_arg = e.args[0];
+            std::optional<Type> slice_expect;
+            if (is_agg_sum) {
+                slice_expect = slice_type(phi_type(simple_type(Kind::Int32)), false);
+            } else if (explicit_elem) {
+                slice_expect = slice_type(phi_type(*explicit_elem), false);
+            }
+            const Type cohort = slice_expect ? check_expected(slice_arg, scope, *slice_expect)
+                                             : check_expr(slice_arg, scope);
+            const Type i32_t = simple_type(Kind::Int32);
+            const Type min_t = check_expected(e.args[1], scope, i32_t);
+            if (cohort.kind == Kind::Never || min_t.kind == Kind::Never) return record(e, simple_type(Kind::Never));
+            if (cohort.kind != Kind::Slice || !cohort.element || cohort.element->kind != Kind::Phi) {
+                fail(slice_arg.pos, "E_TYPE",
+                     "`" + path + "` requires a `&[Phi<T>]` slice argument, got `" + display_type(cohort) + "`");
+            }
+            if (is_agg_sum) {
+                const Type inner = phi_inner(*cohort.element);
+                if (inner.kind != Kind::Int32 || inner.quantity) {
+                    fail(slice_arg.pos, "E_TYPE",
+                         "`Phi::aggregate_sum_i32` requires `&[Phi<i32>]`, got `" + display_type(cohort) + "`");
+                }
+            } else if (explicit_elem) {
+                require_assignable(phi_type(*explicit_elem), *cohort.element, slice_arg.pos,
+                                   "slice element of `Phi::aggregate_count`");
+            }
+            require_assignable(i32_t, min_t, e.args[1].pos, "minimum cohort size of `" + path + "`");
+            info.builtin = is_agg_sum ? Builtin::PhiAggregateSumI32 : Builtin::PhiAggregateCount;
+            info.type = struct_type(option_type(i32_t, e.pos));
+            return record(e, std::move(info));
+        }
     }
 
     if (path == "u8::try_from" && !imported_module("u8", path, e.pos)) {
@@ -795,6 +923,8 @@ Type Checker::check_call(const Expr& e, const Scope& scope, const Type* expect) 
             Type target = resolve_type(arg_expr, e.pos);
             if (target.kind == Kind::Void) fail(e.pos, "E_TYPE", "Phi<T> cannot wrap void");
             if (target.kind == Kind::Phi) fail(e.pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+            if (contains_secret(target))
+                fail(e.pos, "E_PHI", "Phi<T> cannot wrap Secret<T>; keep secrets inside Secret<T> [CL-43]");
             if (target.is_borrowed_value())
                 fail(e.pos, "E_TYPE", "Phi<T> cannot wrap a borrowed or slice type");
             check_protect_constructor(e, path, scope, &target);
@@ -1922,11 +2052,94 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         info.type = recv_val;
         return record(e, std::move(info));
     }
+    if (recv_val.kind == Kind::Secret) {
+        if (e.method_type_argument) {
+            fail(e.method_type_argument->pos, "E_TYPE",
+                 "method `." + name + "()` on `" + type_text(recv_val) + "` does not take a type argument");
+        }
+        if (name == "ct_eq") {
+            require_arity(e, ".ct_eq", 1, e.args.size() - 1);
+            const Type other = check_shared_structure_argument(e.args[1], scope);
+            if (other.kind == Kind::Never) return record(e, other);
+            require_assignable(ref_type(recv_val, Mutability::Shared), other, e.args[1].pos,
+                               "argument of `.ct_eq()`");
+            ExprInfo info;
+            info.method = Method::SecretCtEq;
+            info.type = simple_type(Kind::Bool);
+            return record(e, std::move(info));
+        }
+        if (name == "byte_len") {
+            require_arity(e, ".byte_len", 0, e.args.size() - 1);
+            ExprInfo info;
+            info.method = Method::SecretByteLen;
+            info.type = simple_type(Kind::Int32);
+            return record(e, std::move(info));
+        }
+        if (name == "is_empty") {
+            require_arity(e, ".is_empty", 0, e.args.size() - 1);
+            ExprInfo info;
+            info.method = Method::SecretIsEmpty;
+            info.type = simple_type(Kind::Bool);
+            return record(e, std::move(info));
+        }
+        if (name == "try_mlock") {
+            if (in_phi_map_)
+                fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot call `.try_mlock()` [CL-72]");
+            if (in_contract_)
+                fail(e.pos, "E_TYPE", "a contract predicate cannot call `.try_mlock()`");
+            require_arity(e, ".try_mlock", 0, e.args.size() - 1);
+            ExprInfo info;
+            info.method = Method::SecretTryMlock;
+            info.type = simple_type(Kind::Bool);
+            return record(e, std::move(info));
+        }
+        if (name == "clone") {
+            fail(e.pos, "E_PHI", "Secret<T> cannot be cloned [CL-43]");
+        }
+        if (name == "reveal" || name == "map") {
+            fail(e.pos, "E_PHI",
+                 type_text(recv_val) + " cannot be revealed or mapped as plaintext [CL-43]");
+        }
+        fail(e.pos, "E_PHI",
+             type_text(recv_val) + " has no method `." + name +
+                 "()`; pinned secrets only support `.ct_eq(&other)`, `.byte_len()`, `.is_empty()`, and `.try_mlock()` [CL-43]");
+    }
     if (recv_val.kind == Kind::PatientId && name == "clone") {
         require_arity(e, ".clone", 0, e.args.size() - 1);
         ExprInfo info;
         info.method = Method::Clone;
         info.type = simple_type(Kind::PatientId);
+        return record(e, std::move(info));
+    }
+    if (recv_val.kind == Kind::PatientId && name == "matches") {
+        if (e.method_type_argument)
+            fail(e.method_type_argument->pos, "E_TYPE", "method `.matches()` does not take a type argument");
+        require_arity(e, ".matches", 1, e.args.size() - 1);
+        const Type other = check_shared_structure_argument(e.args[1], scope);
+        if (other.kind == Kind::Never) return record(e, other);
+        require_assignable(ref_type(simple_type(Kind::PatientId), Mutability::Shared), other, e.args[1].pos,
+                           "argument of `.matches()`");
+        ExprInfo info;
+        info.method = Method::PatientIdMatches;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
+    }
+    if (recv_val.kind == Kind::PatientId && name == "is_empty") {
+        if (e.method_type_argument)
+            fail(e.method_type_argument->pos, "E_TYPE", "method `.is_empty()` does not take a type argument");
+        require_arity(e, ".is_empty", 0, e.args.size() - 1);
+        ExprInfo info;
+        info.method = Method::PatientIdIsEmpty;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
+    }
+    if (is_terminology_code(recv_val.kind) && name == "as_str") {
+        if (e.method_type_argument)
+            fail(e.method_type_argument->pos, "E_TYPE", "method `.as_str()` does not take a type argument");
+        require_arity(e, ".as_str", 0, e.args.size() - 1);
+        ExprInfo info;
+        info.method = Method::CodeAsStr;
+        info.type = simple_type(Kind::Text);
         return record(e, std::move(info));
     }
     if (recv_val.kind == Kind::Phi && receiver.is_borrowed_value() && (name == "reveal" || name == "map")) {
@@ -2146,6 +2359,8 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             fail(argument.pos, "E_TYPE", "Phi.map closure must return a value");
         if (out_inner.kind == Kind::Phi)
             fail(argument.pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+        if (contains_secret(out_inner))
+            fail(argument.pos, "E_PHI", "Phi.map closure cannot wrap Secret<T> inside Phi [CL-43]");
         if (leaf_type(out_inner).kind == Kind::Closure)
             fail(argument.pos, "E_TYPE", "Phi.map closure cannot return a closure");
         ExprInfo closure_info;
@@ -2267,6 +2482,9 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
 
 void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context,
                                     std::unordered_set<const StructInfo*>* seen) {
+    if (t.kind == Kind::Secret || contains_secret(t)) {
+        fail(pos, "E_PHI", "cannot clone `" + type_text(t) + "` because `Secret<T>` is non-cloneable [CL-43]");
+    }
     if (t.kind == Kind::PatientId) return;
     if (t.kind == Kind::Phi) {
         check_cloneable_type(phi_inner(t), pos, true, seen);

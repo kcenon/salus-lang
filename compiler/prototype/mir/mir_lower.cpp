@@ -18,7 +18,8 @@ bool uses_borrowed_struct_mir(const detail::Type& ref_ty) {
            ref_ty.element &&
            (ref_ty.element->kind == detail::Kind::Struct ||
             ref_ty.element->kind == detail::Kind::Closure ||
-            ref_ty.element->kind == detail::Kind::PatientId) &&
+            ref_ty.element->kind == detail::Kind::PatientId ||
+            ref_ty.element->kind == detail::Kind::Secret) &&
            !(ref_ty.is_mut() && ref_ty.element->structure &&
              (ref_ty.element->structure->is_arc() || ref_ty.element->structure->is_box()));
 }
@@ -57,6 +58,8 @@ public:
         if (added) module_.refs.push_back(RefShape{elem, is_mut});
         return {Type::Ref, it->second};
     }
+
+    Type ref_element(Type ref_t) const { return module_.refs.at(ref_t.shape).element; }
 
     Type lower(const detail::Type& type, Position pos) {
         ++depth_;
@@ -229,6 +232,17 @@ private:
             if (added) {
                 StructShape shape;
                 shape.opaque_resource = true;
+                module_.structures.push_back(std::move(shape));
+            }
+            return {Type::Struct, it->second};
+        }
+        case Kind::Secret: {
+            const auto [it, added] = resources_.try_emplace(type.kind, module_.structures.size());
+            if (added) {
+                StructShape shape;
+                shape.name = "Secret";
+                shape.opaque_resource = true;
+                shape.is_secret = true;
                 module_.structures.push_back(std::move(shape));
             }
             return {Type::Struct, it->second};
@@ -1002,8 +1016,14 @@ private:
         fn_.code[append(Op::Binary, e.pos, more, {index, end})].text = "<";
         const Index test = append(Op::Branch, e.pos, none, {more});
         fn_.code[test].target = fn_.code.size();
-        const Index item = slot(element, true);
-        append(Op::VecElement, e.pos, item, {vector, index});
+        const Type raw_elem = element.kind == Type::Ref ? types_.ref_element(element) : element;
+        const Index raw_item = slot(raw_elem, true);
+        append(Op::VecElement, e.pos, raw_item, {vector, index});
+        Index item = raw_item;
+        if (element.kind == Type::Ref) {
+            item = slot(element, true);
+            append(Op::RefAddress, e.pos, item, {raw_item});
+        }
         const Index kept = slot(Type::Bool);
         auto& call = fn_.code[append(Op::Call, e.pos, kept, {item})];
         call.target = ids_.at(&predicate);
@@ -1016,7 +1036,7 @@ private:
         const Index advance = append(Op::Jump, e.pos);
         fn_.code[choose].otherwise = fn_.code.size();
         const Index mark = active_.size();
-        const Index removed = types_.owns(element) ? slot(element) : none;
+        const Index removed = types_.owns(raw_elem) ? slot(raw_elem) : none;
         append(Op::VecRetainReject, e.pos, removed, {vector, index});
         close(mark, e.pos);
 
@@ -1241,7 +1261,8 @@ private:
         if (cur->kind == detail::Kind::Ref) {
             return !cur->is_cell_ref() && !cur->is_str_ref() && cur->element && is_owned_detail(*cur->element);
         }
-        return cur->owned_text || cur->kind == detail::Kind::Phi || cur->kind == detail::Kind::PatientId ||
+        return cur->owned_text || cur->kind == detail::Kind::Phi || cur->kind == detail::Kind::Secret ||
+               cur->kind == detail::Kind::PatientId ||
                cur->kind == detail::Kind::Struct || cur->kind == detail::Kind::Cell ||
                cur->kind == detail::Kind::Closure || cur->kind == detail::Kind::Bytes ||
                cur->kind == detail::Kind::TcpListener || cur->kind == detail::Kind::TcpStream ||
@@ -2311,15 +2332,25 @@ private:
             if (info.variant && &p != &patterns.back()) test_variant(subject, tag, p, misses);
             for (Index i = 0; i < slots.size(); ++i) {
                 const Index dst = slots[i];
-                const bool move = !guard && types_.owns(fn_.slots.at(dst));
+                const Type dst_t = fn_.slots.at(dst);
+                const bool move = !guard && types_.owns(dst_t);
                 const auto& path = info.bindings[i].path;
                 Index parent = subject;
                 for (std::size_t depth = 0; depth + 1 < path.size(); ++depth)
                     parent = borrowed_payload(parent, path[depth], p.pos);
                 const auto& leaf = path.back();
-                auto& load = fn_.code[append(move ? Op::TakeField : Op::Field, p.pos, dst, {parent})];
-                load.target = leaf.slot();
-                if (leaf.variant) load.integer = leaf.variant->tag;
+                if (dst_t.kind == Type::Ref && !info.bindings[i].type.is_mut()) {
+                    const Type elem_t = types_.ref_element(dst_t);
+                    const Index val_slot = slot(elem_t, true);
+                    auto& load = fn_.code[append(Op::Field, p.pos, val_slot, {parent})];
+                    load.target = leaf.slot();
+                    if (leaf.variant) load.integer = leaf.variant->tag;
+                    append(Op::RefAddress, p.pos, dst, {val_slot});
+                } else {
+                    auto& load = fn_.code[append(move ? Op::TakeField : Op::Field, p.pos, dst, {parent})];
+                    load.target = leaf.slot();
+                    if (leaf.variant) load.integer = leaf.variant->tag;
+                }
             }
             if (!misses.empty()) {
                 exits.push_back(append(Op::Jump, p.pos));
@@ -3505,6 +3536,80 @@ private:
         if (meta.method == detail::Method::VecAll) return vector_quantifier(e, scope, meta, false);
         if (meta.method == detail::Method::CheckedConvert || meta.method == detail::Method::RoundConvert)
             return integer_unit_convert(e, scope, type, meta);
+        if (meta.method == detail::Method::SecretIsEmpty) {
+            const Index recv = lower_method_receiver(e, scope, true);
+            if (!live_) return none;
+            const Index len = slot(Type::I32);
+            append(Op::SecretByteLen, e.pos, len, {recv});
+            const Index zero = integer(Type::I32, 0, e.pos);
+            const Index out = slot(Type::Bool);
+            fn_.code[append(Op::Binary, e.pos, out, {len, zero})].text = "==";
+            return out;
+        }
+        if (e.kind == K::Call && meta.builtin == B::PatientIdFromPhi) {
+            Index phi = expression(e.args[0], scope, true);
+            if (!live_) return none;
+            if (fn_.slots.at(phi).kind == Type::Ref) {
+                const Index unwrapped = slot(Type::Phi);
+                append(Op::RefRead, e.pos, unwrapped, {phi});
+                phi = unwrapped;
+            }
+            const Index out = slot(Type::PatientId);
+            append(Op::PatientIdNew, e.pos, out, {phi});
+            return out;
+        }
+        if (e.kind == K::Call && (meta.builtin == B::PhiAggregateCount || meta.builtin == B::PhiAggregateSumI32)) {
+            const bool is_sum = meta.builtin == B::PhiAggregateSumI32;
+            const Index slice = expression(e.args[0], scope, true);
+            if (!live_) return none;
+            const Index min_cohort = expression(e.args[1], scope);
+            if (!live_) return none;
+            const Index result = slot(type);
+            const Index len = slot(Type::I32);
+            append(Op::SliceLen, e.pos, len, {slice});
+            const Index zero = integer(Type::I32, 0, e.pos);
+            const Index ok_min = compare_branch(min_cohort, zero, e.pos, ">");
+            fn_.code[ok_min].target = fn_.code.size();
+            const Index ok_len = compare_branch(len, min_cohort, e.pos, ">=");
+            fn_.code[ok_len].target = fn_.code.size();
+            const Index ok_mark = active_.size();
+            Index value_slot = len;
+            if (is_sum) {
+                const Index acc = slot(Type::I32);
+                const Index idx = slot(Type::I32);
+                const Index one = integer(Type::I32, 1, e.pos);
+                copy(acc, zero, e.pos);
+                copy(idx, zero, e.pos);
+                const Index head = fn_.code.size();
+                const Index loop_br = compare_branch(idx, len, e.pos, "<");
+                fn_.code[loop_br].target = fn_.code.size();
+                const Index elem = slot(Type::I32);
+                append(Op::SliceIndex, e.pos, elem, {slice, idx});
+                const Index next_acc = slot(Type::I32);
+                fn_.code[append(Op::Binary, e.pos, next_acc, {acc, elem})].text = "+";
+                copy(acc, next_acc, e.pos);
+                const Index next_idx = slot(Type::I32);
+                fn_.code[append(Op::Binary, e.pos, next_idx, {idx, one})].text = "+";
+                copy(idx, next_idx, e.pos);
+                fn_.code[append(Op::Jump, e.pos)].target = head;
+                fn_.code[loop_br].otherwise = fn_.code.size();
+                value_slot = acc;
+            }
+            const Index some_val = make_variant(type, 0, {value_slot}, e.pos);
+            copy(result, some_val, e.pos);
+            close(ok_mark, e.pos);
+            const Index skip = append(Op::Jump, e.pos);
+            const Index none_at = fn_.code.size();
+            fn_.code[ok_min].otherwise = none_at;
+            fn_.code[ok_len].otherwise = none_at;
+            const Index empty_mark = active_.size();
+            const Index none_val = make_variant(type, 1, {}, e.pos);
+            copy(result, none_val, e.pos);
+            close(empty_mark, e.pos);
+            fn_.code[skip].target = fn_.code.size();
+            live_ = true;
+            return result;
+        }
 
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
@@ -3617,7 +3722,9 @@ private:
         for (Index n = 0; n < e.args.size(); ++n) {
             if (meta.builtin == B::DurationFromSeconds && meta.argument_slot(n) == 1) continue;
             const bool receiver = n == 0 && (projection || borrowed_method);
-            const bool borrowed = n < meta.borrowed_args.size() && meta.borrowed_args[n];
+            const bool borrowed = (n < meta.borrowed_args.size() && meta.borrowed_args[n]) ||
+                (n == 1 && (meta.method == detail::Method::SecretCtEq ||
+                            meta.method == detail::Method::PatientIdMatches));
             const Expr& arg_e = e.args[n];
             const bool call_raw_ptr_ref = e.kind == K::Call &&
                 (meta.builtin == B::PtrFromRef || meta.builtin == B::PtrFromMut);
@@ -3805,6 +3912,12 @@ private:
             case detail::Method::GuardReplace: op = Op::GuardReplace; break;
             case detail::Method::PtrIsNull: op = Op::RawPtrIsNull; break;
             case detail::Method::PtrCast: return args.front();
+            case detail::Method::SecretCtEq: op = Op::SecretCtEq; break;
+            case detail::Method::SecretByteLen: op = Op::SecretByteLen; break;
+            case detail::Method::SecretTryMlock: op = Op::SecretTryMlock; break;
+            case detail::Method::PatientIdMatches: op = Op::PatientIdEq; break;
+            case detail::Method::PatientIdIsEmpty: op = Op::PatientIdIsEmpty; break;
+            case detail::Method::CodeAsStr: return args.front();
             default: unsupported(e.pos, "this method");
             }
         } else {
@@ -3815,6 +3928,8 @@ private:
                 break;
             case B::VecNew: op = Op::MakeStruct; break;
             case B::BoxNew: op = Op::MakeStruct; break;
+            case B::SecretNew: op = Op::SecretNew; break;
+            case B::PatientIdNew: op = Op::PatientIdNew; break;
             case B::PtrFromRef:
             case B::PtrFromMut: op = Op::RawPtrFromRef; break;
             case B::PtrNull:
@@ -3884,6 +3999,7 @@ private:
                                          op == Op::SliceIndex || meta.type.is_borrowed_value());
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::LiveIo) i.integer = static_cast<std::int32_t>(meta.live_op);
+        if (op == Op::SecretNew) i.integer = analysis_.exprs.at(&e.args.front()).type.owned_text ? 1 : 0;
         if (meta.builtin == B::TextParseI32Ok || meta.builtin == B::TextParseI32) i.integer = 3;
         if (meta.builtin == B::TextParseI64Ok || meta.builtin == B::TextParseI64) i.integer = 4;
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;

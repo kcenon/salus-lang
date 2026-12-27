@@ -1477,8 +1477,24 @@ private:
                 recv_cur = &recv_cur->args.front();
             }
             for (std::size_t i = 1; i < e.args.size(); ++i) {
-                expr(e.args[i], Mode::Move);
-                if (state_.live && facts_(e.args[i]).returns_sync_guard) ++sync_guard_call_args_;
+                const bool shared_structure = facts_(e.args[i]).is_borrowed();
+                expr(e.args[i], shared_structure ? Mode::Borrow : Mode::Move);
+                if (!state_.live) break;
+                if (shared_structure) {
+                    const Expr* projection = &e.args[i];
+                    if (projection->kind == K::Unary) projection = &projection->args.front();
+                    std::optional<Place> arg_place;
+                    while (!(arg_place = place_of(*projection)) &&
+                           (projection->kind == K::Field || projection->kind == K::Index)) {
+                        projection = &projection->args.front();
+                    }
+                    if (arg_place) {
+                        structure_call_loans_.push_back({arg_place->var, std::move(arg_place->path), false});
+                    } else {
+                        hold_returned_borrows(*projection, false);
+                    }
+                }
+                if (!shared_structure && facts_(e.args[i]).returns_sync_guard) ++sync_guard_call_args_;
                 if (const auto* ll = lock_loans_of(e.args[i])) {
                     append_lock_loans(lock_call_loans_, *ll);
                 }

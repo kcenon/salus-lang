@@ -2114,6 +2114,25 @@ MIR_CASES = (
          (0, "10:15:true:true:false\n", ""), RUNTIME,
          mir=(("meta.builtin", "BoxNew PtrFromRef PtrFromMut PtrNull PtrNullMut SliceFromRawParts SliceFromRawPartsMut"),
               ("meta.method", "BoxClone PtrCast PtrIsNull"))),
+    Case("OK-mir-phase3-pinned-secret", "힙 고정 Secret<T>·정규화 PatientId·코호트 Phi 집계·Code.as_str를 MIR·네이티브 두 엔진이 실행한다",
+         f"{MIR_BASIS}; tests/prototype/test_phase3_secret_phi_dogfooding.py",
+         "module m;\nfn main() {\n"
+         "    let s1 = Secret::new(\"alpha-key\");\n"
+         "    let s2 = Secret::new(\"alpha-key\");\n"
+         "    let _ = s1.try_mlock();\n"
+         "    let p1 = PatientId::new(\"  MRN-42  \");\n"
+         "    let phi = Phi::new(\"MRN-42\");\n"
+         "    let p2 = PatientId::from_phi(&phi);\n"
+         "    let code = loinc!(\"2345-7\");\n"
+         "    let cohort: [Phi<i32>; 2] = [Phi::new(10), Phi::new(25)];\n"
+         "    let cnt = Phi::aggregate_count(&cohort, 2).unwrap_or(0);\n"
+         "    let total = Phi::aggregate_sum_i32(&cohort, 2).unwrap_or(0);\n"
+         "    io::println(f\"{s1.ct_eq(&s2)}:{s1.byte_len()}:{s1.is_empty()}:{p1.matches(&p2)}:{p1.is_empty()}:{code.as_str()}:{cnt}:{total}\");\n"
+         "}\n",
+         (0, "true:9:false:true:false:2345-7:2:35\n", ""), RUNTIME,
+         mir=(("type.kind", "Secret"),
+              ("meta.builtin", "SecretNew PatientIdNew PatientIdFromPhi PhiAggregateCount PhiAggregateSumI32"),
+              ("meta.method", "SecretCtEq SecretByteLen SecretIsEmpty SecretTryMlock PatientIdMatches PatientIdIsEmpty CodeAsStr"))),
 )
 
 DOCUMENTATION_CASES = (

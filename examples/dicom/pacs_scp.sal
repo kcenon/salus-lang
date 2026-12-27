@@ -19,9 +19,8 @@ fn main() -> i32 {
     let port_file = env::arg(3);
     let min_received = text::parse_i32(env::arg(4));
 
-    var srv: i32 = -1;
-    if mode == "tcp" {
-        srv = dicom::store_scp_start(ae_title, 0, store_dir);
+    let started = if mode == "tcp" {
+        dicom::open_store_scp(ae_title, 0, store_dir)
     } else if mode == "tls" {
         if argc < 8 {
             io::println("pacs-scp-err usage");
@@ -30,25 +29,26 @@ fn main() -> i32 {
         let cert_pem = env::arg(5);
         let key_pem = env::arg(6);
         let ca_pem = env::arg(7);
-        srv = dicom::store_scp_start_tls(ae_title, 0, store_dir, cert_pem, key_pem, ca_pem);
+        dicom::open_store_scp_tls(ae_title, 0, store_dir, cert_pem, key_pem, ca_pem)
     } else {
         io::println("pacs-scp-err bad-mode");
         return 2;
-    }
+    };
 
-    if srv <= 0 {
-        io::println(f"pacs-scp-err start code={srv}");
-        return 10;
-    }
+    var scp = match started {
+        Ok(s) => s,
+        Err(e) => {
+            io::println(f"pacs-scp-err start code={e.code}");
+            return 10;
+        },
+    };
 
-    let port = dicom::scp_port(srv);
+    let port = scp.port();
     if port < 1 {
-        let _ = dicom::scp_stop(srv);
         io::println("pacs-scp-err invalid-port");
         return 11;
     }
     if fs::write_text(port_file, f"{port}") < 0 {
-        let _ = dicom::scp_stop(srv);
         io::println("pacs-scp-err write-port-file");
         return 12;
     }
@@ -61,7 +61,7 @@ fn main() -> i32 {
         }
         let cmd = text::field(text::field(raw_line, "\r\n", 0), "\n", 0);
         if cmd == "count" {
-            let cur = dicom::scp_received_count(srv);
+            let cur = scp.received_count();
             io::println(f"received {cur}");
         } else if cmd == "stop" {
             break;
@@ -69,11 +69,13 @@ fn main() -> i32 {
         steps += 1;
     }
 
-    let received = dicom::scp_received_count(srv);
-    let stop_rc = dicom::scp_stop(srv);
-    if stop_rc != 0 {
-        io::println(f"pacs-scp-err stop code={stop_rc}");
-        return 13;
+    let received = scp.received_count();
+    match scp.stop() {
+        Err(e) => {
+            io::println(f"pacs-scp-err stop code={e.code}");
+            return 13;
+        },
+        Ok(_) => {},
     }
     io::println(f"pacs-scp-ok mode={mode} ae={ae_title} received={received}");
     if received < min_received {

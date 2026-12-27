@@ -848,8 +848,26 @@ export struct Hl7Message {
     }
 
     #[req("REQ-MED-HL7")]
-    export fn patient_id(&self) -> str? {
-        self.component("PID", 3, 1)
+    export fn patient_id(&self) -> PatientId? {
+        match self.component("PID", 3, 1) {
+            None => None,
+            Some(raw) => {
+                let pid = PatientId::new(raw);
+                if pid.is_empty() {
+                    return None;
+                }
+                Some(pid)
+            },
+        }
+    }
+
+    /// Checks whether the message PID-3 identifier matches `expected` in constant time without `.reveal()` (CL-04).
+    #[req("REQ-MED-HL7")]
+    export fn matches_patient(&self, expected: &PatientId) -> bool {
+        match self.patient_id() {
+            None => false,
+            Some(pid) => pid.matches(expected),
+        }
     }
 
     #[req("REQ-MED-HL7")]
@@ -1099,4 +1117,25 @@ export fn build_ack_with_err(
         });
     }
     return build_ack_with_err_at(msg, ack_code, text_msg, sending_app, sending_fac, inbound_ts, err);
+}
+
+/// Non-revealing helper matching an HL7 message's PID-3 patient identifier against `expected` (CL-04).
+#[req("REQ-MED-HL7")]
+export fn pid_matches_patient(msg: &Hl7Message, expected: &PatientId) -> bool {
+    msg.matches_patient(expected)
+}
+
+/// Pure non-revealing `Phi::map` helper masking all characters of a PHI identifier except the trailing 2 ASCII bytes (CL-72).
+#[req("REQ-MED-HL7")]
+export fn mask_phi_identifier(value: Phi<str>) -> Phi<str> {
+    value.map(|raw| {
+        let trimmed = text::trim(raw);
+        let n = text::byte_len(trimmed);
+        if n <= 2 {
+            "****"
+        } else {
+            let tail = text::slice(trimmed, n - 2, n);
+            f"****{tail}"
+        }
+    })
 }

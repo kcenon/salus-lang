@@ -376,14 +376,17 @@ export fn main() -> i32 {
     match dicom::open_part10(f"{corpus_dir}/ct-iso2022-implicit.dcm") {
         Ok(d) => {
             if d.get_raw("00100010") != "Han^CaseA=\u97d3^\u6f22\u5b57=\ud55c^\uac00\ub78c" { return 17; }
+            // PS3.15 tag 00100010 is blocked on plain attr() and must be read via PHI-typed accessor.
             match d.attr("00100010") {
-                Ok(dicom::AttrValue::Value(v)) => {
-                    if v != "Han^CaseA=\u97d3^\u6f22\u5b57=\ud55c^\uac00\ub78c" { return 18; }
+                Err(pe) => {
+                    if pe.code != -20 { return 18; }
                 },
                 _ => return 19,
             }
             match d.patient_name_phi() {
-                Ok(Some(_)) => {},
+                Ok(Some(pn)) => {
+                    if pn.reveal("charset_test") != "Han^CaseA=\u97d3^\u6f22\u5b57=\ud55c^\uac00\ub78c" { return 210; }
+                },
                 _ => return 210,
             }
             match d.patient_id_phi() {

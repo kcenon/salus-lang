@@ -901,7 +901,7 @@ export fn main() -> i32 {
                     "fn main() {\n"
                     "    let _d = audit::DecisionRef {\n"
                     "        decision_id: \"D1\", job_id: \"J1\", job_version: 0,\n"
-                    "        target_patient: \"P1\", order_version: 1, audit_ts_ms: 1,\n"
+                    "        target_patient: PatientId::new(\"P1\"), order_version: 1, audit_ts_ms: 1,\n"
                     "    };\n"
                     "}\n",
                     "[E_",
@@ -911,12 +911,12 @@ export fn main() -> i32 {
                     "module neg_move;\nimport salus.audit;\nimport salus.workflow;\n"
                     "fn f(d: audit::DecisionRef) {\n"
                     "    let j1 = workflow::GatewayJob {\n"
-                    "        job_id: \"J1\", study_uid: \"1.2\", patient_id: \"P0\",\n"
+                    "        job_id: \"J1\", study_uid: \"1.2\", patient_id: PatientId::new(\"P0\"),\n"
                     "        order_version: 1, job_version: 0, state: workflow::GatewayState::PendingReceipt,\n"
                     "        redecide_flagged: false, has_initiation_marker: false,\n"
                     "    };\n"
                     "    let j2 = workflow::GatewayJob {\n"
-                    "        job_id: \"J1\", study_uid: \"1.2\", patient_id: \"P0\",\n"
+                    "        job_id: \"J1\", study_uid: \"1.2\", patient_id: PatientId::new(\"P0\"),\n"
                     "        order_version: 1, job_version: 0, state: workflow::GatewayState::PendingReceipt,\n"
                     "        redecide_flagged: false, has_initiation_marker: false,\n"
                     "    };\n"
@@ -930,7 +930,7 @@ export fn main() -> i32 {
                     "module neg_type;\nimport salus.audit;\nimport salus.workflow;\n"
                     "fn f(p: audit::PendingDecisionRef) {\n"
                     "    let j = workflow::GatewayJob {\n"
-                    "        job_id: \"J1\", study_uid: \"1.2\", patient_id: \"P0\",\n"
+                    "        job_id: \"J1\", study_uid: \"1.2\", patient_id: PatientId::new(\"P0\"),\n"
                     "        order_version: 1, job_version: 0, state: workflow::GatewayState::PendingAudit,\n"
                     "        redecide_flagged: false, has_initiation_marker: false,\n"
                     "    };\n"
@@ -954,35 +954,38 @@ import salus.env;
 
 export fn main() -> i32 {
     let audit_path: str = env::arg(0);
+    let ckpt_path: str = f"{audit_path}.ckpt";
     match audit::open_raii(audit_path) {
         Err(_) => return 9,
         Ok(opened) => {
             var log = opened;
             let job0 = workflow::GatewayJob {
-                job_id: "J-1", study_uid: "1.2.3", patient_id: "PAT-0",
+                job_id: "J-1", study_uid: "1.2.3", patient_id: PatientId::new("PAT-0"),
                 order_version: 1, job_version: 0,
                 state: workflow::GatewayState::PendingReceipt,
                 redecide_flagged: false, has_initiation_marker: false,
             };
-            match audit::decide(&mut log, "clinician1", "DEC-1", "J-1", 0, "PAT-9", 1, 2000) {
+            match audit::decide(&mut log, "clinician1", "DEC-1", "J-1", 0, PatientId::new("PAT-9"), 1, 2000) {
                 Err(_) => return 10,
                 Ok(dref) => {
                     if dref.decision_id() != "DEC-1" || dref.job_version() != 0 { return 10; }
+                    let exp_p9 = PatientId::new("PAT-9");
+                    if !dref.matches_patient(&exp_p9) { return 10; }
                     match audit::apply_decision(job0, dref, workflow::GatewayState::Linked) {
                         Err(_) => return 11,
                         Ok(job1) => {
-                            if job1.job_version != 1 || job1.patient_id != "PAT-9" {
+                            if job1.job_version != 1 || !workflow::job_matches_patient(&job1, &exp_p9) {
                                 return 11;
                             }
                             if workflow::gateway_state_code(job1.state) != 3 { return 11; }
                             // Stale job_version mismatch must reject apply_decision.
                             let job_stale = workflow::GatewayJob {
-                                job_id: "J-1", study_uid: "1.2.3", patient_id: "PAT-9",
+                                job_id: "J-1", study_uid: "1.2.3", patient_id: PatientId::new("PAT-9"),
                                 order_version: 1, job_version: 1,
                                 state: workflow::GatewayState::Linked,
                                 redecide_flagged: false, has_initiation_marker: false,
                             };
-                            match audit::decide(&mut log, "clinician1", "DEC-2", "J-1", 0, "PAT-9", 1, 2001) {
+                            match audit::decide(&mut log, "clinician1", "DEC-2", "J-1", 0, PatientId::new("PAT-9"), 1, 2001) {
                                 Err(_) => return 12,
                                 Ok(d_stale) => {
                                     match audit::apply_decision(job_stale, d_stale, workflow::GatewayState::PendingRegistration) {
@@ -996,37 +999,41 @@ export fn main() -> i32 {
                 },
             }
             // Blank actor validation blocks issuing DecisionRef (no audit written).
-            match audit::decide(&mut log, " ", "DEC-3", "J-1", 0, "PAT-9", 1, 2002) {
+            match audit::decide(&mut log, " ", "DEC-3", "J-1", 0, PatientId::new("PAT-9"), 1, 2002) {
                 Ok(_) => return 13,
                 Err(e) => { if e.code != -1 { return 14; } },
             }
         },
     }
     if audit::verify_chain(audit_path) != 0 { return 15; }
+    let secret_hmac = Secret::new("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    if audit::write_checkpoint_secret(audit_path, ckpt_path, &secret_hmac) != 0 { return 48; }
+    if audit::verify_with_checkpoint_secret(audit_path, ckpt_path, &secret_hmac) != 0 { return 49; }
 
     // Emergency path via PendingDecisionRef: permitted for Quarantined, blocked for Linked.
     let q_job = workflow::GatewayJob {
-        job_id: "J-2", study_uid: "1.2.4", patient_id: "PAT-0",
+        job_id: "J-2", study_uid: "1.2.4", patient_id: PatientId::new("PAT-0"),
         order_version: 1, job_version: 0,
         state: workflow::GatewayState::Quarantined,
         redecide_flagged: false, has_initiation_marker: false,
     };
-    match audit::decide_emergency("oncall", "EM-1", "J-2", 0, "PAT-EM", 1, "audit outage", 3000) {
+    match audit::decide_emergency("oncall", "EM-1", "J-2", 0, PatientId::new("PAT-EM"), 1, "audit outage", 3000) {
         Err(_) => return 16,
         Ok(pref_ok) => {
             if pref_ok.reason() != "audit outage" { return 16; }
             match audit::apply_emergency_decision(q_job, pref_ok, workflow::GatewayState::Linked) {
                 Err(_) => return 17,
                 Ok(q_next) => {
-                    if q_next.patient_id != "PAT-EM" || q_next.job_version != 1 { return 17; }
+                    let exp_em = PatientId::new("PAT-EM");
+                    if !workflow::job_matches_patient(&q_next, &exp_em) || q_next.job_version != 1 { return 17; }
                     if workflow::gateway_state_code(q_next.state) != 3 { return 17; }
                     let linked_job = workflow::GatewayJob {
-                        job_id: "J-2", study_uid: "1.2.4", patient_id: "PAT-EM",
+                        job_id: "J-2", study_uid: "1.2.4", patient_id: PatientId::new("PAT-EM"),
                         order_version: 1, job_version: 1,
                         state: workflow::GatewayState::Linked,
                         redecide_flagged: false, has_initiation_marker: false,
                     };
-                    match audit::decide_emergency("oncall", "EM-2", "J-2", 1, "PAT-EM", 1, "audit outage", 3001) {
+                    match audit::decide_emergency("oncall", "EM-2", "J-2", 1, PatientId::new("PAT-EM"), 1, "audit outage", 3001) {
                         Err(_) => return 18,
                         Ok(pref_bad) => {
                             match audit::apply_emergency_decision(linked_job, pref_bad, workflow::GatewayState::PendingRegistration) {
@@ -1037,7 +1044,7 @@ export fn main() -> i32 {
                     }
                     // PendingAudit + normal DecisionRef must reject; PendingDecisionRef on PendingAudit must succeed.
                     let pa_job = workflow::GatewayJob {
-                        job_id: "J-3", study_uid: "1.2.5", patient_id: "PAT-0",
+                        job_id: "J-3", study_uid: "1.2.5", patient_id: PatientId::new("PAT-0"),
                         order_version: 1, job_version: 0,
                         state: workflow::GatewayState::PendingAudit,
                         redecide_flagged: false, has_initiation_marker: false,
@@ -1046,7 +1053,7 @@ export fn main() -> i32 {
                         Err(_) => return 19,
                         Ok(opened2) => {
                             var log2 = opened2;
-                            match audit::decide(&mut log2, "clinician1", "DEC-PA", "J-3", 0, "PAT-PA", 1, 3002) {
+                            match audit::decide(&mut log2, "clinician1", "DEC-PA", "J-3", 0, PatientId::new("PAT-PA"), 1, 3002) {
                                 Err(_) => return 19,
                                 Ok(d_pa) => {
                                     match audit::apply_decision(pa_job, d_pa, workflow::GatewayState::Linked) {
@@ -1058,12 +1065,12 @@ export fn main() -> i32 {
                         },
                     }
                     let pa_job2 = workflow::GatewayJob {
-                        job_id: "J-3", study_uid: "1.2.5", patient_id: "PAT-0",
+                        job_id: "J-3", study_uid: "1.2.5", patient_id: PatientId::new("PAT-0"),
                         order_version: 1, job_version: 0,
                         state: workflow::GatewayState::PendingAudit,
                         redecide_flagged: false, has_initiation_marker: false,
                     };
-                    match audit::decide_emergency("oncall", "EM-PA", "J-3", 0, "PAT-PA", 1, "audit outage", 3003) {
+                    match audit::decide_emergency("oncall", "EM-PA", "J-3", 0, PatientId::new("PAT-PA"), 1, "audit outage", 3003) {
                         Err(_) => return 20,
                         Ok(pref_pa) => {
                             match audit::apply_emergency_decision(pa_job2, pref_pa, workflow::GatewayState::Linked) {
@@ -1080,12 +1087,12 @@ export fn main() -> i32 {
                         Ok(opened3) => {
                             var log3 = opened3;
                             let reg_job = workflow::GatewayJob {
-                                job_id: "J-4", study_uid: "1.2.6", patient_id: "PAT-4",
+                                job_id: "J-4", study_uid: "1.2.6", patient_id: PatientId::new("PAT-4"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::Registered,
                                 redecide_flagged: false, has_initiation_marker: true,
                             };
-                            match audit::decide(&mut log3, "clinician1", "DEC-REG", "J-4", 0, "PAT-4", 1, 3004) {
+                            match audit::decide(&mut log3, "clinician1", "DEC-REG", "J-4", 0, PatientId::new("PAT-4"), 1, 3004) {
                                 Err(_) => return 21,
                                 Ok(d_reg) => {
                                     match audit::apply_decision(reg_job, d_reg, workflow::GatewayState::Done) {
@@ -1095,12 +1102,12 @@ export fn main() -> i32 {
                                 },
                             }
                             let nc_init = workflow::GatewayJob {
-                                job_id: "J-5", study_uid: "1.2.7", patient_id: "PAT-5",
+                                job_id: "J-5", study_uid: "1.2.7", patient_id: PatientId::new("PAT-5"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::NeedsCorrection,
                                 redecide_flagged: false, has_initiation_marker: true,
                             };
-                            match audit::decide(&mut log3, "clinician1", "DEC-NC", "J-5", 0, "PAT-5", 1, 3005) {
+                            match audit::decide(&mut log3, "clinician1", "DEC-NC", "J-5", 0, PatientId::new("PAT-5"), 1, 3005) {
                                 Err(_) => return 23,
                                 Ok(d_nc) => {
                                     match audit::apply_decision(nc_init, d_nc, workflow::GatewayState::Done) {
@@ -1110,12 +1117,12 @@ export fn main() -> i32 {
                                 },
                             }
                             let dlq_init = workflow::GatewayJob {
-                                job_id: "J-6", study_uid: "1.2.8", patient_id: "PAT-6",
+                                job_id: "J-6", study_uid: "1.2.8", patient_id: PatientId::new("PAT-6"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::DeadLetterQueue,
                                 redecide_flagged: false, has_initiation_marker: true,
                             };
-                            match audit::decide(&mut log3, "clinician1", "DEC-DLQ", "J-6", 0, "PAT-6", 1, 3006) {
+                            match audit::decide(&mut log3, "clinician1", "DEC-DLQ", "J-6", 0, PatientId::new("PAT-6"), 1, 3006) {
                                 Err(_) => return 25,
                                 Ok(d_dlq) => {
                                     match audit::apply_decision(dlq_init, d_dlq, workflow::GatewayState::Done) {
@@ -1129,12 +1136,12 @@ export fn main() -> i32 {
                             // Ordinary discard (Withdrawn -> Done, non-initiated Quarantined -> Done):
                             // reject mismatched target_patient and preserve job.patient_id when matching.
                             let wd_job_bad = workflow::GatewayJob {
-                                job_id: "J-7", study_uid: "1.2.9", patient_id: "PAT-7",
+                                job_id: "J-7", study_uid: "1.2.9", patient_id: PatientId::new("PAT-7"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::Withdrawn,
                                 redecide_flagged: false, has_initiation_marker: true,
                             };
-                            match audit::decide(&mut log3, "clinician1", "DEC-WD-BAD", "J-7", 0, "PAT-OTHER", 1, 3007) {
+                            match audit::decide(&mut log3, "clinician1", "DEC-WD-BAD", "J-7", 0, PatientId::new("PAT-OTHER"), 1, 3007) {
                                 Err(_) => return 28,
                                 Ok(d_wd_bad) => {
                                     match audit::apply_decision(wd_job_bad, d_wd_bad, workflow::GatewayState::Done) {
@@ -1144,29 +1151,30 @@ export fn main() -> i32 {
                                 },
                             }
                             let wd_job_ok = workflow::GatewayJob {
-                                job_id: "J-7", study_uid: "1.2.9", patient_id: "PAT-7",
+                                job_id: "J-7", study_uid: "1.2.9", patient_id: PatientId::new("PAT-7"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::Withdrawn,
                                 redecide_flagged: false, has_initiation_marker: true,
                             };
-                            match audit::decide(&mut log3, "clinician1", "DEC-WD-OK", "J-7", 0, "PAT-7", 1, 3008) {
+                            match audit::decide(&mut log3, "clinician1", "DEC-WD-OK", "J-7", 0, PatientId::new("PAT-7"), 1, 3008) {
                                 Err(_) => return 30,
                                 Ok(d_wd_ok) => {
                                     match audit::apply_decision(wd_job_ok, d_wd_ok, workflow::GatewayState::Done) {
                                         Err(_) => return 31,
                                         Ok(done_wd) => {
-                                            if workflow::gateway_state_code(done_wd.state) != 12 || done_wd.patient_id != "PAT-7" { return 32; }
+                                            let exp_p7 = PatientId::new("PAT-7");
+                                            if !workflow::job_matches_patient(&done_wd, &exp_p7) || workflow::gateway_state_code(done_wd.state) != 12 { return 32; }
                                         },
                                     }
                                 },
                             }
                             let q_disc_bad = workflow::GatewayJob {
-                                job_id: "J-8", study_uid: "1.2.10", patient_id: "PAT-8",
+                                job_id: "J-8", study_uid: "1.2.10", patient_id: PatientId::new("PAT-8"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::Quarantined,
                                 redecide_flagged: false, has_initiation_marker: false,
                             };
-                            match audit::decide(&mut log3, "clinician1", "DEC-QD-BAD", "J-8", 0, "PAT-OTHER", 1, 3009) {
+                            match audit::decide(&mut log3, "clinician1", "DEC-QD-BAD", "J-8", 0, PatientId::new("PAT-OTHER"), 1, 3009) {
                                 Err(_) => return 33,
                                 Ok(d_qd_bad) => {
                                     match audit::apply_decision(q_disc_bad, d_qd_bad, workflow::GatewayState::Done) {
@@ -1176,30 +1184,31 @@ export fn main() -> i32 {
                                 },
                             }
                             let q_disc_ok = workflow::GatewayJob {
-                                job_id: "J-8", study_uid: "1.2.10", patient_id: "PAT-8",
+                                job_id: "J-8", study_uid: "1.2.10", patient_id: PatientId::new("PAT-8"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::Quarantined,
                                 redecide_flagged: false, has_initiation_marker: false,
                             };
-                            match audit::decide(&mut log3, "clinician1", "DEC-QD-OK", "J-8", 0, "PAT-8", 1, 3010) {
+                            match audit::decide(&mut log3, "clinician1", "DEC-QD-OK", "J-8", 0, PatientId::new("PAT-8"), 1, 3010) {
                                 Err(_) => return 35,
                                 Ok(d_qd_ok) => {
                                     match audit::apply_decision(q_disc_ok, d_qd_ok, workflow::GatewayState::Done) {
                                         Err(_) => return 36,
                                         Ok(done_qd) => {
-                                            if workflow::gateway_state_code(done_qd.state) != 12 || done_qd.patient_id != "PAT-8" { return 37; }
+                                            let exp_p8 = PatientId::new("PAT-8");
+                                            if !workflow::job_matches_patient(&done_qd, &exp_p8) || workflow::gateway_state_code(done_qd.state) != 12 { return 37; }
                                         },
                                     }
                                 },
                             }
                             // Emergency discard (PendingAudit -> Done, non-initiated Quarantined -> Done):
                             let pa_disc_bad = workflow::GatewayJob {
-                                job_id: "J-9", study_uid: "1.2.11", patient_id: "PAT-9D",
+                                job_id: "J-9", study_uid: "1.2.11", patient_id: PatientId::new("PAT-9D"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::PendingAudit,
                                 redecide_flagged: false, has_initiation_marker: false,
                             };
-                            match audit::decide_emergency("oncall", "EM-PA-BAD", "J-9", 0, "PAT-OTHER", 1, "audit outage", 3011) {
+                            match audit::decide_emergency("oncall", "EM-PA-BAD", "J-9", 0, PatientId::new("PAT-OTHER"), 1, "audit outage", 3011) {
                                 Err(_) => return 38,
                                 Ok(p_pa_bad) => {
                                     match audit::apply_emergency_decision(pa_disc_bad, p_pa_bad, workflow::GatewayState::Done) {
@@ -1209,29 +1218,30 @@ export fn main() -> i32 {
                                 },
                             }
                             let pa_disc_ok = workflow::GatewayJob {
-                                job_id: "J-9", study_uid: "1.2.11", patient_id: "PAT-9D",
+                                job_id: "J-9", study_uid: "1.2.11", patient_id: PatientId::new("PAT-9D"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::PendingAudit,
                                 redecide_flagged: false, has_initiation_marker: false,
                             };
-                            match audit::decide_emergency("oncall", "EM-PA-OK", "J-9", 0, "PAT-9D", 1, "audit outage", 3012) {
+                            match audit::decide_emergency("oncall", "EM-PA-OK", "J-9", 0, PatientId::new("PAT-9D"), 1, "audit outage", 3012) {
                                 Err(_) => return 40,
                                 Ok(p_pa_ok) => {
                                     match audit::apply_emergency_decision(pa_disc_ok, p_pa_ok, workflow::GatewayState::Done) {
                                         Err(_) => return 41,
                                         Ok(done_pa) => {
-                                            if workflow::gateway_state_code(done_pa.state) != 12 || done_pa.patient_id != "PAT-9D" { return 42; }
+                                            let exp_p9d = PatientId::new("PAT-9D");
+                                            if !workflow::job_matches_patient(&done_pa, &exp_p9d) || workflow::gateway_state_code(done_pa.state) != 12 { return 42; }
                                         },
                                     }
                                 },
                             }
                             let q_disc_em_bad = workflow::GatewayJob {
-                                job_id: "J-8", study_uid: "1.2.10", patient_id: "PAT-8",
+                                job_id: "J-8", study_uid: "1.2.10", patient_id: PatientId::new("PAT-8"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::Quarantined,
                                 redecide_flagged: false, has_initiation_marker: false,
                             };
-                            match audit::decide_emergency("oncall", "EM-QD-BAD", "J-8", 0, "PAT-OTHER", 1, "audit outage", 3013) {
+                            match audit::decide_emergency("oncall", "EM-QD-BAD", "J-8", 0, PatientId::new("PAT-OTHER"), 1, "audit outage", 3013) {
                                 Err(_) => return 43,
                                 Ok(p_qd_bad) => {
                                     match audit::apply_emergency_decision(q_disc_em_bad, p_qd_bad, workflow::GatewayState::Done) {
@@ -1241,18 +1251,19 @@ export fn main() -> i32 {
                                 },
                             }
                             let q_disc_em_ok = workflow::GatewayJob {
-                                job_id: "J-8", study_uid: "1.2.10", patient_id: "PAT-8",
+                                job_id: "J-8", study_uid: "1.2.10", patient_id: PatientId::new("PAT-8"),
                                 order_version: 1, job_version: 0,
                                 state: workflow::GatewayState::Quarantined,
                                 redecide_flagged: false, has_initiation_marker: false,
                             };
-                            match audit::decide_emergency("oncall", "EM-QD-OK", "J-8", 0, "PAT-8", 1, "audit outage", 3014) {
+                            match audit::decide_emergency("oncall", "EM-QD-OK", "J-8", 0, PatientId::new("PAT-8"), 1, "audit outage", 3014) {
                                 Err(_) => return 45,
                                 Ok(p_qd_ok) => {
                                     match audit::apply_emergency_decision(q_disc_em_ok, p_qd_ok, workflow::GatewayState::Done) {
                                         Err(_) => return 46,
                                         Ok(done_qd_em) => {
-                                            if workflow::gateway_state_code(done_qd_em.state) != 12 || done_qd_em.patient_id != "PAT-8" { return 47; }
+                                            let exp_p8e = PatientId::new("PAT-8");
+                                            if !workflow::job_matches_patient(&done_qd_em, &exp_p8e) || workflow::gateway_state_code(done_qd_em.state) != 12 { return 47; }
                                         },
                                     }
                                 },

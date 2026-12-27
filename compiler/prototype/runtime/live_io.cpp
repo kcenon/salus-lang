@@ -2052,4 +2052,18 @@ std::optional<std::vector<std::string>> json_object_keys(std::string_view text, 
     return keys;
 }
 
+bool extract_and_wipe_bytes(Resource* resource, std::vector<std::uint8_t>& out) {
+    out.clear();
+    if (!resource || resource->kind != Kind::Bytes) return false;
+    auto* buf = static_cast<Buffer*>(resource);
+    out.assign(buf->data.begin(), buf->data.end());
+    if (!buf->data.empty()) {
+        volatile std::uint8_t* p = buf->data.data();
+        for (std::size_t i = 0; i < buf->data.size(); ++i) p[i] = 0;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        buf->data.clear();
+    }
+    return true;
+}
+
 } // namespace salus::live_io

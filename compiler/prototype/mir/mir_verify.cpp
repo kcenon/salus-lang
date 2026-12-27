@@ -1185,6 +1185,73 @@ std::optional<VerificationError> verify_fn_v1_v2_v5(const Module& m, Index fi, c
             }
             break;
         }
+        case Op::SecretNew: {
+            if (inst.args.size() != 1 || inst.dst == none || dst_t.kind != Type::Struct ||
+                !m.structures[dst_t.shape].is_secret) {
+                return v1(pc, inst, "SecretNew requires 1 arg and Secret Struct dst");
+            }
+            const Type src_t = slot_t(inst.args[0]);
+            const bool valid_src =
+                src_t == Type::Text || is_int_kind(src_t) ||
+                (src_t.kind == Type::Array && m.arrays[src_t.shape].element == Type::U8) ||
+                (src_t.kind == Type::Struct && m.structures[src_t.shape].opaque_resource &&
+                 !m.structures[src_t.shape].is_secret);
+            if (!valid_src) return v2(pc, inst, "SecretNew payload must be Text, Bytes, integer, or [u8; N]");
+            break;
+        }
+        case Op::SecretCtEq: {
+            if (inst.args.size() != 2 || inst.dst == none) {
+                return v1(pc, inst, "SecretCtEq requires 2 args and Bool dst");
+            }
+            const Type lhs_t = deref_if_ref(m, slot_t(inst.args[0]));
+            const Type rhs_t = deref_if_ref(m, slot_t(inst.args[1]));
+            if (lhs_t.kind != Type::Struct || !m.structures[lhs_t.shape].is_secret ||
+                rhs_t.kind != Type::Struct || !m.structures[rhs_t.shape].is_secret || dst_t != Type::Bool) {
+                return v2(pc, inst, "SecretCtEq expects two Secret operands -> Bool");
+            }
+            break;
+        }
+        case Op::SecretByteLen:
+        case Op::SecretTryMlock: {
+            if (inst.args.size() != 1 || inst.dst == none) {
+                return v1(pc, inst, "Secret query op requires 1 arg and dst");
+            }
+            const Type st = deref_if_ref(m, slot_t(inst.args[0]));
+            const Type want_dst = inst.op == Op::SecretByteLen ? Type::I32 : Type::Bool;
+            if (st.kind != Type::Struct || !m.structures[st.shape].is_secret || dst_t != want_dst) {
+                return v2(pc, inst, "Secret query op operand or result mismatch");
+            }
+            break;
+        }
+        case Op::PatientIdNew: {
+            if (inst.args.size() != 1 || inst.dst == none) {
+                return v1(pc, inst, "PatientIdNew requires 1 arg and PatientId dst");
+            }
+            const Type st = deref_if_ref(m, slot_t(inst.args[0]));
+            if ((st != Type::Text && st != Type::Phi) || dst_t != Type::PatientId) {
+                return v2(pc, inst, "PatientIdNew expects Text/Phi -> PatientId");
+            }
+            break;
+        }
+        case Op::PatientIdEq: {
+            if (inst.args.size() != 2 || inst.dst == none) {
+                return v1(pc, inst, "PatientIdEq requires 2 args and Bool dst");
+            }
+            if (deref_if_ref(m, slot_t(inst.args[0])) != Type::PatientId ||
+                deref_if_ref(m, slot_t(inst.args[1])) != Type::PatientId || dst_t != Type::Bool) {
+                return v2(pc, inst, "PatientIdEq expects two PatientId operands -> Bool");
+            }
+            break;
+        }
+        case Op::PatientIdIsEmpty: {
+            if (inst.args.size() != 1 || inst.dst == none) {
+                return v1(pc, inst, "PatientIdIsEmpty requires 1 arg and Bool dst");
+            }
+            if (deref_if_ref(m, slot_t(inst.args[0])) != Type::PatientId || dst_t != Type::Bool) {
+                return v2(pc, inst, "PatientIdIsEmpty expects PatientId -> Bool");
+            }
+            break;
+        }
         }
     }
     return std::nullopt;

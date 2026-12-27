@@ -40,7 +40,7 @@ fn opt_arg(idx: i32) -> str {
     val
 }
 
-fn load_secret_env_or_file(file_env: str, val_env: str) -> Result<str, SecretError> {
+fn load_secret_env_or_file(file_env: str, val_env: str) -> Result<Secret<str>, SecretError> {
     if env::has(file_env) {
         let file_path = text::trim(env::get(file_env));
         if file_path != "" {
@@ -51,15 +51,40 @@ fn load_secret_env_or_file(file_env: str, val_env: str) -> Result<str, SecretErr
                     if trimmed == "" {
                         return Err(SecretError { code: "E_EMPTY_SECRET" });
                     }
-                    return Ok(trimmed);
+                    return Ok(Secret::new(trimmed));
                 },
             }
         }
     }
     if env::has(val_env) {
-        return Ok(text::trim(env::get(val_env)));
+        return Ok(Secret::new(text::trim(env::get(val_env))));
     }
-    Ok("")
+    Ok(Secret::new(""))
+}
+
+fn load_bearer_header_secret(file_env: str, val_env: str) -> Result<Secret<str>, SecretError> {
+    if env::has(file_env) {
+        let file_path = text::trim(env::get(file_env));
+        if file_path != "" {
+            match fs::try_read_text(file_path, 4096) {
+                Err(fe) => return Err(SecretError { code: fe.code }),
+                Ok(raw) => {
+                    let trimmed = text::trim(raw);
+                    if trimmed == "" {
+                        return Err(SecretError { code: "E_EMPTY_SECRET" });
+                    }
+                    return Ok(Secret::new(f"Bearer {trimmed}"));
+                },
+            }
+        }
+    }
+    if env::has(val_env) {
+        let trimmed = text::trim(env::get(val_env));
+        if trimmed != "" {
+            return Ok(Secret::new(f"Bearer {trimmed}"));
+        }
+    }
+    Ok(Secret::new(""))
 }
 
 fn parse_max_requests(raw: str) -> i32 {
@@ -86,9 +111,9 @@ fn journal_state_label(code: i32) -> str {
     "missing"
 }
 
-fn verify_audit_mode(audit_path: str, ckpt_path: str, hmac_key: str) -> i32 {
-    if ckpt_path != "" && hmac_key != "" {
-        return audit::verify_with_checkpoint(audit_path, ckpt_path, hmac_key);
+fn verify_audit_mode(audit_path: str, ckpt_path: str, hmac_key: &Secret<str>) -> i32 {
+    if ckpt_path != "" && !hmac_key.is_empty() {
+        return audit::verify_with_checkpoint_secret(audit_path, ckpt_path, hmac_key);
     }
     audit::verify_chain(audit_path)
 }
@@ -237,10 +262,10 @@ fn handle_accepted_conn(
     sh: tls::TlsStream,
     db_path: str,
     audit_path: str,
-    mrn_key: str,
-    bearer_token: str,
+    mrn_key: &Secret<str>,
+    expected_auth: &Secret<str>,
     ckpt_path: str,
-    hmac_key: str,
+    hmac_key: &Secret<str>,
     single_shot: bool,
 ) -> i32 {
     var stream = sh;
@@ -283,10 +308,9 @@ fn handle_accepted_conn(
         return 0;
     }
 
-    if bearer_token != "" {
-        let auth = http::parse_header(rd.raw_req, "Authorization");
-        let expected_auth = f"Bearer {bearer_token}";
-        if !crypto::constant_time_eq(auth, expected_auth) {
+    if !expected_auth.is_empty() {
+        let auth = Secret::new(http::parse_header(rd.raw_req, "Authorization"));
+        if !crypto::constant_time_eq_secret(&auth, expected_auth) {
             let _ = http::send_tls_response_ex(
                 stream.raw_handle(),
                 401,
@@ -329,8 +353,8 @@ fn handle_accepted_conn(
                 let _ = http::send_tls_response(stream.raw_handle(), 500, "text/plain", "persist-error", 5000);
                 return prc;
             }
-            if ckpt_path != "" && hmac_key != "" {
-                let ck_rc = audit::write_checkpoint(audit_path, ckpt_path, hmac_key);
+            if ckpt_path != "" && !hmac_key.is_empty() {
+                let ck_rc = audit::write_checkpoint_secret(audit_path, ckpt_path, hmac_key);
                 if ck_rc != 0 {
                     let _ = http::send_tls_response(stream.raw_handle(), 500, "text/plain", "checkpoint-error", 5000);
                     io::println(f"server-err checkpoint code={ck_rc}");
@@ -368,41 +392,32 @@ fn run_serve() -> i32 {
     let ckpt_path = opt_arg(8);
     let single_shot = max_requests == 1;
     let max_failures = max_requests * 2 + 6;
-    var mrn_key = "";
-    match load_secret_env_or_file("SALUS_GW_MRN_KEY_FILE", "SALUS_GW_MRN_KEY") {
+    let mrn_key = match load_secret_env_or_file("SALUS_GW_MRN_KEY_FILE", "SALUS_GW_MRN_KEY") {
         Err(se) => {
             io::println(f"server-err secret-file kind=mrn code={se.code}");
             return 20;
         },
-        Ok(v) => {
-            mrn_key = v;
-        },
-    }
-    if text::byte_len(mrn_key) < 16 {
+        Ok(v) => v,
+    };
+    if mrn_key.byte_len() < 16 {
         io::println("server-err missing-mrn-key");
         return 20;
     }
-    var bearer_token = "";
-    match load_secret_env_or_file("SALUS_GW_BEARER_TOKEN_FILE", "SALUS_GW_BEARER_TOKEN") {
+    let expected_auth = match load_bearer_header_secret("SALUS_GW_BEARER_TOKEN_FILE", "SALUS_GW_BEARER_TOKEN") {
         Err(se) => {
             io::println(f"server-err secret-file kind=bearer code={se.code}");
             return 20;
         },
-        Ok(v) => {
-            bearer_token = v;
-        },
-    }
-    var hmac_key = "";
-    match load_secret_env_or_file("SALUS_GW_HMAC_KEY_FILE", "SALUS_GW_HMAC_KEY") {
+        Ok(v) => v,
+    };
+    let hmac_key = match load_secret_env_or_file("SALUS_GW_HMAC_KEY_FILE", "SALUS_GW_HMAC_KEY") {
         Err(se) => {
             io::println(f"server-err secret-file kind=hmac code={se.code}");
             return 20;
         },
-        Ok(v) => {
-            hmac_key = v;
-        },
-    }
-    if ckpt_path != "" && hmac_key == "" {
+        Ok(v) => v,
+    };
+    if ckpt_path != "" && hmac_key.is_empty() {
         io::println("server-err missing-hmac-key");
         return 20;
     }
@@ -437,7 +452,7 @@ fn run_serve() -> i32 {
                         },
                         Ok(sh) => {
                             let conn_rc = handle_accepted_conn(
-                                sh, db_path, audit_path, mrn_key, bearer_token, ckpt_path, hmac_key, single_shot,
+                                sh, db_path, audit_path, &mrn_key, &expected_auth, ckpt_path, &hmac_key, single_shot,
                             );
                             if conn_rc != 0 {
                                 rc = conn_rc;
@@ -462,17 +477,14 @@ fn run_recover() -> i32 {
     let audit_path = env::arg(2);
     let idem_key = env::arg(3);
     let ckpt_path = opt_arg(4);
-    var hmac_key = "";
-    match load_secret_env_or_file("SALUS_GW_HMAC_KEY_FILE", "SALUS_GW_HMAC_KEY") {
+    let hmac_key = match load_secret_env_or_file("SALUS_GW_HMAC_KEY_FILE", "SALUS_GW_HMAC_KEY") {
         Err(se) => {
             io::println(f"recover-err secret-file kind=hmac code={se.code}");
             return 20;
         },
-        Ok(v) => {
-            hmac_key = v;
-        },
-    }
-    if ckpt_path != "" && hmac_key == "" {
+        Ok(v) => v,
+    };
+    if ckpt_path != "" && hmac_key.is_empty() {
         io::println("recover-err missing-hmac-key");
         return 20;
     }
@@ -502,7 +514,7 @@ fn run_recover() -> i32 {
                 },
             }
             let state_str = journal_state_label(jstate);
-            let chain_rc = verify_audit_mode(audit_path, ckpt_path, hmac_key);
+            let chain_rc = verify_audit_mode(audit_path, ckpt_path, &hmac_key);
             let chain_str = if chain_rc == 0 {
                 "ok"
             } else {
@@ -523,17 +535,14 @@ fn run_recover_pending() -> i32 {
     let db_path = env::arg(1);
     let audit_path = env::arg(2);
     let ckpt_path = opt_arg(3);
-    var hmac_key = "";
-    match load_secret_env_or_file("SALUS_GW_HMAC_KEY_FILE", "SALUS_GW_HMAC_KEY") {
+    let hmac_key = match load_secret_env_or_file("SALUS_GW_HMAC_KEY_FILE", "SALUS_GW_HMAC_KEY") {
         Err(se) => {
             io::println(f"recover-pending-err secret-file kind=hmac code={se.code}");
             return 20;
         },
-        Ok(v) => {
-            hmac_key = v;
-        },
-    }
-    if ckpt_path != "" && hmac_key == "" {
+        Ok(v) => v,
+    };
+    if ckpt_path != "" && hmac_key.is_empty() {
         io::println("recover-pending-err missing-hmac-key");
         return 20;
     }
@@ -640,8 +649,8 @@ fn run_recover_pending() -> i32 {
                 },
             }
             if rc == 0 {
-                if recovered > 0 && ckpt_path != "" && hmac_key != "" {
-                    let ck_rc = audit::write_checkpoint(audit_path, ckpt_path, hmac_key);
+                if recovered > 0 && ckpt_path != "" && !hmac_key.is_empty() {
+                    let ck_rc = audit::write_checkpoint_secret(audit_path, ckpt_path, &hmac_key);
                     if ck_rc != 0 {
                         io::println(f"recover-pending-err checkpoint code={ck_rc}");
                         rc = 38;
@@ -651,7 +660,7 @@ fn run_recover_pending() -> i32 {
             if rc == 0 {
                 let done_n = db::journal_done_count(raw_h);
                 let pend_n = db::journal_pending_count(raw_h);
-                let chain_rc = verify_audit_mode(audit_path, ckpt_path, hmac_key);
+                let chain_rc = verify_audit_mode(audit_path, ckpt_path, &hmac_key);
                 let chain_str = if chain_rc == 0 {
                     "ok"
                 } else {

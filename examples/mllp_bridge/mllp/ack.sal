@@ -65,10 +65,8 @@ export fn build_ack(hl7_message: str) -> str {
             return "MSA|AE|UNKNOWN|MALFORMED_MSH";
         },
         Ok(msg) => {
-            let _phi = seal_pid_phi(
-                msg.patient_id().unwrap_or(""),
-                msg.component("PID", 5, 1).unwrap_or(""),
-            );
+            let _phi_mrn = msg.patient_id_phi();
+            let _phi_name = msg.patient_family_name_phi();
             let msg_type = msg.message_type();
             let ctrl_id = msg.control_id();
             let seg_count = msg.segment_count();

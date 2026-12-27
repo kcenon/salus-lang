@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-04",
+  "status": "tested",
+  "scope": "prototype-explicit-flow-only: static rejection of Phi/PatientId on print/f-string/log/impure-map and medical stdlib defaults; post-reveal plaintext flow, implicit control/timing channels, and unsafe/FFI exfiltration out of scope",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-04",
+    "tests/prototype/test_phase3_secret_phi_dogfooding.py"
+  ],
+  "verified_at": "2026-12-28",
+  "approved_by": "kcenon"
+}

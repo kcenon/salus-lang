@@ -1,0 +1,8 @@
+// claim: CL-04
+// rule: Explicit flow printing Phi<str> directly to stdout must fail to compile with E_PHI.
+module cl04_reject_println;
+
+fn main() {
+    let name: Phi<str> = Phi::new("KIM");
+    io::println(name); // reject: E_PHI
+}

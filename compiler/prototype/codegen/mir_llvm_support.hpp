@@ -195,6 +195,10 @@ struct RuntimeUse {
     bool i64_round_convert = false;
     bool text_cstr = false;
     bool text_from_cstr = false;
+    bool secret_ops = false;
+    bool secret_cstr = false;
+    bool patient_id_ops = false;
+    bool audit_checkpoint_c = false;
     bool coro_core = false;
     bool coro_req_send = false;
     bool coro_req_recv = false;

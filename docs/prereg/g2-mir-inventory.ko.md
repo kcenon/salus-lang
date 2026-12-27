@@ -153,6 +153,13 @@
 | `RawPtrRead` | 없음 | — | `unsafe` 블록 안에서 null 검사 후 원시 포인터의 단일 `Copy` 원소를 읽으며(`*p`), null이면 `panic.null`을 낸다. 등록 세트 밖이며 `test_phase2c_box_vec_ptr_json.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
 | `RawPtrWrite` | 없음 | — | `unsafe` 블록 안에서 null 검사 후 가변 원시 포인터에 단일 원소를 쓰며(`*p = v`), null이면 `panic.null`, 대입 시 `mir.bind`를 낸다. 등록 세트 밖이며 `test_phase2c_box_vec_ptr_json.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
 | `SliceFromRawParts` | 없음 | — | `unsafe` 블록 안에서 검증된 비-null 원시 포인터와 `usize` 길이로 `&[T]`·`&mut [T]` 슬라이스를 생성하며, 잘못된 포인터나 범위에는 `panic.null`·`panic.index`를 낸다. 등록 세트 밖이며 `test_phase2c_box_vec_ptr_json.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `SecretNew` | 없음 | — | `str`·`Bytes`·정수 스칼라·`[u8; N]`으로부터 힙 고정 `Secret<T>` 핸들을 생성하고 이동된 원본 버퍼를 즉시 소거한다(`CL-43`). 등록 세트 밖이며 `tests/claims/CL-43/`·`test_phase3_secret_phi_dogfooding.py`·`test_diagnostics_catalog.py`에서 확인한다. |
+| `SecretCtEq` | 없음 | — | 두 `Secret<T>` 값을 `salus_rt_crypto_ct_eq_n`으로 상수 시간 비교한다. 등록 세트 밖이며 `tests/claims/CL-43/`·`test_phase3_secret_phi_dogfooding.py`·`test_diagnostics_catalog.py`에서 확인한다. |
+| `SecretByteLen` | 없음 | — | 평문 바이트를 노출하지 않고 `Secret<T>` 페이로드의 바이트 길이를 반환한다. 등록 세트 밖이며 `test_phase3_secret_phi_dogfooding.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `SecretTryMlock` | 없음 | — | 고정 `Secret<T>` 버퍼에 최선형 POSIX `mlock`을 시도하며 OS 한도가 거부해도 패닉 없이 `false`를 반환한다. 등록 세트 밖이며 `test_phase3_secret_phi_dogfooding.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `PatientIdNew` | 없음 | — | `str` 또는 `Phi<str>`의 ASCII 공백을 정규화해 불투명 `PatientId` 핸들을 생성한다(`CL-04`). 등록 세트 밖이며 `tests/claims/CL-04/`·`test_phase3_secret_phi_dogfooding.py`·`test_diagnostics_catalog.py`에서 확인한다. |
+| `PatientIdEq` | 없음 | — | 두 `PatientId` 값을 상수 시간 비교하며 빈 식별자는 안전 차단(`false`)한다. 등록 세트 밖이며 `tests/claims/CL-04/`·`test_phase3_secret_phi_dogfooding.py`·`test_diagnostics_catalog.py`에서 확인한다. |
+| `PatientIdIsEmpty` | 없음 | — | 내용을 노출하지 않고 정규화된 `PatientId`가 비어 있는지 확인한다. 등록 세트 밖이며 `test_phase3_secret_phi_dogfooding.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
 
 ## 패닉 종류와 가드 변형
 

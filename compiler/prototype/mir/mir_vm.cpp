@@ -16,12 +16,15 @@
 #include "sync_storage.hpp"
 #include "scheduler.hpp"
 #include "trace_hit.hpp"
+#include "third_party/monocypher/monocypher.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <iostream>
 #include <limits>
@@ -32,6 +35,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <sys/mman.h>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -126,6 +130,37 @@ struct VmSyncResource : salus::SyncResource {
 struct VmGuardResource : VmSyncResource {
     virtual Value get_payload() const = 0;
     virtual Value swap_payload(Value&& next) = 0;
+};
+
+struct VmSecretResource final : VmSyncResource {
+    std::vector<std::uint8_t> bytes;
+    bool mlocked = false;
+
+    explicit VmSecretResource(std::vector<std::uint8_t> b) : bytes(std::move(b)) {}
+
+    bool try_mlock() noexcept {
+        if (bytes.empty() || mlocked) return true;
+        if (::mlock(bytes.data(), bytes.size()) == 0) {
+            mlocked = true;
+            return true;
+        }
+        return false;
+    }
+
+    void wipe_and_release() noexcept {
+        if (!bytes.empty()) {
+            crypto_wipe(bytes.data(), bytes.size());
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            if (mlocked) {
+                (void)::munlock(bytes.data(), bytes.size());
+                mlocked = false;
+            }
+            bytes.clear();
+        }
+    }
+
+    void on_drop(bool) noexcept override { wipe_and_release(); }
+    ~VmSecretResource() noexcept override { wipe_and_release(); }
 };
 
 struct VmMutexObjResource final : VmSyncResource {
@@ -1030,6 +1065,7 @@ private:
         case Type::Struct: {
             if (type.shape >= module.structures.size()) return {"<opaque>"};
             const StructShape& shape = module.structures[type.shape];
+            if (shape.is_secret) return {"<secret>"};
             if (shape.opaque_resource || shape.sync_kind != StructShape::SyncKind::None || shape.is_closure)
                 return {"<opaque>"};
             const auto* obj_ptr = std::get_if<ObjectHandle>(&value);
@@ -1340,11 +1376,18 @@ private:
 
     static bool try_eval_builtin_crypto_extern(Frame& frame, const Instruction& inst, const Module::ExternDecl& ext) {
         if (ext.params.size() != inst.args.size()) return false;
-        const auto to_crypto_kind = [](Type t, salus::native::CryptoArgKind& out) {
+        const auto to_crypto_kind = [&](Type t, salus::native::CryptoArgKind& out) {
             switch (t.kind) {
             case Type::Text:
+            case Type::PatientId:
                 out = salus::native::CryptoArgKind::Text;
                 return true;
+            case Type::Struct:
+                if (t.shape < frame.image->structures.size() && frame.image->structures[t.shape].is_secret) {
+                    out = salus::native::CryptoArgKind::Text;
+                    return true;
+                }
+                return false;
             case Type::I64:
                 out = salus::native::CryptoArgKind::I64;
                 return true;
@@ -1357,13 +1400,36 @@ private:
         };
         salus::native::CryptoArgKind res_kind = salus::native::CryptoArgKind::Text;
         if (!to_crypto_kind(ext.result, res_kind)) return false;
+        std::vector<std::string> temp_secrets;
+        temp_secrets.reserve(inst.args.size());
+        struct WipeTempSecrets {
+            std::vector<std::string>& bufs;
+            ~WipeTempSecrets() noexcept {
+                for (std::string& s : bufs) {
+                    if (!s.empty()) {
+                        crypto_wipe(s.data(), s.size());
+                        std::atomic_signal_fence(std::memory_order_seq_cst);
+                        s.clear();
+                    }
+                }
+            }
+        } wipe_guard{temp_secrets};
         std::vector<salus::native::BuiltinCryptoArg> crypto_args(inst.args.size());
         for (std::size_t i = 0; i < inst.args.size(); ++i) {
             salus::native::CryptoArgKind ak = salus::native::CryptoArgKind::Text;
             if (!to_crypto_kind(ext.params[i], ak)) return false;
             crypto_args[i].kind = ak;
             const Value& v = arg(frame, inst, i);
-            if (ak == salus::native::CryptoArgKind::Text) {
+            if (ext.params[i].kind == Type::PatientId) {
+                crypto_args[i].text = &as<Protected>(v).bytes;
+            } else if (ext.params[i].kind == Type::Struct) {
+                const auto& obj = as<ObjectHandle>(v);
+                const auto* sec = obj ? dynamic_cast<const VmSecretResource*>(obj->sync_resource.get()) : nullptr;
+                temp_secrets.emplace_back(
+                    sec ? std::string(reinterpret_cast<const char*>(sec->bytes.data()), sec->bytes.size())
+                        : std::string{});
+                crypto_args[i].text = &temp_secrets.back();
+            } else if (ak == salus::native::CryptoArgKind::Text) {
                 crypto_args[i].text = &as<std::string>(v);
             } else if (ak == salus::native::CryptoArgKind::I64) {
                 crypto_args[i].i64 = as<std::int64_t>(v);
@@ -3306,6 +3372,123 @@ void Machine::step() {
         auto* res = static_cast<VmGuardResource*>(guard->sync_resource.get());
         Value next = operand(frame, inst, 1);
         store(frame, inst.dst, res->swap_payload(std::move(next)));
+        break;
+    }
+    case Op::SecretNew: {
+        const Type src_t = frame.function->slots.at(inst.args.at(0));
+        std::vector<std::uint8_t> bytes;
+        const auto copy_scalar_le = [&](auto v) {
+            bytes.resize(sizeof(v));
+            std::memcpy(bytes.data(), &v, sizeof(v));
+        };
+        if (src_t == Type::Text) {
+            const std::string& s = as<std::string>(arg(frame, inst, 0));
+            bytes.assign(reinterpret_cast<const std::uint8_t*>(s.data()),
+                         reinterpret_cast<const std::uint8_t*>(s.data()) + s.size());
+            if (inst.integer != 0) {
+                std::string moved = as<std::string>(take(frame, inst.args.at(0)));
+                if (!moved.empty()) {
+                    crypto_wipe(moved.data(), moved.size());
+                    std::atomic_signal_fence(std::memory_order_seq_cst);
+                }
+            }
+        } else if (src_t.kind == Type::Struct) {
+            Value moved = operand(frame, inst, 0);
+            auto obj = as<ObjectHandle>(moved);
+            if (obj && obj->resource) {
+                (void)salus::live_io::extract_and_wipe_bytes(obj->resource.get(), bytes);
+            }
+            drop_value(std::move(moved));
+        } else if (src_t.kind == Type::Array) {
+            const auto& arr = as<ArrayHandle>(arg(frame, inst, 0));
+            const std::size_t n = static_cast<std::size_t>(frame.image->arrays.at(src_t.shape).length);
+            bytes.resize(n, 0u);
+            if (arr && !arr->elements.empty()) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    const Value& el = arr->elements.size() == 1 ? arr->elements[0] : arr->elements.at(i);
+                    bytes[i] = as<std::uint8_t>(el);
+                }
+            }
+        } else if (src_t == Type::I8) copy_scalar_le(as<std::int8_t>(arg(frame, inst, 0)));
+        else if (src_t == Type::U8) copy_scalar_le(as<std::uint8_t>(arg(frame, inst, 0)));
+        else if (src_t == Type::I16) copy_scalar_le(as<std::int16_t>(arg(frame, inst, 0)));
+        else if (src_t == Type::U16) copy_scalar_le(as<std::uint16_t>(arg(frame, inst, 0)));
+        else if (src_t == Type::I32) copy_scalar_le(as<std::int32_t>(arg(frame, inst, 0)));
+        else if (src_t == Type::U32) copy_scalar_le(as<std::uint32_t>(arg(frame, inst, 0)));
+        else if (src_t == Type::I64) copy_scalar_le(as<std::int64_t>(arg(frame, inst, 0)));
+        else if (src_t == Type::U64 || src_t == Type::USize) copy_scalar_le(as<std::uint64_t>(arg(frame, inst, 0)));
+        else throw std::logic_error("mir::run: unsupported SecretNew operand");
+        const Type dst_t = frame.function->slots.at(inst.dst);
+        auto obj = std::make_shared<Object>();
+        obj->retained = frame.retained;
+        obj->origin = frame.image;
+        obj->type = dst_t;
+        obj->created = inst.pos;
+        obj->sync_resource = std::make_unique<VmSecretResource>(std::move(bytes));
+        store(frame, inst.dst, std::move(obj));
+        break;
+    }
+    case Op::SecretCtEq: {
+        const auto& a = as<ObjectHandle>(arg(frame, inst, 0));
+        const auto& b = as<ObjectHandle>(arg(frame, inst, 1));
+        const auto* ra = a ? dynamic_cast<const VmSecretResource*>(a->sync_resource.get()) : nullptr;
+        const auto* rb = b ? dynamic_cast<const VmSecretResource*>(b->sync_resource.get()) : nullptr;
+        const bool eq = ra && rb &&
+            salus_rt_crypto_ct_eq_n(
+                reinterpret_cast<const char*>(ra->bytes.data()), static_cast<std::int64_t>(ra->bytes.size()),
+                reinterpret_cast<const char*>(rb->bytes.data()), static_cast<std::int64_t>(rb->bytes.size())) != 0;
+        store(frame, inst.dst, eq);
+        break;
+    }
+    case Op::SecretByteLen: {
+        const auto& s = as<ObjectHandle>(arg(frame, inst, 0));
+        const auto* r = s ? dynamic_cast<const VmSecretResource*>(s->sync_resource.get()) : nullptr;
+        const std::size_t n = r ? r->bytes.size() : 0u;
+        const std::int32_t clamped = n > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())
+            ? std::numeric_limits<std::int32_t>::max()
+            : static_cast<std::int32_t>(n);
+        store(frame, inst.dst, clamped);
+        break;
+    }
+    case Op::SecretTryMlock: {
+        const auto& s = as<ObjectHandle>(arg(frame, inst, 0));
+        auto* r = s ? dynamic_cast<VmSecretResource*>(s->sync_resource.get()) : nullptr;
+        store(frame, inst.dst, r && r->try_mlock());
+        break;
+    }
+    case Op::PatientIdNew: {
+        const Type src_t = frame.function->slots.at(inst.args.at(0));
+        const std::string_view raw = src_t == Type::Phi
+            ? std::string_view(as<Protected>(arg(frame, inst, 0)).bytes)
+            : std::string_view(as<std::string>(arg(frame, inst, 0)));
+        const auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+        std::size_t lo = 0, hi = raw.size();
+        while (lo < hi && is_ws(raw[lo])) ++lo;
+        while (hi > lo && is_ws(raw[hi - 1])) --hi;
+        store(frame, inst.dst, Protected{std::string(raw.substr(lo, hi - lo))});
+        break;
+    }
+    case Op::PatientIdEq: {
+        const auto trim = [](std::string_view sv) {
+            const auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+            while (!sv.empty() && is_ws(sv.front())) sv.remove_prefix(1);
+            while (!sv.empty() && is_ws(sv.back())) sv.remove_suffix(1);
+            return sv;
+        };
+        const std::string_view na = trim(as<Protected>(arg(frame, inst, 0)).bytes);
+        const std::string_view nb = trim(as<Protected>(arg(frame, inst, 1)).bytes);
+        const bool eq = !na.empty() && !nb.empty() &&
+            salus_rt_crypto_ct_eq_n(na.data(), static_cast<std::int64_t>(na.size()),
+                                    nb.data(), static_cast<std::int64_t>(nb.size())) != 0;
+        store(frame, inst.dst, eq);
+        break;
+    }
+    case Op::PatientIdIsEmpty: {
+        std::string_view sv = as<Protected>(arg(frame, inst, 0)).bytes;
+        const auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+        while (!sv.empty() && is_ws(sv.front())) sv.remove_prefix(1);
+        while (!sv.empty() && is_ws(sv.back())) sv.remove_suffix(1);
+        store(frame, inst.dst, sv.empty());
         break;
     }
     case Op::AtomicNew: {
