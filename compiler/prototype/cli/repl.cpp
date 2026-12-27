@@ -265,6 +265,8 @@ struct ActiveNativeCell {
     const detail::Analysis& checked;
     const mir::CallRequirements& calls;
     PureFunctions required_pure;
+    const mir::NativeReplLibrary* cell_library = nullptr;
+    std::map<std::pair<std::uint32_t, std::string_view>, mir::Index> cell_destructors{};
 };
 
 bool changes_required_effects(const detail::Effects& effects, const PureFunctions& required) {
@@ -272,7 +274,7 @@ bool changes_required_effects(const detail::Effects& effects, const PureFunction
                                   &effects.cell_writes, &effects.ffi, &effects.phi_reveals, &effects.phi_maps,
                                   &effects.assertions, &effects.debug_hooks, &effects.unsafe_blocks})
         for (const auto* fn : *functions)
-            if (!fn->local && required.contains({fn->pos.file, fn->name})) return true;
+            if ((!fn->local || fn->name.starts_with('~')) && required.contains({fn->pos.file, fn->name})) return true;
     return false;
 }
 
@@ -305,8 +307,15 @@ struct NativeModuleReadError : std::runtime_error { using std::runtime_error::ru
 using NativeDispatch = std::function<void(std::uint32_t, std::string_view, std::int32_t, bool,
                                           const mir::NativeReplValue*, std::uint64_t, mir::NativeReplValue*)>;
 void add_predicate_destructors(PureFunctions& result, const detail::Effects& effects) {
+    detail::FunctionSet destructors;
     for (const auto* fn : detail::reaching_callers(effects.callees, effects.predicate_targets))
-        if (fn->name.starts_with('~')) result.emplace(fn->pos.file, fn->name);
+        if (fn->name.starts_with('~')) {
+            result.emplace(fn->pos.file, fn->name);
+            destructors.insert(fn);
+        }
+    for (const auto* fn : detail::reaching_callers(effects.callees, destructors))
+        if (!fn->parameter_default && (!fn->local || fn->name.starts_with('~')))
+            result.emplace(fn->pos.file, fn->name);
 }
 
 struct NativeCallbacks {
@@ -584,7 +593,7 @@ struct NativeSession {
             }();
             auto& entry = code.functions.front();
             for (const auto& instruction : entry.code) {
-                if (instruction.op != mir::Op::Call) continue;
+                if (instruction.op != mir::Op::Call || instruction.local_closure_call) continue;
                 const auto& target = code.functions[instruction.target];
                 if (!target.method_specialization) continue;
                 const auto index = specializations.at({target.pos.file, target.name});
@@ -616,13 +625,21 @@ struct NativeSession {
                         throw;
                     }
                 }();
-                ActiveNativeCell active{*this, cell, prompt.bindings, analysis, entry.call_requirements, {}};
+                ActiveNativeCell active{*this, cell, prompt.bindings, analysis, entry.call_requirements, {},
+                                        &compiled, {}};
+                for (mir::Index i = 1; i < code.functions.size(); ++i) {
+                    const auto& fn = code.functions[i];
+                    if (fn.name.starts_with('~') && !fn.code.empty())
+                        active.cell_destructors.emplace(std::pair{fn.pos.file, std::string_view(fn.name)}, i);
+                }
                 add_pure_functions(active.required_pure, required_pure);
                 callbacks.active = &active;
                 const auto clear_cell = [](NativeCallbacks* context) { context->active = nullptr; };
                 const std::unique_ptr<NativeCallbacks, decltype(clear_cell)> active_scope(&callbacks, clear_cell);
                 // 셀의 깊이는 0으로 시작한다. 첫 프로그램 호출의 깊이는 1이다.
                 compiled.call(0, 0, prompt.frame.values.data() + 1, returned.values.data());
+                // 셀이 직접 반환한 소유 값은 셀 라이브러리와 활성 셀 문맥이 살아 있을 때 해제한다.
+                native_repl_drop_object(&callbacks, std::exchange(returned.values.front().object, nullptr), 0, 0);
             }
         }
         auto& result = returned.values.front();
@@ -723,6 +740,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     NativeCallbacks callbacks{input, output, diagnostics, {}};
     NativePrompt prompt;
     std::shared_ptr<const NativeSession> session;
+    std::vector<std::shared_ptr<const NativeSession>> retired_sessions;
     // 같은 import나 재수출 이름으로 중단점을 지울 수 있도록 설정할 때 입력한 이름을 보관한다.
     std::map<std::uint32_t, std::map<std::string, std::string, std::less<>>> breakpoints;
     std::vector<modules::File> files;
@@ -859,6 +877,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     auto reload = [&] {
         try {
             if (auto candidate = build(source_path, session.get())) {
+                if (callbacks.submitting && session) retired_sessions.push_back(session);
                 session = std::move(candidate);
                 diagnostics << "Native module reloaded.\n";
             } else diagnostics << "Native module unchanged.\n";
@@ -872,6 +891,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         try {
             auto candidate = build(request, nullptr);
             prompt.reset();
+            retired_sessions.clear();
             source_path.swap(request);
             session = std::move(candidate);
             breakpoints.clear();
@@ -934,9 +954,42 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         return true;
     };
     callbacks.destroy = [&](const native::DestructorIdentity& destructor, native::Object* self, std::int32_t depth) {
+        const auto key = std::pair{destructor.file, std::string_view(destructor.name)};
         const auto generation = session;
-        const auto index = generation->functions.at({destructor.file, destructor.name});
-        generation->library.destroy(index, depth, self);
+        if (const auto it = generation->functions.find(key); it != generation->functions.end()) {
+            generation->library.destroy(it->second, depth, self);
+            return;
+        }
+        if (const auto it = generation->specializations.find(key); it != generation->specializations.end()) {
+            generation->library.destroy(it->second, depth, self);
+            return;
+        }
+        for (auto rev = retired_sessions.rbegin(); rev != retired_sessions.rend(); ++rev) {
+            const auto old = *rev;
+            if (const auto it = old->specializations.find(key); it != old->specializations.end()) {
+                old->library.destroy(it->second, depth, self);
+                return;
+            }
+            if (const auto it = old->functions.find(key); it != old->functions.end()) {
+                old->library.destroy(it->second, depth, self);
+                return;
+            }
+        }
+        if (callbacks.active) {
+            if (const auto it = callbacks.active->loaded.specializations.find(key);
+                it != callbacks.active->loaded.specializations.end()) {
+                callbacks.active->loaded.library.destroy(it->second, depth, self);
+                return;
+            }
+            if (callbacks.active->cell_library) {
+                if (const auto it = callbacks.active->cell_destructors.find(key);
+                    it != callbacks.active->cell_destructors.end()) {
+                    callbacks.active->cell_library->destroy(it->second, depth, self);
+                    return;
+                }
+            }
+        }
+        throw std::out_of_range("missing native destructor: " + destructor.name);
     };
     callbacks.dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth, bool predicate,
                              const mir::NativeReplValue* args, std::uint64_t arity, mir::NativeReplValue* result) {
@@ -1048,6 +1101,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                 failure = std::current_exception();
             }
             callbacks.submitting = false;
+            retired_sessions.clear();
             if (callbacks.cleanup_failure) failure = std::exchange(callbacks.cleanup_failure, {});
             callbacks.required_destructors.clear();
             try {

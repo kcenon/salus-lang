@@ -1433,7 +1433,9 @@ private:
         const std::size_t base = frames_.size();
         const Counter active(in_destructor_);
         coop::detail::SyncRegion synchronous;
-        push_frame(*self->origin, function_index, none);
+        const bool keep_origin = debugger_ && debugger_->live &&
+                                 !debugger_->live->image()->functions.contains({fn.pos.file, fn.name});
+        push_frame(*self->origin, function_index, none, keep_origin ? self->retained : nullptr);
         frames_.back().slots[0] = ObjectHandle(self); // 빌린 것이므로 owners에 절대 들어가지 않는다.
         run_frames(base);
     }

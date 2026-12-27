@@ -74,6 +74,7 @@ STAGE_TOOLS = {
 STAGE_PREREQUISITES = {
     "native-lifecycle-asan": ("native-runtime",),
     "array-assign-and-float-range": ("native-runtime",),
+    "generic-destructor-debug-repl": ("native-runtime",),
     "stage7-slices": ("native-runtime",),
     "stage7-phi-ownership": ("native-runtime",),
     **{sid: ("sanitizer-build",) for sid in
@@ -184,6 +185,7 @@ REGRESSION_SUITES = {
         "tests/run/",
         "stdlib/",
     ),
+    "generic-destructor-debug-repl": ("tests/prototype/test_generic_destructor_debug_repl.py", PROCESSOR),
     "generic-enums-and-impls": ("tests/prototype/test_generic_enums_and_impls.py", PROCESSOR),
     "integer-unit-convert": ("tests/prototype/test_integer_unit_convert.py", PROCESSOR),
     "lang-core-completeness": ("tests/prototype/test_lang_core_completeness.py", PROCESSOR),
@@ -546,7 +548,7 @@ CI_PROFILES = {
         "cli-lsp", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
         "stdlib-path-cli", "array-assign-and-float-range", "boundary-guardrails",
         "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner",
-        "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
+        "generic-destructor-debug-repl", "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
         "lang-ergonomics-and-combinators", "local-and-disjoint-borrows", "multi-param-generics",
         "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
         "opus55-runtime-systems", "opus55-stdlib-pure", "ref-returns-and-concept-check",

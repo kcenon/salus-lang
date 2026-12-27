@@ -4301,6 +4301,44 @@ void test_mir_verify() {
                     "OK|OK|OK|OK", got);
     }
 
+    // 9b. Used and unused generic struct destructors lower cleanly across all 4 paths (#608).
+    {
+        const std::string got = attempt([&] {
+            const auto prog = salus::parse(
+                "module u_generic_dtor_four_paths;\n"
+                "export struct UsedGuard<T> { export v: T; ~UsedGuard() { io::println(1); } }\n"
+                "export struct UnusedGuard<T> { export v: T; ~UnusedGuard() { io::println(2); } }\n"
+                "fn main() {\n"
+                "    let g = UsedGuard::<i32> { v: 7 };\n"
+                "    io::println(g.v);\n"
+                "}\n");
+            salus::detail::Effects effects;
+            const auto analysis = salus::detail::analyze(prog, true, nullptr, &effects);
+            const Module m_def = lower(prog, false);
+            const Module m_dbg = lower(prog, true);
+            const Module m_ret = lower(prog, analysis, true, true);
+
+            salus::Statement repl_stmt = salus::parse_repl_cell("{ let g = UnusedGuard::<i32> { v: 9 }; g.v }");
+            repl_stmt.kind = salus::Statement::Kind::Tail;
+            salus::Function repl_cell{};
+            repl_cell.pos = repl_cell.result.pos = repl_stmt.pos;
+            repl_cell.name = "<repl>";
+            repl_cell.body.push_back(std::move(repl_stmt));
+            salus::detail::CellBindings staged;
+            const auto repl_analysis = salus::detail::analyze_repl_cell(prog, effects, repl_cell, staged);
+            const Module m_repl = lower_repl_cell(repl_cell, repl_analysis);
+            const bool has_cell_dtor = std::ranges::any_of(m_repl.functions, [](const Function& fn) {
+                return fn.name == "~UnusedGuard::<i32>" && !fn.code.empty();
+            });
+
+            return rule_of(m_def) + "|" + rule_of(m_dbg) + "|" +
+                   rule_of(m_ret) + "|" + rule_of(m_repl) + "|" + (has_cell_dtor ? "dtor" : "missing");
+        });
+        table.check("lower/generic-struct-destructor-four-paths",
+                    "used and unused generic struct destructors pass mir::verify across all 4 lowering paths",
+                    "OK|OK|OK|OK|dtor", got);
+    }
+
     // 10. Deterministic single-instruction mutation harness over lowered MIR modules.
     {
         const std::string got = attempt([&] {

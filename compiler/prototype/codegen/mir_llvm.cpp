@@ -7299,9 +7299,9 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         while (is_array(type)) type = shape_of(module, type).element;
         return value_type(type) || type == Type::Unit || type == Type::Range || type == Type::F32;
     };
-    const Index count = cell ? 1 : module.functions.size();
-    for (Index index = 0; index < count; ++index) {
+    for (Index index = 0; index < module.functions.size(); ++index) {
         const auto& fn = module.functions[index];
+        if (cell && index > 0 && fn.code.empty()) continue;
         if (fn.parameters > fn.slots.size()) invalid("function has more parameters than slots");
         if ((fn.result != Type::Unit && !value_type(fn.result)) ||
             !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, value_type))
@@ -7319,6 +7319,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
             emit_destructor_callback(context, index, body);
             continue;
         }
+        if (cell && index > 0) continue;
         body << "define void @salus_repl_call_" << index << "(i32 %depth, ptr %args, ptr %out)" << sanitize
              << " uwtable {\nentry:\n";
         std::string arguments = "i32 %depth";

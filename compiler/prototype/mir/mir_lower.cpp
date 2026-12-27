@@ -3678,7 +3678,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     // 살아 있는 객체는 편집된 소스에서 그 타입의 마지막 생성보다 오래 남을 수 있다.
     if (debug || retain_destructors) {
         for (const auto& structure : program.structures) {
-            if (!structure.destructor) continue;
+            if (!structure.destructor || structure.type_parameter) continue;
             ids.emplace(&*structure.destructor, declarations.size());
             declarations.push_back(&*structure.destructor);
         }
@@ -3752,6 +3752,22 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     return module;
 }
 
+static const salus::Expr* first_function_expr(const salus::Function& fn) {
+    if (!fn.contracts.empty()) return &fn.contracts.front().predicate;
+    for (const auto& st : fn.body) {
+        if (!st.values.empty()) return &st.values.front();
+        if (st.function) {
+            if (const auto* found = first_function_expr(*st.function)) return found;
+        }
+    }
+    return nullptr;
+}
+
+static bool has_analyzed_body(const salus::Function& fn, const detail::Analysis& analysis) {
+    const salus::Expr* expr = first_function_expr(fn);
+    return !expr || analysis.exprs.contains(expr);
+}
+
 Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& analysis) {
     Module module;
     FunctionIds ids{{&cell, 0}};
@@ -3765,24 +3781,42 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
         ids.emplace(&instance->body, declarations.size());
         declarations.push_back(&instance->body);
     }
+    for (const auto* fn : analysis.local_functions) {
+        if (ids.try_emplace(fn, declarations.size()).second) declarations.push_back(fn);
+    }
+    for (const auto& closure : analysis.closures) {
+        if (ids.try_emplace(&closure->body, declarations.size()).second) declarations.push_back(&closure->body);
+    }
     Types types(module, ids, declarations);
     for (Index index = 0; index < declarations.size(); ++index) {
         const auto* decl = declarations[index]; // 명목 타입을 낮추는 과정에서 소멸자가 추가될 수 있다.
         const auto& signature = analysis.signatures.at(decl);
         Function fn{decl->name, decl->pos, types.lower(signature.result, decl->result.pos),
                     signature.params.size(), {}, {}, {}, none, {}, {}};
+        fn.block_local = decl->local;
         fn.method_specialization = decl->type_parameter.has_value();
         fn.result_borrowed = uses_borrowed_struct_mir(signature.result);
         fn.is_async = decl->is_async;
-        for (Index i = 0; i < fn.parameters; ++i)
-            fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));
+        for (Index i = 0; i < fn.parameters; ++i) {
+            const Type type = types.lower(signature.params[i], decl->params[i].type.pos);
+            fn.slots.push_back(type);
+            if (decl != &cell && types.owns(type) && !decl->name.starts_with('~') &&
+                !signature.params[i].is_borrowed_value() && !decl->params[i].type.is_live_handle_borrow())
+                fn.owners.push_back(i);
+        }
         // 가져온 함수 본문은 현재 실행 중인 판에 남는다. 셀은 해당 함수의 서명만 사용한다.
+        // 셀에서 새로 특수화된 소멸자·지역 함수는 셀 본문과 함께 낮춘다.
         if (decl == &cell) {
             for (Index i = 0; i < fn.parameters; ++i) module.repl_binding_outputs.push_back(i);
             Lowerer(analysis, ids, types, fn, false, false, &cell.body.front(), &module.repl_binding_outputs).body(cell);
+        } else if (decl->local && has_analyzed_body(*decl, analysis)) {
+            Lowerer(analysis, ids, types, fn, false, false).body(*decl);
         }
+        if (!module.tasks)
+            module.tasks = std::ranges::any_of(fn.code, [](const Instruction& inst) { return inst.op == Op::ClockNow; });
         module.functions.push_back(std::move(fn));
     }
+    inherit_local_requirements(module);
     for (const Expr* expr : detail::cell_expressions(cell.body.front(), analysis))
         if (expr->kind == Expr::Kind::Timeout || analysis.exprs.at(expr).builtin == detail::Builtin::ClockNow) module.tasks = true;
     verify_or_throw(module, true);

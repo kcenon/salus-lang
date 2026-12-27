@@ -1498,10 +1498,18 @@ __attribute__((destructor)) static void unregister_globals() {
                                 decltype(&salus_audit_validate_phi_reason));
     const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
     if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
-    const Index count = cell ? 1 : module.functions.size();
-    calls_.resize(count);
-    destructors_.resize(count);
-    for (Index i = 0; i < count; ++i) {
+    calls_.resize(cell ? 1 : module.functions.size());
+    destructors_.resize(module.functions.size());
+    for (Index i = 0; i < module.functions.size(); ++i) {
+        if (cell && i > 0) {
+            if (module.functions[i].name.starts_with('~') && !module.functions[i].code.empty()) {
+                const auto name = "salus_repl_destroy_" + std::to_string(i);
+                const auto destroy = reinterpret_cast<Destroy>(dlsym(candidate.get(), name.c_str()));
+                if (!destroy) throw std::runtime_error("native REPL module is missing a destructor entry point");
+                destructors_[i] = destroy;
+            }
+            continue;
+        }
         if (module.functions[i].name.starts_with('~')) {
             const auto name = "salus_repl_destroy_" + std::to_string(i);
             const auto destroy = reinterpret_cast<Destroy>(dlsym(candidate.get(), name.c_str()));
