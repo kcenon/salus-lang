@@ -147,6 +147,7 @@ Exit codes: 0 success, 1 source diagnostic / failed test / panic, 2 tool or envi
 | `E_BORROW` · `E_LIFETIME` | Borrow rule violation, reference outliving its owner | Check |
 | `E_MATCH` | Non-exhaustive pattern match | Check |
 | `E_MIR` | Construct not yet supported by the MIR engine / build (runs on AST) | Before run / build |
+| `E_AST` | Post-freeze construct outside the frozen AST interpreter / default REPL (use `salus run` / `--engine mir` or `salus build`) | Before AST run / REPL commit |
 | `E_MODULE_…` · `E_PROJECT…` | Module and project file errors | Check |
 | `E_TEST_…` · `E_TRACE_…` | Test comparison and requirements traceability errors | Test / Trace |
 | `E_RUNTIME` | Overflow, division by zero, out-of-bounds index, contract failure, deadlock | Runtime |

@@ -1569,6 +1569,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     auto moves = check_cell_moves(cell, s.bindings.moves, s.checker.move_queries());
     detail::enforce_repl_cell_safety_class(s.module, s.analysis, cell, &s.checker.callers(), nullptr, prev_closures,
                                            prev_instances);
+    if (!type_only) detail::check_ast_repl_cell_supported(s.analysis, cell);
     committed = true;
     if (type_only) return type_text(type);
 

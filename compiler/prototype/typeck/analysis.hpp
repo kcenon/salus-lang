@@ -824,6 +824,8 @@ void enforce_repl_cell_safety_class(const Program& program, const Analysis& anal
                                     std::size_t prev_closures = 0, std::size_t prev_instances = 0);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.
 bool analyze_document(const Program& program, Analysis& analysis);
+void check_ast_program_supported(const Analysis& analysis);
+void check_ast_repl_cell_supported(const Analysis& analysis, const Statement& cell);
 EntryOutcome execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
                              const RunOptions& options);
 

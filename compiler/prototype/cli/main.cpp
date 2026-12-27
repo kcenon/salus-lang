@@ -723,6 +723,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
         if (command.explore) {
             if (command.action == Action::RunAst) {
                 const auto analysis = salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
+                salus::detail::check_ast_program_supported(analysis);
                 if (analysis.live_io)
                     throw salus::Diagnostic{analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in schedule exploration"};
                 return explore_schedules(files, command, input, fingerprint, [&](const auto& opts, auto& sink) {

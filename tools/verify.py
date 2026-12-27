@@ -42,7 +42,7 @@ CLANG_STAGES = (
     "m1", "m1-hu-two-paths", "g2-engines", "g2-parity", "claims", "perf-guarantees", "supervisor-dev",
     "compiler-audit-allow", "phi-generic", "editor-formatter-contract", "coding-parse", "cli-sbom-provenance",
     "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
-    "mir-verify",
+    "mir-verify", "ast-freeze",
     "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "sbom-sealed-integrity", "m5-evidence", "cvd-drill",
     "qualification-kit", "g4-review-dossier",
     "dicom-echo", "dicom-store", "dicom-query-retrieve",
@@ -350,6 +350,16 @@ STAGE_INPUTS = {
     "semantic-units": (PROCESSOR, "tests/prototype/test_semantic_units.py"),
     "release-security": (PROCESSOR, "tests/prototype/test_release_security.py"),
     "mir-verify": (PROCESSOR, "stdlib/", "tests/run/", _EXAMPLES, "tests/prototype/test_mir_verify.py"),
+    "ast-freeze": (
+        PROCESSOR,
+        "docs/adr/adr-017-execution-engine-consolidation.md",
+        "docs/adr/adr-017-execution-engine-consolidation.ko.md",
+        "CONTRIBUTING.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "tests/ui/declarative/README.md",
+        "tests/prototype/test_ast_freeze.py",
+    ),
     "native-runtime": (PROCESSOR,),
     "native-lifecycle-asan": (PROCESSOR, "tests/g2/test_native_lifecycle_asan.py"),
     "g2-linux-evidence-contract": ("review/g2-coverage/plan.json", "review/g2-coverage/evidence/e6a359b-linux-x86-64/", "tests/g2/test_g2_evidence_contract.py"),
@@ -523,7 +533,7 @@ CI_PROFILES = {
         "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage",
         "units-display-entry", "scoped-async-borrow",
         "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
-        "release-security", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "native-runtime", "mir-verify",
+        "release-security", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "native-runtime", "mir-verify", "ast-freeze",
         "qualification-kit",
         "g4-review-dossier",
         "fhir-ig-acceptance",
@@ -1312,6 +1322,7 @@ def full_stages(binary):
     yield "semantic-units", "unittest", py + ["tests/prototype/test_semantic_units.py"], None
     yield "release-security", "unittest", py + ["tests/prototype/test_release_security.py"], None
     yield "mir-verify", "unittest", py + ["tests/prototype/test_mir_verify.py", str(binary)], None
+    yield "ast-freeze", "unittest", py + ["tests/prototype/test_ast_freeze.py", str(binary)], None
     argv, compiler = make("build", "sanitized-runtime")
     yield "native-runtime", "archive", argv, compiler.with_name("libsalus_rt_sanitized.a")
     yield "native-lifecycle-asan", "unittest", py + ["tests/g2/test_native_lifecycle_asan.py"], None

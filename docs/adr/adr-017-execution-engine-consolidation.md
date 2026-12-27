@@ -1,118 +1,121 @@
-# ADR-017: Execution Engine Consolidation Feasibility Audit (AST Interpreter vs. MIR VM)
+# ADR-017: Execution Engine Consolidation and Bounded AST Interpreter Freeze
 
 > **Language**: **English** | [한국어](adr-017-execution-engine-consolidation.ko.md)
 
-- **Status**: Proposed (Step 1.5 Early Feasibility Audit — [#585](https://github.com/kcenon/salus-lang/issues/585), [#593](https://github.com/kcenon/salus-lang/issues/593); no code deletion in this PR)
-- **Date**: 2026-12-27
-- **Baseline**: `develop @ cc6e047f`
-- **Tracking**: [#585](https://github.com/kcenon/salus-lang/issues/585), [#590](https://github.com/kcenon/salus-lang/issues/590), [#593](https://github.com/kcenon/salus-lang/issues/593)
+- **Status**: Accepted (Amended in [#611](https://github.com/kcenon/salus-lang/issues/611) — Bounded Option B2: AST interpreter frozen at the post-`#590` feature set with **no scheduled removal**; removal deferred to a separate evidence-based decision in [#593](https://github.com/kcenon/salus-lang/issues/593))
+- **Date**: 2026-12-27 (initial feasibility audit); amended 2026-12-28 ([#611](https://github.com/kcenon/salus-lang/issues/611))
+- **Baseline**: Initial audit `develop @ cc6e047f`; amended at `develop @ 8bfbbea4` (after `#590`, `#606`, `#609`, `#610`, and `#607`)
+- **Tracking**: [#585](https://github.com/kcenon/salus-lang/issues/585), [#590](https://github.com/kcenon/salus-lang/issues/590), [#591](https://github.com/kcenon/salus-lang/issues/591), [#592](https://github.com/kcenon/salus-lang/issues/592), [#593](https://github.com/kcenon/salus-lang/issues/593), [#606](https://github.com/kcenon/salus-lang/issues/606), [#607](https://github.com/kcenon/salus-lang/issues/607), [#609](https://github.com/kcenon/salus-lang/issues/609), [#610](https://github.com/kcenon/salus-lang/issues/610), [#611](https://github.com/kcenon/salus-lang/issues/611)
 - **Numbering Note**: Early planning notes referenced ADR-016; ADR-016 was already allocated on 2026-12-21 to stackless coroutine runtime standardization ([#524](https://github.com/kcenon/salus-lang/issues/524)), so this decision record is assigned **ADR-017**.
 
 ## 1. Context and Exhaustive Call-Site Audit
 
-Before implementing Phase 2B (`#590`: local integer inference with `i32` default, unified `&T`/`&mut T`, `fn` pointers, immediately-awaited `async fn(&mut self)`), Phase 2C (`#591`: `Box<T>` iterative drop, nested `Vec<T>`, FFI-bounded `unsafe` pointers, `JsonValue` DOM), and Phase 3 (`#592`: pinned-address `Secret<T>`, default `Phi<T>`), this audit conservatively assesses whether the compiler should continue maintaining three full execution engines (AST interpreter, MIR VM, LLVM native AOT) or consolidate dynamic execution onto the single MIR VM documented in [04 §4.2](../04-dual-execution.md#42-why-split-at-mir).
+Before implementing Phase 2B (`#590`: local integer inference with `i32` default, unified `&T`/`&mut T`, `fn` pointers, immediately-awaited `async fn(&mut self)`), Phase 2C (`#591`: `Box<T>` iterative drop, nested `Vec<T>`, FFI-bounded `unsafe` pointers, `JsonValue` DOM), and Phase 3 (`#592`: pinned-address `Secret<T>`, default `Phi<T>`), the initial 2026-12-27 audit assessed whether the compiler should continue maintaining three full execution engines (AST interpreter, MIR VM, LLVM native AOT) or consolidate dynamic execution onto the single MIR VM documented in [04 §4.2](../04-dual-execution.md#42-why-split-at-mir).
 
-### 1.1 Execution Layer Footprint (`develop @ cc6e047f`)
+After completing `#590` and the four preparatory issues (`#606`, `#609`, `#610`, `#607`), empirical measurements showed that both extremes fail: implementing every new feature three times is unsustainable, yet deleting the AST interpreter today is not justified by the evidence. This ADR is therefore amended from Option A (scheduled removal) to a **bounded form of Option B2 (freeze without scheduled removal)**.
 
-| Component | Path | Lines (LOC) | Share of Core | Current Role |
+### 1.1 Execution Layer Footprint (`cc6e047f` Audit vs. Post-`#590` / `8bfbbea4`)
+
+| Component | Path | `cc6e047f` LOC | `8bfbbea4` LOC | Role After `#610` / `#611` |
 |---|---|---:|---:|---|
-| AST reference interpreter | `compiler/prototype/typeck/engine_interpreter.cpp` | 4,016 | 22.0% | Default `salus run`, default `salus repl` (`ReplInterpreter`), `--engines=both`, AST replay |
-| AST interpreter header | `compiler/prototype/typeck/engine_interpreter.hpp` | 34 | — | `ReplInterpreter` Pimpl declaration |
-| MIR lowering | `compiler/prototype/mir/mir_lower.cpp` | 3,523 | 19.3% | Shared lowering from checked AST/Sema (`salus::mir::lower` & `lower_repl_cell`) |
-| MIR VM | `compiler/prototype/mir/mir_vm.cpp` | 3,807 | 20.8% | `salus run --engine mir`, `--trace-mir`, `salus debug`, hot reload, native/MIR replay |
-| LLVM backend | `compiler/prototype/codegen/mir_llvm.cpp` | 6,916 | 37.9% | `salus build`, `salus run --engine native`, `emit-llvm`, native REPL JIT helper |
-| **Total (4 core `.cpp` units)** | **Lowering + 3 execution backends** | **18,262** | **100.0%** | **Plus `engine.cpp` (2,093 LOC) and `cli/repl.cpp` (1,150 LOC) hosting REPL sessions** |
+| AST reference interpreter | `compiler/prototype/typeck/engine_interpreter.cpp` | 4,016 | 4,422 (+406) | Frozen comparison engine (`--engine ast`, `--engines=both`, `salus verify`, default `salus repl`, AST replay) |
+| AST interpreter header | `compiler/prototype/typeck/engine_interpreter.hpp` | 34 | 34 | `ReplInterpreter` Pimpl declaration |
+| MIR lowering | `compiler/prototype/mir/mir_lower.cpp` | 3,523 | 3,865 | Shared lowering from checked AST/Sema (`salus::mir::lower` & `lower_repl_cell`) |
+| MIR verifier | `compiler/prototype/mir/mir_verify.cpp` | — | 1,651 | Structural, CFG, slot, and ownership-transfer verification before VM/LLVM (`#606`, `#609`) |
+| MIR VM | `compiler/prototype/mir/mir_vm.cpp` | 3,807 | 4,098 | Default `salus run`, default `salus test`, `--trace-mir`, `salus debug`, hot reload, MIR/native replay (`#610`) |
+| LLVM backend | `compiler/prototype/codegen/mir_llvm.cpp` | 6,916 | 7,268 | `salus build`, `salus run --engine native`, `emit-llvm`, native REPL JIT helper |
 
-Two critical architectural facts shape consolidation:
+During `#590` alone, the four core execution-layer files (`engine_interpreter.cpp`, `mir_lower.cpp`, `mir_vm.cpp`, `mir_llvm.cpp`) grew by **1,391 lines**, of which **406 lines** went into `engine_interpreter.cpp`. Continuing triple implementation across `#591` (`Box<T>`, nested `Vec<T>`, raw pointers, `JsonValue`) and `#592` (`Secret<T>`, default `Phi<T>`) would repeat that duplication on code that is not the default runtime engine.
 
-1. **Developer tooling already lives exclusively on MIR VM**: `salus debug` (`mir_debug.cpp`), live hot reload (`mir_reload.cpp`), `--trace-mir`, interrupted recordings, and input-boundary recordings already execute strictly on MIR VM and explicitly reject `--engine ast` (`compiler/prototype/cli/main.cpp:1239-1255`, `:2135`). Native and MIR recordings already replay on MIR VM by default (`cli/main.cpp:1252`).
-2. **REPL MIR lowering already exists for `--engine native`**: `mir::lower_repl_cell(cell, analysis)` (`compiler/prototype/mir/mir_lower.cpp:3487-3521`) already compiles single REPL cells with `module.repl_binding_outputs`, exercised by `run_native_repl` (`compiler/prototype/cli/repl.cpp:576`).
+### 1.2 Post-Baseline Empirical Evidence Against Immediate Removal (`#606`–`#610`)
 
-### 1.2 Exhaustive Call-Site, Test, CI, and Documentation Inventory
+Four completed prerequisites changed the evidence picture:
 
-| Surface | Verified Locations (`develop @ cc6e047f`) | Coupling to `engine_interpreter.cpp` |
+1. **Structural MIR verification (`#606`, `#609`) does not detect wrong-but-well-formed computation**: `mir::verify` (`mir_verify.cpp`) now blocks malformed MIR before `mir_vm`, `mir_llvm`, `mir_reload`, and native REPL execution, eliminating silent verification bypasses. However, in the `#606` mutation study (`1,505` mutations), **852 of 1,505 computation mutations were caught only by value comparison, compared with 0 caught by verifier rules**.
+2. **Existing external and generated oracles are narrow**:
+   - The C++ oracle in `tests/fuzz/differential/mir_vs_llvm_fuzz.cc` uses one template (integer arithmetic, a fixed array, a loop, and integer `match`).
+   - The Python oracle in `tests/fuzz/differential/test_three_engine_fuzz.py` uses one template with 20 seeds (structs, one generic destructor, references, `Vec`, closures, `Option`/`Result`, `Phi`).
+   - Neither generates user-defined enums, `async` code, or ownership moves across branches and loops.
+   - Freezing AST output as golden files is not an adequate substitute: golden snapshots cover no new programs and enshrine existing AST defects as ground truth.
+3. **Default execution has already moved to MIR VM (`#610`)**: `salus run` and `salus test` now default to `mir` (`CL-62` updated accordingly), while developer tooling (`salus debug`, hot reload, `--trace-mir`, interrupted/input-boundary recordings) already runs exclusively on MIR VM.
+4. **Test and verification reports record executed engines per case (`#607`)**: `salus test` and `salus verify` now record per-case `engines`, top-level `engine_sets`, `without_ast`, and explicit `unsupported` statuses for `// engines:` exclusions instead of mislabeling partial runs as three-engine comparisons.
+
+### 1.3 Exhaustive Call-Site, Test, CI, and Documentation Inventory
+
+| Surface | Verified Locations | Coupling to `engine_interpreter.cpp` |
 |---|---|---|
-| CLI `salus run` & `replay` | `compiler/prototype/cli/main.cpp:461, 723, 766, 1252-1253, 1961, 1970-1977` | `Action::RunAst` is the default for `salus run`; `--explore-schedules` branches AST vs. MIR; `salus replay` falls back to AST unless `r.mir \|\| r.native` |
-| CLI `salus repl` & host session | `compiler/prototype/cli/repl.cpp:1080`, `compiler/prototype/typeck/engine.cpp:1392` (`ReplSession::Impl`), `engine_interpreter.cpp:3955-3977` (`ReplInterpreter`) | Default interactive/piped REPL routes every cell through `ReplInterpreter`; `--engine native` uses `lower_repl_cell` (`cli/repl.cpp:576`) for copy bindings only |
-| CLI `salus test` & `--engines=both` | `compiler/prototype/cli/cli_test.cpp:180-185, 592, 791-828` | `parse_cli_engines("both")` expands to `{ast=true, mir=true, native=true}` (all 3 engines); `exercise()` compares AST vs. MIR and MIR vs. native |
-| Recording driver | `compiler/prototype/cli/cli_recording.cpp:515` | Calls `detail::execute_checked` for AST-backed runs |
-| C++ unit tests | `tests/unit/frontend.cpp` (9 calls to `salus::execute` / `detail::execute_checked`) | Directly invokes AST execution on checked programs alongside MIR VM comparisons |
-| Claims verification | `tests/claims/test_claims.py` (`PROMOTED` = 15 claims including `CL-62`) | Hardcodes `for engine in ("ast", "mir"):` in both reject and accept test methods |
-| G2 differential harnesses | `tests/g2/test_engines.py`, `tests/g2/test_engine_parity.py` (`ENGINES = ("ast", "mir", "native")`) | Cross-checks stdout, stderr audits, exit status, and `--trace-tasks` across all 3 engines |
-| Differential fuzzers | `tests/fuzz/differential/ast_vs_mir_fuzz.cc`, `mir_vs_llvm_fuzz.cc:239`, `test_differential_parity.py` | Compares AST vs. MIR (and AST vs. MIR vs. C++ oracle vs. LLVM) |
-| Prototype CLI & example suites | `tests/prototype/test_cli.py` (307 matches for `ast`, 471 for `engine`), `test_examples.py` (50), `test_declarative_sal_runner.py` (56), `tests/doc/test_compiler_examples.py` (48), `test_cli_contract.py` (36), `tests/prototype/golden/usage.txt` | Tests default `salus run`, explicit `--engine ast`, REPL semantics, and help output |
-| CI & build targets | `compiler/prototype/Makefile:140, 148-149`, `.github/workflows/{ci-matrix,prototype-regression,release-multiplatform,fuzz-nightly,linux-x86-64-g2,linux-arm64-target-approval,macos-arm64-target-approval}.yml` | Runs `salus test --engines=both`, `--engine ast` smoke checks, and `diff_ast_mir` libFuzzer target |
-| Bilingual docs & diagrams | `docs/` and `spec/` (**112** file matches, including historical `docs/prereg/` & 6 SVG diagram pairs) | Documents "three execution engines", `salus run` AST default, `--engine ast`, and `CL-62` AST+MIR claim wording |
+| CLI `salus run` & `replay` | `compiler/prototype/cli/main.cpp` | `salus run` defaults to `Action::RunMir` (`#610`); explicit `--engine ast` invokes `detail::execute_checked` (guarded pre-execution by `check_ast_program_supported`); `salus replay` uses AST only for legacy AST recordings or explicit `--engine ast` |
+| CLI `salus repl` & host session | `compiler/prototype/cli/repl.cpp`, `compiler/prototype/typeck/engine.cpp` (`ReplSession::Impl`), `engine_interpreter.cpp` (`ReplInterpreter`) | Default interactive/piped REPL routes cells through `ReplInterpreter` for the frozen feature set, rejecting unsupported features via `check_ast_repl_cell_supported` before committing the cell so prior bindings survive; `--engine native` uses `lower_repl_cell` |
+| CLI `salus test` & `--engines=both` | `compiler/prototype/cli/cli_test.cpp`, `cli_report.cpp` | `salus test` defaults to `mir` (`#610`); `--engines=both` and `salus verify` expand to `{ast, mir, native}` on the frozen feature set and intersect with `// engines: mir, native` directives, reporting `without_ast` (`#607`) |
+| Recording driver | `compiler/prototype/cli/cli_recording.cpp` | Calls `detail::execute_checked` only when `--engine ast` is requested |
+| C++ unit tests | `tests/unit/frontend.cpp` | Directly compares `salus::execute` / `detail::execute_checked` against MIR VM on frozen-subset programs |
+| Claims & G2 differential harnesses | `tests/claims/test_claims.py`, `tests/g2/test_engines.py`, `tests/g2/test_engine_parity.py` | Cross-check frozen-subset programs across `ast`, `mir`, and `native` |
+| Differential fuzzers | `tests/fuzz/differential/ast_vs_mir_fuzz.cc`, `mir_vs_llvm_fuzz.cc`, `test_differential_parity.py` | Compare AST vs. MIR (and C++ oracle vs. LLVM) on frozen-subset generated programs |
 
-## 2. Quantitative `salus repl` Migration Effort to MIR VM
+## 2. Quantitative `salus repl` Migration Effort to MIR VM (Deferred Until After `#591`–`#592`)
 
-Replacing `ReplInterpreter` cleanly requires extending MIR VM with persistent session state beyond single-shot `mir::run`. `mir::lower_repl_cell` (`mir_lower.cpp:3487-3521`) and `ReplCellRollback` (`engine.cpp:1443-1555`) provide the frontend and lowering starting points; the missing pieces reside in `mir_vm.cpp`, `mir_lower.cpp`, and `cli/`.
+Replacing `ReplInterpreter` cleanly requires extending MIR VM with persistent session state beyond single-shot `mir::run`. `mir::lower_repl_cell` and `ReplCellRollback` provide the frontend and lowering starting points; the missing pieces reside in `mir_vm.cpp`, `mir_lower.cpp`, and `cli/`. Under the amended decision, this migration (Gate 2) is **deferred until after `#591` and `#592`** and remains one of the four mandatory prerequisites before any future AST removal in `#593`.
 
 | Work Item | Primary Files | Estimated Effort (LOC) | Technical Risk & Failure Modes | Test & Suite Impact |
 |---|---|---:|---|---|
 | **Persistent VM value & RAII ownership store** | `mir/mir_vm.cpp`, `mir/mir.hpp` | 250–350 | **Medium-High**: persist owned/move-only values across cells, preserve `close_cell_scope()` reverse-order destructors, and guarantee `abandon_after_panic()` teardown matches `ReplInterpreter` | `tests/prototype/test_cli.py` REPL owned/drop/panic cases |
 | **Incremental cell lowering & binding outputs** | `mir/mir_lower.cpp`, `typeck/engine.cpp` | 100–150 | **Medium**: handle `LetElse` multi-bindings, moved binding tombstones, cell-added closures/method specializations, and atomic rollback alignment with `ReplCellRollback` | REPL `:type`, `:own`, `let ... else`, local struct tests |
 | **Persistent cooperative `Scheduler` & async cells** | `mir/mir_vm.cpp`, `typeck/engine.cpp` | 150–200 | **Medium-High**: preserve virtual clock, `IoReactor`/channel state, and `:trace on\|off` task logs across async `<repl>` cell submissions | Async REPL, virtual clock, and `:trace` tests in `test_cli.py` |
-| **Protected masking (`CL-46`) & output parity** | `mir/mir_vm.cpp`, `cli/repl.cpp` | 100–150 | **Low-Medium**: mask `str`, `Phi<T>`, `PatientId`, and future `Secret<T>` values before serialization; preserve exact `<Type>` / unit / `Point3` formatting | Masked REPL output & diagnostic position assertions |
-| **Subtotal: `MirReplSession` Core** | **compiler MIR + typeck REPL host** | **600–900** | **Medium-High overall** (can land behind parity test gate before cutover) | Must pass 100% of existing REPL tests without regressions |
-| **CLI, harness, fuzz, claim & doc cutover** | `cli/{main,repl,cli_test,cli_recording}.cpp`, `tests/`, `docs/` | 400–600 C++ + test/doc updates | **Medium**: coordinate `--engine` CLI contract changes, `test_cli.py` AST cases, `frontend.cpp` (9 sites), `CL-62`, CI workflows, and bilingual docs | ~10 test files, 7 CI workflows, `CL-62`, active `docs/` + 6 SVG pairs |
+| **Protected masking (`CL-46`) & output parity** | `mir/mir_vm.cpp`, `cli/repl.cpp` | 100–150 | **Low-Medium**: mask `str`, `Phi<T>`, `PatientId`, and `Secret<T>` values before serialization; preserve exact `<Type>` / unit / `Point3` formatting | Masked REPL output & diagnostic position assertions |
+| **Subtotal: `MirReplSession` Core** | **compiler MIR + typeck REPL host** | **600–900** | **Medium-High overall** (deferred until after `#591` and `#592`) | Must pass 100% of existing REPL tests without regressions |
 
-## 3. Options Comparison (Option A vs. Option B)
+## 3. Options Comparison (Option A vs. Option B1 vs. Amended Bounded Option B2)
 
-Two architectural paths exist going into Phases 2B–4 (`#590`–`#593`):
+- **Option A — Unify on MIR VM and Schedule Immediate Removal**: Delete `engine_interpreter.cpp` on a fixed schedule after `mir::verify` and `MirReplSession`.
+- **Option B1 — Full 3-Engine Parity Across `#590`–`#592`**: Implement `Box<T>`, nested `Vec<T>`, FFI raw pointers, `JsonValue`, and pinned `Secret<T>` in AST in addition to MIR Lower + MIR VM + LLVM.
+- **Bounded Option B2 (Adopted in `#611`) — Freeze AST Interpreter With No Scheduled Removal**: Freeze `engine_interpreter.cpp` at its post-`#590` feature set, implement new features strictly in `typeck` + `mir_lower` + `mir_vm` + `mir_llvm` with pre-execution `E_AST` rejection, retain 3-engine AST-vs-MIR-vs-native comparison on the frozen feature set, and make future removal a separate evidence-gated decision in `#593`.
 
-- **Option A — Consolidate on MIR VM and Retire `engine_interpreter.cpp`**: Migrate `salus run` default and `salus repl` to MIR VM, make `--engines=both` mean 2-engine MIR-vs-Native parity, add a standalone MIR structural/type verifier (`mir::verify`), update `CL-62`, and delete `engine_interpreter.{hpp,cpp}` (`4,050 LOC`).
-- **Option B — Retain `engine_interpreter.cpp` as a Differential Oracle**:
-  - *Variant B1 (Full 3-engine parity across `#590`–`#592`)*: Implement general `&T`/`&mut T` reborrowing, `fn` pointers, immediately-awaited `async fn(&mut self)`, iterative `Box<T>` drop, nested `Vec<T>`, `unsafe` raw pointers, `JsonValue`, and pinned `Secret<T>` in AST in addition to MIR Lower + MIR VM + LLVM.
-  - *Variant B2 (Bounded safe-subset oracle, sunset at `#593`)*: Keep existing safe-subset parity in AST during `#590`–`#592`, fail closed on new systems/raw-pointer constructs if not lowered in AST, and schedule full consolidation for Phase 4 (`#593`).
-
-| Criterion | Option A: Unify on MIR VM & Retire AST | Option B1: Full 3-Engine Parity | Option B2: Bounded Oracle During `#590`–`#592` |
+| Criterion | Option A: Scheduled Removal | Option B1: Full 3-Engine Parity | Bounded Option B2 (Adopted) |
 |---|---|---|---|
-| **Phase 2B–3 (`#590`–`#592`) Dev Cost** | **Lowest**: avoids ~1,200–1,800 LOC of throwaway AST implementation for new pointer/reborrow/`async &mut self`/`Box`/`Secret` features (after ~1,000–1,500 LOC migration) | **Unsustainable** under `bus factor = 1`: every feature is written and debugged 3x (AST, MIR VM, LLVM) | **Moderate upfront, deferred migration**: avoids new throwaway AST code if gated fail-closed, but still pays REPL + CLI cutover cost at `#593` |
-| **TCB & Monolith Size (`#593`)** | **Best**: removes `4,050 LOC` (`-22.0%` of execution layer); leaves `mir_vm.cpp` (already 3,807 LOC) + `mir_lower.cpp` + `mir_llvm.cpp` | **Worst**: retains `4,016+ LOC` monolith permanently and expands it toward 5,500+ LOC | **Converges at `#593`**, identical end-state to Option A |
-| **`CL-02` Common-Mode Lowering Risk** | **Higher unless mitigated**: AST vs. MIR currently catches bugs in `mir_lower.cpp` shared by MIR VM and LLVM; retiring AST requires adding `mir::verify` (~350–500 LOC) + retaining external human/UCUM/`mir_vs_llvm_fuzz.cc` C++ oracle | **Preserves AST oracle**, but triple-engine divergence consumes review budget | **Temporary buffer**: keeps AST oracle across `#590` numeric inference & `#591` during transition, then trades up to `mir::verify` at `#593` |
-| **`CL-62` (`Evidenced`) & CLI Contract Impact** | Requires updating `CL-62` wording (`spec/claims.{md,ko.md}`), `tests/claims/test_claims.py` (`("ast", "mir")` -> `("mir",)`), `CL-62/evidence.json`, `--engine` CLI golden output, and active docs | None | Unchanged through `#590`–`#592`; updated atomically in `#593` |
-| **Alignment with `04 §4.2` ("Why Split at MIR")** | **100% aligned**: toolchain truly splits at Checked MIR ([04 §4.2](../04-dual-execution.md#42-why-split-at-mir)) | Permanent architecture skew (docs say 2-engine MIR split; prototype runs 3 engines) | Transitions from 3-engine prototype to documented 2-engine architecture by `#593` |
+| **Phase 2C–3 (`#591`–`#592`) Dev Cost** | Moderate upfront (`600–900` LOC `MirReplSession` before `#591`), zero AST feature growth | **Unsustainable** under `bus factor = 1` (`+406` LOC in `#590` alone, repeated for `#591`–`#592`) | **Lowest immediate cost**: zero AST feature growth in `#591`–`#592`; `MirReplSession` deferred until after `#591`–`#592` |
+| **`CL-02` Lowering-Bug Detection** | **Weakened today**: loses the only pre-MIR-lowering reference engine while `mir::verify` catches `0/852` computation mutations and generated oracles are narrow | Preserves AST oracle, but triple-engine work consumes review budget | **Preserved on the frozen feature set** (`--engines=both`, `salus verify`, fuzzers); new features use MIR-vs-native + mandatory hand-derived expected output |
+| **Removal Discipline** | Commits to deletion before replacement oracle evidence exists | Never removes AST even if evidence later justifies it | **No scheduled removal**: removal happens in `#593` only if all four evidence criteria are met; otherwise AST stays frozen |
+| **REPL Ergonomics** | Full REPL support after Gate 2 | Full REPL support | Default REPL covers frozen feature set and rejects post-freeze cells pre-commit (`E_AST`) without losing earlier bindings |
 
-## 4. Proposed Decision and Gated Migration Plan
+## 4. Amended Decision (Bounded Option B2 — Freeze Without Scheduled Removal)
 
 ### 4.1 Decision
 
-Recommend **Option A (Consolidate Dynamic Execution on MIR VM and Retire `engine_interpreter.cpp`)**, because maintaining three full execution engines across `#590`, `#591`, and `#592` under `bus factor = 1` multiplies implementation and bug-fix cost while directly contradicting [04 §4.2](../04-dual-execution.md#42-why-split-at-mir), where tooling (debugger, hot reload, trace, recording replay) already runs exclusively on MIR VM and `mir::run` relies on a single IR lowering pipeline (`mir_lower.cpp`).
+Adopt **Bounded Option B2: freeze `compiler/prototype/typeck/engine_interpreter.cpp` at its post-`#590` feature set (`develop @ 8bfbbea4`), with no scheduled removal**:
 
-However, retiring AST **without a structural countermeasure for `mir_lower.cpp` common-mode defects** would weaken [CL-02](../../spec/claims.md) (`Tested`, sampling ceiling). Therefore, Option A is conditioned on **four mandatory verification gates**:
+1. **No further feature growth in `engine_interpreter.cpp`**: New language features (`#591`, `#592`, and later additions) are implemented only in `typeck`, `mir_lower`, `mir_vm`, and `mir_llvm`. Only security fixes, crash fixes, or freeze-gate maintenance may touch `engine_interpreter.cpp`.
+2. **Pre-execution `E_AST` rejection**: Any post-freeze language construct reachable from the entry function is rejected statically by `--engine ast` (including `salus run --engine ast`, `--explore-schedules`, `replay --engine ast`, and `salus test --engines=ast`) with diagnostic `[E_AST]` **before any program output** and naming the engine to use (`--engine mir` / default `salus run`, or `salus build`).
+3. **Pre-commit rejection in default `salus repl`**: Default `salus repl` remains backed by `ReplInterpreter` for the frozen feature set. Unsupported post-freeze constructs are rejected with `[E_AST]` **before the cell is committed or executed**, naming `salus run` (`--engine mir`) or `salus repl --engine native`, so `ReplCellRollback` discards the cell cleanly and all earlier session bindings (including owned values with destructors) remain usable.
+4. **Two-engine testing with mandatory hand-derived expected output**: Tests exercising post-freeze features declare `// engines: mir, native` and **must** include hand-derived expected output (`// expect-stdout:`, `// expect-audit:`, or explicit hand-calculated assertions) because they no longer have an AST comparison. `salus test` and `salus verify` record executed engines per case and report `without_ast` counts truthfully (`#607`).
+5. **Preserved 3-engine comparison on the frozen feature set**: `--engines=both`, `salus verify`, G2 differential suites, and `ast_vs_mir_fuzz` continue comparing all three engines (`ast`, `mir`, `native`) on every program within the frozen feature set.
 
-1. **Gate 1 — Independent MIR Verifier (`CL-02` Common-Mode Mitigation)**:
-   - Implement `compiler/prototype/mir/mir_verify.cpp` (~350–500 LOC) executing unconditionally after `mir::lower` and before `mir_vm` or `mir_llvm`.
-   - Verify SSA/slot type consistency, reachable/well-formed CFG branches, initialized-slot reads, balanced move/drop lifetimes on normal and panic edges, and absence of unlowered sentinel placeholders.
-   - Keep external non-Salus oracles mandatory: human-authored expectations (`tests/run`, `tests/claims`), independent C++ arithmetic/reference oracle in `tests/fuzz/differential/mir_vs_llvm_fuzz.cc`, and independent rational oracle in M1 UCUM checks ([08 Common-Mode Defects](../08-roadmap.md#common-mode-defects)).
-2. **Gate 2 — `MirReplSession` Feature & Parity Completion**:
-   - Build persistent MIR VM session state (~600–900 LOC across `mir_vm.cpp`, `mir_lower.cpp`, `engine.cpp`) supporting owned/move-only bindings, `LetElse`, async cells, virtual clock continuity, `:trace`, `:own`, `:type`, `:reset`, `:load`, panic unwinding without leaked registrations, and `CL-46` protected masking.
-   - Gate merge on 100% pass of all existing REPL test cases without relaxing assertions.
-3. **Gate 3 — CLI, Differential Fuzz, `CL-62`, and Documentation Cutover**:
-   - Switch `salus run` default to MIR VM; switch `salus test --engines=both` (`parse_cli_engines`) to compare MIR VM vs. LLVM native; port `tests/unit/frontend.cpp` (9 callsites) and `tests/fuzz/differential/` (`mir_vs_llvm_fuzz.cc` + independent C++ oracle); update `spec/claims.{md,ko.md}` (`CL-62`), `tests/claims/test_claims.py`, and `tests/claims/CL-62/evidence.json`.
-   - Update active `docs/` pages and 6 SVG diagram pairs to reflect the 2-engine Checked MIR architecture while preserving historical `docs/prereg/` and `docs/anomalies.*` records intact.
-4. **Gate 4 — Engine Deletion & `#593` TCB Finalization**:
-   - Delete `engine_interpreter.{hpp,cpp}` (`4,050 LOC`), remove `Action::RunAst` (fail closed with a clear migration error if `--engine ast` is passed during transition), remove obsolete `diff_ast_mir` CI wiring once superseded by `mir_vs_llvm`, and publish post-consolidation TCB coverage/LOC metrics in `#593`.
+### 4.2 Criteria for Any Future Removal Decision (Tracked in `#593`)
 
-### 4.2 Execution Sequencing Note (While Status = `Proposed`)
+Removal is **not scheduled**. Reopening removal in `#593` requires **all four** of the following pieces of evidence; if any single item is missing, the AST interpreter remains frozen:
 
-This ADR makes **zero code changes or deletions** and awaits owner/roadmap sequencing sign-off:
+1. An oracle independent of every Salus execution engine that also covers **user-defined enums, `async` code, and ownership moves across branches and loops** (which `mir_vs_llvm_fuzz.cc` and `test_three_engine_fuzz.py` do not currently cover).
+2. Detection results measured on **held-out programs** that were not used to construct or tune that oracle.
+3. The **AST-only lowering defect log** (Section 4.3 below), explicitly reporting the time/commit period and volume of `mir_lower.cpp` changes covered.
+4. A working MIR-based `salus repl` (Gate 2, `MirReplSession`) together with replay support for existing AST `.salrec` recordings.
 
-- **Immediate cutover path**: Execute Gates 1–4 before `#590` so Phase 2B (`IntVar`, `&T`/`&mut T`, `fn` pointers, `async &mut self`), Phase 2C (`Box<T>`, nested `Vec<T>`, raw pointers, `JsonValue`), and Phase 3 (`Secret<T>`, `Phi<T>`) are implemented only in `typeck` + `mir_lower` + `mir_vm` + `mir_llvm`.
-- **Deferred cutover path (Bounded B2)**: If `#590` starts first, keep existing AST safe-subset tests running and fail closed on newly added unsupported systems primitives at the `extern "C"` / AST boundary (mirroring [04 §4.4.2](../04-dual-execution.md#442-mixed-mode)), then execute Gates 1–4 at the start of Phase 4 (`#593`). Notice that Phase 2B local integer inference (`#590` Part 1/2) resolves AST literal types during `typeck` (`analysis.exprs`), so its incremental burden on AST is small compared to `#590` Part 2/2 and `#591`.
+Golden files captured by freezing AST output do **not** count as replacement oracle evidence.
 
-## 5. Consequences and Revisit Triggers
+### 4.3 AST-Only Lowering Defect Ledger (Evidence for `#593`)
+
+Every `mir_lower.cpp` defect discovered uniquely by comparing AST execution against MIR/native execution (i.e., passing `typeck`, `mir::verify`, and MIR-vs-native agreement while failing AST-vs-MIR comparison) must be appended here with commit SHA, symptom, and affected lowering scope:
+
+| Date | Commit / PR | Period & `mir_lower.cpp` Churn Covered | Defect Summary | Caught Only by AST Comparison? |
+|---|---|---|---|---|
+| 2026-12-28 | Baseline (`8bfbbea4`, `#611`) | Ledger initialized at AST freeze baseline | No post-freeze entries yet; append each lowering defect found uniquely by AST comparison during `#591`–`#593` | Baseline |
+
+## 5. Consequences and Known Limits
 
 ### 5.1 Consequences
 
-- **Positive**: Eliminates `4,050 LOC` (`22.0%` of the execution layer), removes triple-implementation drift across Phases 2B–3, unifies `salus run`, `salus repl`, `salus debug`, and `salus replay` on one checked IR interpreter, and shrinks the Phase 4 (`#593`) TCB audit surface.
-- **Negative / Costs**: Requires upfront `~1,000–1,500 LOC` engineering investment (`mir_verify.cpp` + `MirReplSession` + CLI/test cutover), removes the pre-lowering AST differential reference engine (`CL-02` common-mode risk shifted onto `mir::verify` + external oracles), and requires formal updates to `CL-62` and active 3-engine documentation/CI.
+- **Positive**: Stops triple-engine feature duplication across `#591` and `#592`, keeps `salus run` and `salus test` defaulting to Checked MIR VM (`#610`) with truthful engine reporting (`#607`), preserves the only pre-MIR-lowering differential comparison on the existing language surface, and guarantees fail-closed pre-execution rejection (`E_AST`) without losing REPL session state.
+- **Costs**: `engine_interpreter.cpp` (~4.5k LOC) remains in the repository as a frozen comparison engine (explicitly exempted from the `#593` ~2,500 LOC monolith ceiling while frozen), and contributors must maintain `// engines: mir, native` + hand-derived expected output for post-freeze features.
 
-### 5.2 Revisit Triggers
+### 5.2 Known Limits
 
-Re-evaluate and keep a bounded AST interpreter (Option B2) if any of the following occur during Gate 1–2 implementation:
-
-1. `MirReplSession` requires intrusive invasive hooks in `mir_vm.cpp` that degrade normal `mir::run` determinism or push `mir_vm.cpp` past auditability limits prior to monolith decomposition.
-2. `mir::verify` reveals frequent semantic mis-lowering patterns in `#590`–`#591` that AST execution caught earlier and cannot be caught by local MIR structural invariants alone.
-3. Schedule constraints require shipping `#590` (`i32` default & `&T`/`&mut T`) before REPL migration can be safely verified across ASan/UBSan and concurrency suites.
+- **Default REPL does not support post-freeze features yet**: New features from `#591` and `#592` cannot be evaluated interactively in default `salus repl` until `MirReplSession` (Gate 2, estimated 600–900 LOC) is built after `#591` and `#592`.
+- **Shared pre-lowering frontend**: The AST interpreter is independent **only** of MIR lowering (`mir_lower.cpp`). It shares parsing, type checking, constant folding, unit conversion, and the cooperative scheduler with the MIR path, so AST-vs-MIR comparison cannot detect common-mode defects in those shared layers.
