@@ -92,7 +92,7 @@ In the release design, native binaries are signed and language debugging/tracing
 | Toolchain Layer | Primary Command / Component | Architecture Role |
 |---|---|---|
 | **Static Verification** | `salus check`, `salus fmt`, `salus lsp`, `salus trace` | Ownership, NLL borrows, UCUM units, `Point3<Lps/Ras>`, `Phi<T>`, `[CL-*]` & requirement links |
-| **Execution Triad** | `salus run` (AST), `--engine mir` (MIR VM), `salus build` (LLVM) | Shared static semantics across rapid edit, DAP debug/replay, and hardened native AOT |
+| **Execution Triad** | `salus run` (MIR VM), `--engine ast` (AST), `salus build` (LLVM) | Shared static semantics across rapid edit, DAP debug/replay, and hardened native AOT |
 | **Runtime Boundary** | `stdlib/salus/` (24 modules), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | Zero-exception flat C ABI (`9` headers) for TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, audit logs, and crypto |
 
 ## 3. Five Language-Level Medical Safety Guards

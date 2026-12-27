@@ -24,7 +24,7 @@ namespace {
 using editor::json_quoted;
 
 struct Options {
-    std::string engines = "ast";
+    std::string engines = "mir";
     std::string target = ".";
     std::set<std::string> filters;
     std::optional<std::string> input;

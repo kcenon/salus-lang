@@ -1422,7 +1422,7 @@ PROJECT_COMMANDS = (
             ("check", "examples/traceability.salproj"), QUIET),
     Command("traceability-test-list-json", "JSON 목록의 cases에 두 함수와 검증 ID가 있다", "docs/usage.md:115",
             ("test", "--list", "--json", "examples/traceability.salproj"),
-            (0, '{"salusTests":1,"engines":"ast","cases":[{"file":"$JSON_ROOT/examples/traceability.sal","name":"accepts_endpoints",'
+            (0, '{"salusTests":1,"engines":"mir","cases":[{"file":"$JSON_ROOT/examples/traceability.sal","name":"accepts_endpoints",'
                 '"line":15,"column":4,"status":"listed","verifies":["RC-CAPACITY","REQ-BATCH-SIZE"]},'
                 '{"file":"$JSON_ROOT/examples/traceability.sal","name":"rejects_outside_range","line":22,"column":4,'
                 '"status":"listed","verifies":["RC-CAPACITY"]}],"errors":[]}\n', "")),
@@ -3229,7 +3229,7 @@ class Examples(unittest.TestCase):
 
     def engine_argv(self, case, engine):
         if engine == "ast":
-            return [BINARY, "run", *case.flags, case.target]
+            return [BINARY, "run", "--engine", "ast", *case.flags, case.target]
         if engine == "mir":
             return [BINARY, "run", "--engine", "mir", *case.flags, case.target]
         return [self.native(case.target, case.flags), *case.native_args]

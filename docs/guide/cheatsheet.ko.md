@@ -120,7 +120,7 @@
 | 목적 | 명령 |
 |---|---|
 | 정적 검사만 수행 | `salus check app.sal` · `--max-errors 50` · `--library` (`main` 없는 모듈) |
-| 실행 | `salus run app.sal` · `--engine mir` · `--input 파일` |
+| 실행 | `salus run app.sal` · `--engine ast` · `--input 파일` |
 | 실행 파일 빌드 | `salus build -o app app.sal` |
 | 테스트 | `salus test app.sal` · `--engines=both` · `--filter 이름` · `--verifies ID` |
 | 요구사항 추적성 검증 | `salus trace app.sal` · `--requirements ids.txt` · `--impact 커밋..커밋` |

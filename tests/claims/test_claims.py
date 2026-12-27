@@ -177,6 +177,24 @@ class ClaimCases(unittest.TestCase):
                             self.check_run(case, "native-release",
                                            subprocess.run([str(rel_binary)], capture_output=True, text=True, timeout=TIMEOUT))
 
+    def test_cl62_default_run_executes_checked_mir_only(self):
+        cl62_cases = [case for case in collect() if case.claim == "CL-62"]
+        kinds = {"reject" if case.rejects else ("fails" if case.fails else "accept") for case in cl62_cases}
+        self.assertEqual(kinds, {"reject", "fails", "accept"})
+        for case in cl62_cases:
+            with self.subTest(case=case.name):
+                ran = invoke("run", case.entry)
+                if case.rejects:
+                    self.assertEqual((ran.returncode, ran.stdout, diagnostics(ran.stderr)),
+                                     (1, "", (case.rejects, [])), ("default", ran.stderr))
+                else:
+                    self.check_run(case, "default", ran)
+                    if not case.fails:
+                        traced = invoke("run", "--trace-mir", case.entry)
+                        self.assertEqual(traced.returncode, 0, traced.stderr)
+                        self.assertEqual(traced.stdout, case.out)
+                        self.assertIn("hit mir.", traced.stderr)
+
     def test_grammar_has_no_null_or_exception_constructs(self):
         # CL-19: null 값과 예외를 던지고 받는 구문이 설계 문법의 종결 기호에 없다.
         # 이 시험은 그 표기가 문법에 들어오는 것만 잡는다. 값의 안전성은 CL-19의 타입 사례가 본다.

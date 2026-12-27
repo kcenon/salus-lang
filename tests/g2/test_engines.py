@@ -2402,11 +2402,14 @@ fn main() {
         collision = self.run_command(SALUS, "build", "-o", self.src, self.src)
         self.assertEqual((collision.returncode, self.src.read_text()), (2, "module ok; fn main() {}"))
         self.assertEqual(list(self.dir.glob(".salus-build-*")), [])
-        for options in (["run", "--trace-mir"], ["build", "--trace-tasks", "--trace-tasks", "-o", self.bin],
+        for options in (["run", "--engine", "ast", "--trace-mir"], ["build", "--trace-tasks", "--trace-tasks", "-o", self.bin],
                         ["run", "--engine", "mir", "--schedule", "unknown"], ["emit-llvm", "-o", self.bin],
                         ["run", "--engine", "unknown"], ["run", "--sanitize-native"],
                         ["emit-llvm", "--sanitize-native", "--sanitize-native"], ["build", "-o"]):
             self.assertEqual(self.run_command(SALUS, *options, self.src).returncode, 2)
+        default_trace = self.run_command(SALUS, "run", "--trace-mir", self.src)
+        self.assertEqual(default_trace.returncode, 0, default_trace.stderr)
+        self.assertIn("hit mir.", default_trace.stderr)
 
     def test_sanitized_ir_marks_every_definition_and_instruments_array_access(self):
         for source in ("examples/arrays.sal", "review/g2-coverage/sources/drop-normal.sal", "examples/timeout.sal"):

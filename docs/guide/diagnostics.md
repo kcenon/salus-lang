@@ -98,7 +98,7 @@ A value wrapped in `Phi::new(…)` was passed to `io::println`, `log::info`, `f"
 
 ### E_MIR — Not yet supported by the MIR lowering pass
 
-`check` and AST execution succeed, but `run --engine mir`, `build`, and `debug` cannot lower that construct yet. Use the AST interpreter (`salus run`), or rewrite the indicated construct into a supported form.
+`check` and AST execution succeed, but `run`, `build`, and `debug` cannot lower that construct yet. Use the AST interpreter (`salus run --engine ast`), or rewrite the indicated construct into a supported form.
 
 ### E_PROFILE — Safety class profile rule violation
 

@@ -466,7 +466,9 @@ RUN_CASES = (
     Cli("run-expect-replay-without-path", "--expect-replay는 --schedule-path를 재현할 때만 쓴다", f"{MAIN}:757",
         ("run", "--expect-replay", V1_ZERO, "app.sal"), 2, "", usage("--expect-replay requires --schedule-path"), A),
     Cli("run-trace-mir-ast", "AST 실행에는 MIR 적중 추적이 없다", f"{MAIN}:758",
-        ("run", "--trace-mir", "app.sal"), 2, "", usage("--trace-mir requires a MIR backend"), A),
+        ("run", "--engine", "ast", "--trace-mir", "app.sal"), 2, "", usage("--trace-mir requires a MIR backend"), A),
+    Cli("run-trace-mir-default", "기본 run(MIR)은 --trace-mir를 받아 적중을 기록한다", f"{MAIN}:758",
+        ("run", "--trace-mir", "app.sal"), 0, "hi\n", "hit mir.return 4:5\n", A),
     Cli("run-native-explore", "네이티브 실행은 --explore-schedules를 지원하지 않는다", f"{MAIN}:759",
         ("run", "--engine", "native", "--explore-schedules", "app.sal"), 2, "",
         usage("--explore-schedules requires ast or mir engine"), A),
@@ -659,7 +661,8 @@ IO_CASES = (
 
 # ----- replay의 인수 ----------------------------------------------------------------------------
 
-RECORD = (("run", "--record", "r.salrec", "app.sal"),)  # AST 엔진의 기록을 만든다(키는 $DIR/state 아래).
+RECORD = (("run", "--record", "r.salrec", "app.sal"),)  # 기본 MIR 엔진의 기록을 만든다(키는 $DIR/state 아래).
+RECORD_AST = (("run", "--engine", "ast", "--record", "r.salrec", "app.sal"),)
 REPLAY_CASES = (
     Cli("replay-no-recording", "replay 뒤에 기록 파일이 없다", f"{MAIN}:517",
         ("replay",), 2, "", usage("replay requires a recording")),
@@ -687,7 +690,7 @@ REPLAY_CASES = (
     Cli("replay-summary-of-a-run", "재생할 수 있는 기록의 요약은 협상 질의와 같은 바이트다(옵션 순서 무관)",
         "docs/usage.md#저장한-v2-기록을-디버거로-재생하기",
         ("replay", "r.salrec", "--summary", "--debug-sources", "1", "--info"), 0,
-        '{"version":1,"engine":"ast","input":"empty","events":0}\n', "", A, prepare=RECORD),
+        '{"version":1,"engine":"mir","input":"empty","events":0}\n', "", A, prepare=RECORD),
     Cli("replay-summary-unreadable", "요약 질의도 읽을 수 없는 기록은 사용법 본문 없이 2다",
         "docs/usage.md#기록을-거부하는-경우",
         ("replay", "missing.salrec", "--info", "--debug-sources", "1", "--summary"), 2, "",
@@ -707,7 +710,7 @@ REPLAY_CASES = (
         ("replay", "missing.salrec"), 2, "", "salus: cannot read a valid recording\n"),
     Cli("replay-ast-recording-trace-mir", "AST로 남긴 기록의 --trace-mir는 기록을 읽은 뒤 --engine mir를 안내한다", f"{MAIN}:578",
         ("replay", "r.salrec", "--trace-mir"), 2, "", usage("--trace-mir requires a MIR backend; add --engine mir"),
-        A, prepare=RECORD),
+        A, prepare=RECORD_AST),
     Cli("replay-source-unreadable", "--source로 준 소스를 읽지 못하면 2다", f"{MAIN}:583",
         ("replay", "r.salrec", "--source", "missing.sal"), 2, "",
         "salus: cannot read recorded source; use --source FILE\n", A, prepare=RECORD),
@@ -772,7 +775,7 @@ TEST_CASES = (
         ("suite.sal",)),
     Cli("test-json-mixed", "JSON은 사례별 상태·verifies·failure를 담고 errors는 비어 있다",
         "docs/usage.md#salus-단위-테스트-실행하기", ("test", "--json", "suite.sal"), 1,
-        '{"salusTests":1,"engines":"ast","cases":[{"file":"suite.sal","name":"halves_even","line":10,"column":4,'
+        '{"salusTests":1,"engines":"mir","cases":[{"file":"suite.sal","name":"halves_even","line":10,"column":4,'
         '"status":"passed","verifies":["REQ-HALF"]},{"file":"suite.sal","name":"halves_odd","line":15,"column":4,'
         '"status":"failed","failure":{"line":16,"column":5,"code":"E_RUNTIME","message":"assertion failed"}},'
         '{"file":"suite.sal","name":"returns_code","line":20,"column":4,"status":"failed","failure":{"line":20,'
@@ -827,7 +830,7 @@ TEST_CASES = (
         "ok.sal:1:1: [E_TEST_INPUT] cannot read the test input file\n", ("ok.sal",)),
     Cli("E_TEST_INPUT-json", "결함 의심: JSON의 file도 입력 파일이 아니라 시험 대상이다", f"{TEST_CPP}:279",
         ("test", "--json", "--input", "missing.txt", "ok.sal"), 2,
-        '{"salusTests":1,"engines":"ast","cases":[],"errors":[{"file":"ok.sal","line":1,"column":1,'
+        '{"salusTests":1,"engines":"mir","cases":[],"errors":[{"file":"ok.sal","line":1,"column":1,'
         '"code":"E_TEST_INPUT","message":"cannot read the test input file"}]}\n', "", ("ok.sal",)),
     Cli("test-filter-option-name", "--filter 값이 '-'로 시작하면 이름이 아니다", f"{TEST_CPP}:39",
         ("test", "--filter", "-x", "ok.sal"), 2, "", "salus test: --filter needs an exact test name\n", ("ok.sal",)),
