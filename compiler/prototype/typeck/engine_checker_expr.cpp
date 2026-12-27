@@ -15,6 +15,13 @@ bool is_float_kind(Kind kind) noexcept {
 bool contains_infer_var_impl(const Type& type, std::unordered_set<const StructInfo*>* seen = nullptr) {
     if (type.is_numeric_var()) return true;
     if (type.element && contains_infer_var_impl(*type.element, seen)) return true;
+    if (type.kind == Kind::FnPtr && type.fn_sig) {
+        if (contains_infer_var_impl(type.fn_sig->result, seen)) return true;
+        for (const Type& p : type.fn_sig->params) {
+            if (contains_infer_var_impl(p, seen)) return true;
+        }
+        return false;
+    }
     if (type.kind != Kind::Struct && type.kind != Kind::Closure && type.kind != Kind::RangeValue)
         return false;
     if (!type.structure) return false;
@@ -98,6 +105,18 @@ std::string Checker::format_display_type(const Type& raw, std::unordered_set<con
     }
     if (t.kind == Kind::Ref && t.element && !t.is_str_ref()) {
         return std::string(t.is_mut() ? "&mut " : "&") + format_display_type(*t.element, seen);
+    }
+    if (t.kind == Kind::FnPtr && t.fn_sig) {
+        std::string out = "fn(";
+        for (std::size_t i = 0; i < t.fn_sig->params.size(); ++i) {
+            if (i) out += ", ";
+            out += format_display_type(t.fn_sig->params[i], seen);
+        }
+        out += ")";
+        if (t.fn_sig->result.kind != Kind::Void) {
+            out += " -> " + format_display_type(t.fn_sig->result, seen);
+        }
+        return out;
     }
     if (t.kind == Kind::Phi) {
         return "Phi<" + format_display_type(phi_inner(t), seen) + ">";
@@ -245,6 +264,12 @@ Type Checker::resolve_type_vars(const Type& type) const {
         out.type_id = {};
         return out;
     }
+    if (type.kind == Kind::FnPtr && type.fn_sig && contains_infer_var_impl(type)) {
+        std::vector<Type> params;
+        params.reserve(type.fn_sig->params.size());
+        for (const Type& p : type.fn_sig->params) params.push_back(resolve_type_vars(p));
+        return fn_ptr_type(std::move(params), resolve_type_vars(type.fn_sig->result));
+    }
     return type;
 }
 
@@ -283,6 +308,13 @@ Type Checker::materialize_type(const Type& type, Position pos, bool apply_defaul
     Type out = cur;
     if (cur.kind == Kind::Ref && cur.element && !cur.is_str_ref()) {
         out = ref_type(materialize_type(*cur.element, effective_pos, apply_default), cur.mutability);
+    } else if (cur.kind == Kind::FnPtr && cur.fn_sig) {
+        std::vector<Type> params;
+        params.reserve(cur.fn_sig->params.size());
+        for (const Type& p : cur.fn_sig->params) {
+            params.push_back(materialize_type(p, effective_pos, apply_default));
+        }
+        out = fn_ptr_type(std::move(params), materialize_type(cur.fn_sig->result, effective_pos, apply_default));
     } else if (cur.kind == Kind::Slice && cur.element) {
         out = slice_type(materialize_type(*cur.element, effective_pos, apply_default), cur.is_mutable_slice());
     } else if (cur.kind == Kind::RawPtr && cur.element) {
@@ -490,8 +522,23 @@ bool Checker::try_unify(const Type& expected, const Type& actual, Position pos, 
     case Kind::Ref:
         if (exp.is_str_ref() && act.is_str_ref()) return true;
         if (!exp.element || !act.element) return false;
-        if (exp.is_mut() && !act.is_mut()) return false;
+        if (exp.is_mut() != act.is_mut()) return false;
+        if (leaf_type(*exp.element).quantity != leaf_type(*act.element).quantity ||
+            leaf_type(*exp.element).owned_text != leaf_type(*act.element).owned_text) {
+            if (unit_mismatch && leaf_type(*exp.element).quantity != leaf_type(*act.element).quantity) {
+                *unit_mismatch = true;
+            }
+            return false;
+        }
         return try_unify(*exp.element, *act.element, pos, unit_mismatch);
+    case Kind::FnPtr: {
+        if (!exp.fn_sig || !act.fn_sig || exp.fn_sig->params.size() != act.fn_sig->params.size()) return false;
+        if (!try_unify(exp.fn_sig->result, act.fn_sig->result, pos, unit_mismatch)) return false;
+        for (std::size_t i = 0; i < exp.fn_sig->params.size(); ++i) {
+            if (!try_unify(exp.fn_sig->params[i], act.fn_sig->params[i], pos, unit_mismatch)) return false;
+        }
+        return true;
+    }
     case Kind::Phi:
         return try_unify(phi_inner(exp), phi_inner(act), pos, unit_mismatch);
     case Kind::Channel:
@@ -1076,10 +1123,16 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, const Type* expect
         return record(e, simple_type(*kind));
     }
     case Expr::Kind::Closure:
+        if (expect && expect->kind == Kind::FnPtr && expect->fn_sig) {
+            return check_fn_ptr_closure(e, scope, *expect);
+        }
         reject_omitted_closure(e);
         if (e.closure_async) check_async_captures(e, scope);
         fail(e.pos, "E_TYPE", "call a closure directly or bind it to a local let before calling it");
     case Expr::Kind::MoveClosure:
+        if (expect && expect->kind == Kind::FnPtr && expect->fn_sig) {
+            return check_fn_ptr_closure(e, scope, *expect);
+        }
         fail(e.pos, "E_TYPE", "bind a move closure to a local let or var before calling it");
     case Expr::Kind::AsyncMove:
         return check_async_move(e, scope);
@@ -1274,7 +1327,7 @@ Type Checker::check_if(const Expr& e, const Scope& scope, const Type* expect) {
     }
     ExprInfo if_info;
     if_info.type = condition.kind == Kind::Never ? condition : result;
-    if (if_info.type.kind == Kind::Slice && e.args.size() == 3) {
+    if (if_info.type.is_borrowed_value() && e.args.size() == 3) {
         const auto& ti = analysis_.exprs.at(&e.args[1]);
         const auto& ei = analysis_.exprs.at(&e.args[2]);
         if_info.param_borrow = (ti.type.kind == Kind::Never || ti.param_borrow) &&
@@ -1764,13 +1817,17 @@ Type Checker::check_match(const Expr& e, const Scope& scope, const Type* expect)
     const bool conditional = e.kind == Expr::Kind::IfLet;
     const Expr& input = e.args.front();
     const auto* bound = input.kind == Expr::Kind::Name ? scope.find(input.text) : nullptr;
-    const bool shared = bound && bound->is_borrowed_value() && is_enum(*bound);
+    const bool tuple_or_enum = bound && (is_enum(*bound) ||
+        (bound->referent().kind == Kind::Struct && bound->referent().structure &&
+         bound->referent().structure->is_tuple()));
+    bool shared = bound && bound->is_borrowed_value() && tuple_or_enum;
     Type subject = shared ? check_name(input, scope, true) : check_expr(input, scope);
     if (subject.is_numeric_var() && !conditional) {
         subject = materialize_default(subject, input.pos);
     }
     const Type& subj_val = subject.referent();
     const bool tuple = subj_val.kind == Kind::Struct && subj_val.structure->is_tuple();
+    if (!shared && subject.is_borrowed_value() && (is_enum(subject) || tuple)) shared = true;
     if (!conditional && is_protected(subject) && !is_enum(subject) && !tuple)
         fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
     if (!conditional && subj_val.kind != Kind::Bool && subj_val.kind != Kind::Int8 &&
@@ -1861,7 +1918,7 @@ Type Checker::check_match(const Expr& e, const Scope& scope, const Type* expect)
     }
     ExprInfo info;
     info.type = subject.kind == Kind::Never ? subject : result;
-    if (info.type.kind == Kind::Slice) {
+    if (info.type.is_borrowed_value()) {
         info.param_borrow = !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
             const auto& ai = analysis_.exprs.at(&e.args[arm.value]);
             return ai.type.kind == Kind::Never || ai.param_borrow;
@@ -2091,13 +2148,48 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         return check_none(e, scope, expect);
     if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
         fail(e.pos, "E_NAME", "unknown enum variant `" + e.text + "`" + hint);
-    if (e.text.find("::") != std::string::npos)
+    if (e.text.find("::") != std::string::npos) {
+        const auto sep = e.text.find("::");
+        const std::string qualifier = e.text.substr(0, sep);
+        const Function* qfn = nullptr;
+        if (const auto target = imported_module(qualifier, e.text, e.pos)) {
+            const std::string member = e.text.substr(sep + 2);
+            if (member.find(':') == std::string::npos &&
+                analysis_.functions.contains(member_key(*target, member, LinkedExport::Kind::Function))) {
+                qfn = module_callee(e, e.text, nullptr);
+            }
+        } else {
+            qfn = associated_callee(e.text, e.pos);
+        }
+        if (qfn) {
+            if (qfn->is_async || qfn->type_parameter) {
+                if (expect && expect->kind == Kind::FnPtr) {
+                    fail(e.pos, "E_TYPE",
+                         qfn->is_async
+                             ? "async function `" + e.text + "` cannot be used as a `fn` pointer value"
+                             : "generic function `" + e.text + "` cannot be used as a `fn` pointer value");
+                }
+                fail(e.pos, "E_NAME",
+                     "`" + e.text + "` is a function, not a value; call it with `" + e.text + "(...)`");
+            }
+            if (qfn->is_test && (!current_function_ || !current_function_->is_test))
+                fail(e.pos, "E_PROFILE", "cannot reference #[test] function `" + qfn->name + "` from non-test code");
+            if (qfn->is_test_only && !in_test_context(e.pos.file))
+                fail(e.pos, "E_PROFILE", "cannot reference #[test_only] function `" + qfn->name + "` from product code [CL-20]");
+            const Signature& sig = analysis_.signatures.at(qfn);
+            ExprInfo info;
+            info.callee = qfn;
+            info.type = fn_ptr_type(sig.params, sig.result);
+            return record(e, std::move(info));
+        }
         fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
+    }
     if (const auto* type = scope.find(e.text)) {
         if (read) read_binding(*type);
         if (type->is_ref() && type->referent().kind == Kind::Closure)
             fail(e.pos, "E_BORROW", "a Fn callback can only be called or passed to a scoped Fn parameter");
-        if (type->is_borrowed_value() && type->kind != Kind::Slice && !shared_observation) {
+        if (type->is_borrowed_value() && type->kind != Kind::Slice && !shared_observation &&
+            !(expect && expect->is_borrowed_value())) {
             if (type->referent().kind == Kind::PatientId)
                 fail(e.pos, "E_BORROW", "a shared PatientId parameter can only be passed to a shared PatientId parameter");
             fail(e.pos, "E_BORROW", "a shared structure parameter can only be read through its fields or passed to a shared parameter");
@@ -2130,6 +2222,38 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         return record(e, std::move(info));
     }
     if (function_name(e)) {
+        if (local_functions_ && local_functions_->find(e.text)) {
+            fail(e.pos, "E_NAME",
+                 "`" + e.text + "` is a function, not a value; call it with `" + e.text + "(...)`");
+        }
+        const Function* fn = module_callee(e, e.text, nullptr);
+        if (!fn) {
+            if (const auto fit = analysis_.functions.find(scoped_name(e.pos.file, e.text));
+                fit != analysis_.functions.end()) {
+                fn = fit->second;
+            }
+        }
+        if (fn && fn->associated_type.empty()) {
+            if (fn->is_async || fn->type_parameter) {
+                if (expect && expect->kind == Kind::FnPtr) {
+                    fail(e.pos, "E_TYPE",
+                         fn->is_async
+                             ? "async function `" + e.text + "` cannot be used as a `fn` pointer value"
+                             : "generic function `" + e.text + "` cannot be used as a `fn` pointer value");
+                }
+                fail(e.pos, "E_NAME",
+                     "`" + e.text + "` is a function, not a value; call it with `" + e.text + "(...)`");
+            }
+            if (fn->is_test && (!current_function_ || !current_function_->is_test))
+                fail(e.pos, "E_PROFILE", "cannot reference #[test] function `" + fn->name + "` from non-test code");
+            if (fn->is_test_only && !in_test_context(e.pos.file))
+                fail(e.pos, "E_PROFILE", "cannot reference #[test_only] function `" + fn->name + "` from product code [CL-20]");
+            const Signature& sig = analysis_.signatures.at(fn);
+            ExprInfo info;
+            info.callee = fn;
+            info.type = fn_ptr_type(sig.params, sig.result);
+            return record(e, std::move(info));
+        }
         fail(e.pos, "E_NAME",
              "`" + e.text + "` is a function, not a value; call it with `" + e.text + "(...)`");
     }
@@ -2290,9 +2414,23 @@ void Checker::check_initializers(const Expr& e, const Scope& scope, const FieldL
 
 Type Checker::check_field(const Expr& e, const Scope& scope) {
     const auto& target = e.args.front();
-    const bool shared = shared_structure_place(target, scope);
-    const Type receiver = shared && target.kind == Expr::Kind::Name
-        ? check_name(target, scope, true) : check_expr(target, scope);
+    Type receiver;
+    if (target.kind == Expr::Kind::Unary && compact(target.text) == "*") {
+        const Expr& inner = target.args.front();
+        const bool inner_shared = shared_structure_place(inner, scope);
+        const Type ref_t = inner_shared && inner.kind == Expr::Kind::Name
+            ? check_name(inner, scope, true) : check_expr(inner, scope);
+        if (ref_t.kind == Kind::Never) return record(e, ref_t);
+        if (!ref_t.is_ref() || !ref_t.is_borrowed_value()) {
+            fail(target.pos, "E_TYPE",
+                 "cannot dereference a value of type " + display_type(ref_t) + " that is not a reference");
+        }
+        receiver = record(target, strip_borrow(ref_t));
+    } else {
+        const bool shared = shared_structure_place(target, scope);
+        receiver = shared && target.kind == Expr::Kind::Name
+            ? check_name(target, scope, true) : check_expr(target, scope);
+    }
     if (receiver.kind == Kind::Never) return record(e, receiver);
     const Type& recv_val = receiver.referent();
     if (recv_val.kind != Kind::Struct) {
@@ -2359,14 +2497,23 @@ Type Checker::check_dereference(const Expr& e, const Scope& scope) {
         fail(e.pos, "E_BORROW", "cannot move " + what + " out of a shared borrow with `*`; only a " +
              std::string(supported) + " value bound by a pattern on a borrowed value can be dereferenced");
     };
-    if (bound && (bound->is_borrowed_value() || bound->is_str_ref() || bound->kind == Kind::Cell))
+    if (bound && bound->borrowed_pattern && (bound->is_borrowed_value() || bound->is_str_ref() || bound->kind == Kind::Cell))
         borrowed("`" + operand.text + "` (" + (bound->borrowed_string ? std::string("String") : display_type(*bound)) + ")");
     if (bound && bound->borrowed_pattern)
         fail(e.pos, "E_TYPE", "dereferencing borrowed `" + operand.text + "` of type " + display_type(*bound) +
              " is not supported yet; `*` reads only a " + std::string(supported) +
              " binding of a pattern on a borrowed value");
-    const Type value = check_expr(operand, scope);
-    if (value.is_borrowed_value() || value.is_str_ref()) borrowed("a " + display_type(value));
+    const Type value = (operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope))
+        ? check_name(operand, scope, true)
+        : check_expr(operand, scope);
+    if (value.is_borrowed_value() && value.kind == Kind::Ref) {
+        Type inner = resolve_type_vars(strip_borrow(value));
+        if (is_copy_type(inner)) return record(e, std::move(inner));
+        fail(e.pos, "E_BORROW",
+             "cannot move non-Copy value of type `" + type_text(inner) + "` out of a borrow with `*`");
+    }
+    if (value.is_borrowed_value() || value.is_str_ref() || (bound && bound->kind == Kind::Cell))
+        borrowed("a " + display_type(value));
     fail(e.pos, "E_TYPE", "cannot dereference a value of type " + display_type(value) +
          " that is not a reference; `*` applies to a " + std::string(supported) +
          " binding of a pattern on a borrowed value");
@@ -2461,51 +2608,85 @@ Type Checker::check_unary(const Expr& e, const Scope& scope, const Type* expect)
             operand.args[1].kind == Expr::Kind::Range) {
             return check_slice_borrow(e, scope, is_mut, expect);
         }
-        if (is_mut) {
-            const Type target_t = operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope)
-                ? check_name(operand, scope, true)
-                : check_expr(operand, scope);
-            const Type& target_val = target_t.referent();
-            if (target_val.kind == Kind::Array || target_val.kind == Kind::Slice ||
-                (expect && expect->kind == Kind::Slice &&
-                 target_val.kind == Kind::Struct && target_val.structure && target_val.structure->is_vector())) {
-                return check_slice_borrow(e, scope, true, expect);
+        if (operand.kind == Expr::Kind::Unary && compact(operand.text) == "*") {
+            const Expr& inner = operand.args.front();
+            const Type ref_t = inner.kind == Expr::Kind::Name && shared_structure_place(inner, scope)
+                ? check_name(inner, scope, true)
+                : check_expr(inner, scope);
+            if (!ref_t.is_ref() || !ref_t.is_borrowed_value())
+                fail(operand.pos, "E_TYPE", "cannot reborrow non-reference type `" + display_type(ref_t) + "`");
+            if (is_mut && !ref_t.is_exclusive_borrow())
+                fail(e.pos, "E_BORROW", "cannot mutably borrow through a shared `&` reference");
+            const Expr& root = place_root(inner);
+            if (is_mut && in_contract_ && root.kind == Expr::Kind::Name) {
+                if (const auto* rb = scope.find(root.text); rb && predicate_outer_->find(root.text) == rb)
+                    fail(e.pos, "E_TYPE", "a contract or assert predicate cannot mutably borrow an enclosing binding");
             }
-            if (target_val.kind == Kind::Struct && !is_enum(target_val)) {
-                fail(e.pos, "E_BORROW", "a mutable &mut reference is only allowed as an argument or local reference binding");
-            }
-            if (expect && expect->kind == Kind::Slice) {
-                return check_slice_borrow(e, scope, true, expect);
-            }
-            fail(e.pos, "E_TYPE", "unsupported unary operator `&mut`");
+            Type stripped = strip_borrow(ref_t);
+            record(operand, stripped);
+            ExprInfo info;
+            info.type = ref_type(std::move(stripped), is_mut ? Mutability::Mutable : Mutability::Shared);
+            info.is_reborrow = true;
+            const auto* ib = place_binding(inner, scope);
+            info.param_borrow = ib && ib->param_borrow;
+            return record(e, std::move(info));
         }
-        const Type value = expect && expect->kind == Kind::Slice &&
-                operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope)
+        const Type value = operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope)
             ? check_name(operand, scope, true)
             : check_expr(operand, scope);
         const Type& val = value.referent();
-        if (val.kind == Kind::Array || val.kind == Kind::Slice ||
+        const bool want_fixed_array_ref = expect && expect->kind == Kind::Ref && expect->element &&
+                                          expect->element->kind == Kind::Array;
+        if (val.kind == Kind::Slice || (!want_fixed_array_ref && val.kind == Kind::Array) ||
             (expect && expect->kind == Kind::Slice &&
              val.kind == Kind::Struct && val.structure && val.structure->is_vector())) {
-            return check_slice_borrow(e, scope, false, expect);
+            return check_slice_borrow(e, scope, is_mut, expect);
+        }
+        if (!is_mut && value.kind == Kind::Cell) {
+            if (operand.kind != Expr::Kind::Name)
+                fail(operand.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
+            fail(e.pos, "E_TYPE", "a shared Cell reference needs a local let binding or synchronous call argument");
+        }
+        if (!is_mut && value.is_owned_text() &&
+            !(expect && expect->kind == Kind::Ref && expect->element && expect->element->is_owned_text())) {
+            if (in_cell_) fail(e.pos, "E_BORROW", "a shared string borrow requires a function scope");
+            if (operand.kind != Expr::Kind::Name)
+                fail(e.pos, "E_LIFETIME", "a shared string reference needs a named String owner. Bind the String with let first");
+            const Scope* owner = &scope;
+            while (!owner->locals.contains(operand.text)) owner = owner->parent;
+            Type reference = string_view_type();
+            reference.text_loans.push_back({TextLoan::Origin::Local, scope_level(*owner),
+                                            owner->locals.at(operand.text).position, operand.text});
+            return record(e, std::move(reference));
         }
         if (val.kind == Kind::PatientId)
-            fail(e.pos, "E_BORROW", "a shared PatientId reference is only allowed as an argument for a shared parameter");
-        if (val.kind == Kind::Struct)
-            fail(e.pos, "E_BORROW", "a shared structure reference is only allowed as an argument for a shared parameter");
-        if (value.kind == Kind::Cell && operand.kind != Expr::Kind::Name)
-            fail(operand.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
-        if (!value.is_owned_text())
-            fail(e.pos, "E_TYPE", "a shared Cell reference needs a local let binding or synchronous call argument");
-        if (in_cell_) fail(e.pos, "E_BORROW", "a shared string borrow requires a function scope");
-        if (operand.kind != Expr::Kind::Name)
-            fail(e.pos, "E_LIFETIME", "a shared string reference needs a named String owner. Bind the String with let first");
-        const Scope* owner = &scope;
-        while (!owner->locals.contains(operand.text)) owner = owner->parent;
-        Type reference = string_view_type();
-        reference.text_loans.push_back({TextLoan::Origin::Local, scope_level(*owner),
-                                        owner->locals.at(operand.text).position, operand.text});
-        return record(e, std::move(reference));
+            fail(e.pos, "E_BORROW", is_mut ? "cannot form a mutable `&mut PatientId` reference"
+                                           : "a shared PatientId reference is only allowed as an argument for a shared parameter");
+        if (operand.kind == Expr::Kind::Name && value.is_borrowed_value()) {
+            if (is_mut && !value.is_exclusive_borrow())
+                fail(e.pos, "E_BORROW", "cannot mutably borrow through a shared `&` reference");
+            if (!is_mut && !value.is_exclusive_borrow())
+                fail(e.pos, "E_BORROW", "pass an already shared structure parameter by name");
+        }
+        if (val.is_borrowed() || val.kind == Kind::Void || val.kind == Kind::Never ||
+            val.kind == Kind::TaskScope || val.kind == Kind::Closure || is_sync_guard(val)) {
+            fail(e.pos, "E_TYPE", "cannot borrow value of type `" + type_text(value) + "`");
+        }
+        const Expr& root = place_root(operand);
+        const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+        if (!binding) {
+            fail(e.pos, "E_BORROW", is_mut ? "cannot mutably borrow a temporary value" : "cannot borrow a temporary value");
+        }
+        if (is_mut) {
+            if (!binding->is_mutable && !binding->is_exclusive_borrow())
+                fail(e.pos, "E_BORROW", "cannot mutably borrow immutable binding `" + root.text + "`; declare it with `var`");
+            if (in_contract_ && predicate_outer_->find(root.text) == binding)
+                fail(e.pos, "E_TYPE", "a contract or assert predicate cannot mutably borrow an enclosing binding");
+        }
+        ExprInfo info;
+        info.type = ref_type(strip_borrow(value), is_mut ? Mutability::Mutable : Mutability::Shared);
+        info.param_borrow = binding->param_borrow;
+        return record(e, std::move(info));
     }
     if (e.args.size() != 1) {
         fail(e.pos, "E_TYPE", "malformed unary expression");
@@ -2637,6 +2818,46 @@ void Checker::validate_unary_types(const Expr& e, const std::string& op, const T
 
 Type Checker::check_assign(const Expr& e, const Scope& scope) {
     const Expr& target = e.args.front();
+    const bool deref_target = target.kind == Expr::Kind::Unary && compact(target.text) == "*";
+    if (deref_target) {
+        const Expr& inner = target.args.front();
+        const BindingType* pb = inner.kind == Expr::Kind::Name ? scope.find(inner.text) : nullptr;
+        if (pb && (pb->borrowed_pattern || pb->borrowed_copy)) {
+            fail(target.pos, "E_TYPE", "assignment through `*` is not supported; `*` only reads a bool, i32, i64, "
+                 "f32 or f64 binding of a pattern on a borrowed value");
+        }
+        const Type ref_t = inner.kind == Expr::Kind::Name && shared_structure_place(inner, scope)
+            ? check_name(inner, scope, true)
+            : check_expr(inner, scope);
+        if (!ref_t.is_ref() || !ref_t.is_borrowed_value()) {
+            fail(target.pos, "E_TYPE",
+                 "cannot assign through `*` on non-reference type `" + display_type(ref_t) + "`");
+        }
+        if (!ref_t.is_exclusive_borrow()) {
+            fail(target.pos, "E_BORROW",
+                 "cannot assign through shared reference `" + display_type(ref_t) + "`; use `&mut`");
+        }
+        const Expr& root = place_root(inner);
+        const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+        if (in_contract_ && binding && predicate_outer_->find(root.text) == binding)
+            fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
+        const Type expected = resolve_type_vars(strip_borrow(ref_t));
+        record(target, expected);
+        const bool exp_qty = leaf_type(expected).quantity;
+        const Type raw_actual = e.text == "="
+            ? check_expected(e.args[1], scope, expected)
+            : check_binary(e, scope, e.text.substr(0, e.text.size() - 1), &expected);
+        const Type actual = resolve_type_vars(raw_actual);
+        if (!actual.text_loans.empty())
+            fail(e.args[1].pos, "E_BORROW", "assign a borrowed string to an immutable let binding");
+        require_signature_type(expected, actual, e.pos, "dereference assignment");
+        const Type final_actual = resolve_type_vars(actual);
+        const Type& leaf_act = leaf_type(final_actual);
+        if ((leaf_act.kind == Kind::Number || leaf_act.is_numeric_var()) && leaf_act.quantity && !exp_qty)
+            fail(e.pos, "E_UNIT", "dereference assignment would erase a dimensionless unit; declare the binding as f64[1]");
+        note_drops(expected, e.pos);
+        return record(e, final_actual.kind == Kind::Never ? final_actual : void_type());
+    }
     const bool field = target.kind == Expr::Kind::Field;
     const bool indexed = target.kind == Expr::Kind::Index;
     const Expr& root = (field || indexed) ? place_root(target) : field_root(target);
@@ -2646,10 +2867,6 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
         fail(root.pos, "E_TYPE", "cannot assign to constant `" + root.text + "`");
     if (shared_structure_place(target, scope) && !((field || indexed) && binding && binding->is_exclusive_borrow()))
         fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
-    // 가변 참조를 통한 대입은 아직 범위 밖이다. `*`는 대여한 패턴의 스칼라를 읽기만 한다.
-    if (target.kind == Expr::Kind::Unary && target.text == "*")
-        fail(target.pos, "E_TYPE", "assignment through `*` is not supported; `*` only reads a bool, i32, i64, "
-             "f32 or f64 binding of a pattern on a borrowed value");
     if (!field && !indexed && (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos))
         fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
     if (!field && !indexed && binding && binding->closure_capture)
@@ -2736,7 +2953,15 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, const std::string&
         const Type stripped = strip_borrow(right);
         left = check_expr(lhs, scope, &stripped);
     } else {
-        left = check_expr(lhs, scope, operand_expect);
+        left = resolve_type_vars(check_expr(lhs, scope, operand_expect));
+        if (bitwise && !left.is_numeric_var() && left.kind != Kind::Never && !is_protected(left) &&
+            !left.quantity && !is_signed_integer(left.kind) && !is_unsigned_integer(left.kind)) {
+            require_value(left, lhs.pos, "operator `" + op + "`");
+            fail(e.pos, "E_TYPE",
+                 "bitwise operator `" + op +
+                     "` needs two matching integer operands (i8, i16, i32, i64, u8, u16, u32, u64, or usize), got " +
+                     display_type(left));
+        }
         const Type* rhs_expect = operand_expect;
         Type expected_carrier;
         if (equality && (is_option(left) || is_checked_result(left))) {
@@ -3259,8 +3484,21 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
     }
     // 한쪽이 일찍 반환되더라도 두 피연산자를 모두 검사한다. 공유 매개변수로 받은 Vec도 첨자로 읽을 수 있다.
     const Expr& target = e.args[0];
-    const Type receiver = target.kind == Expr::Kind::Name && shared_structure_place(target, scope)
-        ? check_name(target, scope, true) : check_expr(target, scope);
+    Type receiver;
+    if (target.kind == Expr::Kind::Unary && compact(target.text) == "*") {
+        const Expr& inner = target.args.front();
+        const Type ref_t = inner.kind == Expr::Kind::Name && shared_structure_place(inner, scope)
+            ? check_name(inner, scope, true) : check_expr(inner, scope);
+        if (ref_t.kind == Kind::Never) return record(e, ref_t);
+        if (!ref_t.is_ref() || !ref_t.is_borrowed_value()) {
+            fail(target.pos, "E_TYPE",
+                 "cannot dereference a value of type " + display_type(ref_t) + " that is not a reference");
+        }
+        receiver = record(target, strip_borrow(ref_t));
+    } else {
+        receiver = target.kind == Expr::Kind::Name && shared_structure_place(target, scope)
+            ? check_name(target, scope, true) : check_expr(target, scope);
+    }
     const Type index = check_expected(e.args[1], scope, simple_type(Kind::Int32));
     require_value(receiver, e.args[0].pos, "indexing");
     const Type& recv_val = receiver.referent();

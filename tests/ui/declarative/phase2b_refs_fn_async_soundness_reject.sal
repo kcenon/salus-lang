@@ -1,0 +1,22 @@
+module sample;
+
+struct Pair { a: String; b: String; }
+struct AsyncCounter { v: i32; async fn inc(&mut self) -> i32 { self.v += 1; self.v } async fn step(&mut self) { self.v += 1; } }
+
+fn bad_tuple_ref() { let x = 1; let _t: (&i32, i32) = (&x, 1); } // expect-error: E_TYPE only allowed as a function or method parameter
+fn bad_array_ref() { let x = 1; let _a: [&i32; 1] = [&x]; } // expect-error: E_TYPE only allowed as a function or method parameter
+fn bad_dangle_ret(a: &i32) -> &i32 { var local = *a + 1; &local } // expect-error: E_BORROW cannot return a reference to local variable
+fn bad_loop_reborrow(x: &mut i32) { loop { let a = &mut *x; let b = &mut *x; *a = 1; *b = 2; break; } } // expect-error: E_BORROW while it is mutably borrowed
+fn bad_branch_move(b: bool) { var p = Pair { a: String::from("a"), b: String::from("b") }; if b { let _x = p.a; } let _y = p.a; } // expect-error: E_MOVE use of moved value
+fn bad_capture_closure() { let k = 1; let _f: fn(i32) -> i32 = |x| x + k; } // expect-error: E_TYPE capturing closure cannot convert to function pointer
+
+async fn pause() { time::sleep_until(1).await; }
+async fn bad_store_async_mut() { var c = AsyncCounter { v: 0 }; let _f = c.inc(); } // expect-error: E_BORROW await the call directly
+async fn bad_return_async_mut() -> i32 { var c = AsyncCounter { v: 0 }; return c.inc(); } // expect-error: E_BORROW await the call directly
+async fn bad_spawn_async_mut() { task::scope(async |s| { var c = AsyncCounter { v: 0 }; s.spawn(c.step()); }).await; } // expect-error: E_BORROW await the call directly
+async fn bad_discard_async_mut() { var c = AsyncCounter { v: 0 }; c.inc(); } // expect-error: E_BORROW await the call directly
+async fn bad_ref_across_await() { var x = 1; let r = &mut x; pause().await; *r = 2; } // expect-error: E_BORROW cannot live across a suspension
+async fn bad_mutex_across_await() { let m = Mutex::new(1); match m.lock() { Ok(g) => { pause().await; let _ = g.get(); }, Err(_) => {} } } // expect-error: E_BORROW cannot be held across a suspension point
+async fn bad_rwlock_across_await() { let l = RwLock::new(1); match l.write() { Ok(g) => { pause().await; g.set(2); }, Err(_) => {} } } // expect-error: E_BORROW cannot be held across a suspension point
+
+fn main() {}

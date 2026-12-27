@@ -52,7 +52,7 @@ struct Frame {
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Slice, Struct,
-                  Channel, TaskScope, Atomic, Cell, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int64, Char, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr, Ref, IntVar, FloatVar };
+                  Channel, TaskScope, Atomic, Cell, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int64, Char, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr, Ref, FnPtr, IntVar, FloatVar };
 
 inline bool is_terminology_code(Kind kind) {
     return kind == Kind::LoincCode || kind == Kind::SnomedCode ||
@@ -113,6 +113,7 @@ enum class BuiltinWrapperKind : std::uint8_t {
 
 struct StructInfo;
 struct ClosureInfo;
+struct FnPtrSig;
 
 // 같은 수치라도 단위·좌표계·배열 요소가 다르면 다른 타입이다. 분류값과 그에 딸린 정보를 함께 비교한다.
 struct Type {
@@ -129,6 +130,7 @@ struct Type {
     int rank = 0;                        // 별도의 let 바인딩에 걸쳐 추론된 배열 계층을 포함한다.
     const StructInfo* structure = nullptr;
     const ClosureInfo* closure = nullptr;
+    std::shared_ptr<const FnPtrSig> fn_sig;
     bool owned_text = false;
     std::vector<TextLoan> text_loans{};
     Mutability mutability = Mutability::Shared; // Ref/Slice/RawPtr 가변성이다.
@@ -187,6 +189,11 @@ struct Type {
         const Type& r = referent();
         return (r.kind == Kind::Struct || r.kind == Kind::RangeValue) ? r.structure : nullptr;
     }
+};
+
+struct FnPtrSig {
+    std::vector<Type> params;
+    Type result;
 };
 
 struct TypeNode {
@@ -555,6 +562,9 @@ struct ExprInfo {
         return argument_slots.empty() ? source : argument_slots[source];
     }
     bool predicate_call = false;
+    bool indirect_call = false;
+    bool is_reborrow = false;
+    bool ref_field_call = false;
     bool discarded_async_call = false; // 인자만 준비하고 async 본문은 실행하지 않는다.
     const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.

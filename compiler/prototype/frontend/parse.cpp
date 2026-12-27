@@ -2284,53 +2284,76 @@ private:
         if (is_punct("&")) {
             mark(formatting::Role::Prefix);
             advance();
-            Lexer after_name = lexer_;
-            if (is_word("mut")) {
-                advance();
-                if (is_punct("[")) {
-                    DepthGuard guard(*this, pos);
-                    advance();  // '['
-                    if (is_punct("]")) unexpected("an element type in the slice type &mut [T]");
-                    TypeExpr element = parse_type();
-                    if (is_punct(";")) {
-                        syntax_error(cur_.pos, "write a slice type '&mut [T]' instead of a fixed-array reference '&mut [T; N]'");
-                    }
-                    expect_punct("]", "to close the slice type");
-                    return TypeExpr::slice(pos, std::move(element), true);
+            const bool is_mut = is_word("mut");
+            if (is_mut) advance();
+            if (is_punct("[")) {
+                DepthGuard guard(*this, pos);
+                advance();  // '['
+                if (is_punct("]")) {
+                    unexpected(is_mut ? "an element type in the slice type &mut [T]"
+                                      : "an element type in the slice type &[T]");
                 }
-                if (cur_.kind == Tok::Ident && is_live_handle_name(cur_.text)) {
+                TypeExpr element = parse_type();
+                if (is_punct(";")) {
+                    advance();
+                    std::string length = expect_array_length("array type");
+                    expect_punct("]", "to close the array type");
+                    return TypeExpr::ref(pos, TypeExpr::array(pos, std::move(element), std::move(length)), is_mut);
+                }
+                expect_punct("]", "to close the slice type");
+                return TypeExpr::slice(pos, std::move(element), is_mut);
+            }
+            if (is_mut) {
+                if (cur_.kind == Tok::Ident && is_live_handle_name(cur_.text) && !next_is_path_separator()) {
                     const Position hpos = cur_.pos;
                     std::string hname = cur_.text;
                     advance();
                     return TypeExpr::ref(pos, TypeExpr::named(hpos, std::move(hname)), true);
                 }
-                return TypeExpr::ref(pos, parse_named_type(in_cast, "a structure name after '&mut'"), true);
-            } else if (is_punct("[")) {
                 DepthGuard guard(*this, pos);
-                advance();  // '['
-                if (is_punct("]")) unexpected("an element type in the slice type &[T]");
-                TypeExpr element = parse_type();
-                if (is_punct(";")) {
-                    syntax_error(cur_.pos, "write a slice type '&[T]' instead of a fixed-array reference '&[T; N]'");
-                }
-                expect_punct("]", "to close the slice type");
-                return TypeExpr::slice(pos, std::move(element), false);
-            } else if (is_word("Cell") || (is_word("Arc") && after_name.next().text == "<")) {
+                TypeExpr referent = parse_type_atom(in_cast);
+                return TypeExpr::ref(pos, std::move(referent), true);
+            }
+            Lexer after_name = lexer_;
+            if (is_word("Cell") || (is_word("Arc") && after_name.next().text == "<")) {
                 const std::string name = cur_.text;
                 DepthGuard guard(*this, pos);
                 TypeExpr referent = parse_type_atom(in_cast);
                 if (referent.kind != TypeExpr::Kind::Generic || referent.base != name)
                     unexpected("a type argument after '&" + name + "'");
                 return TypeExpr::ref(pos, std::move(referent), false);
-            } else if (is_word("str")) {
+            }
+            if (is_word("str")) {
                 const Position spos = cur_.pos;
                 advance();
                 return TypeExpr::ref(pos, TypeExpr::named(spos, "str"), false);
-            } else {
-                if (is_live_handle_name(cur_.text) && !next_is_path_separator())
-                    unexpected("'str' after '&', or '&mut' for a binary I/O resource");
-                return TypeExpr::ref(pos, parse_named_type(in_cast, "a structure name after '&'"), false);
             }
+            if (cur_.kind == Tok::Ident && is_live_handle_name(cur_.text) && !next_is_path_separator())
+                unexpected("'str' after '&', or '&mut' for a binary I/O resource");
+            DepthGuard guard(*this, pos);
+            TypeExpr referent = parse_type_atom(in_cast);
+            return TypeExpr::ref(pos, std::move(referent), false);
+        }
+        if (is_word("fn")) {
+            DepthGuard guard(*this, pos);
+            advance();
+            expect_punct("(", "after 'fn' in a function pointer type");
+            std::vector<TypeExpr> params;
+            if (!is_punct(")")) {
+                params.push_back(parse_type());
+                while (is_punct(",")) {
+                    advance();
+                    if (is_punct(")")) break;
+                    params.push_back(parse_type());
+                }
+            }
+            expect_punct(")", "to close function pointer parameter types");
+            TypeExpr ret = TypeExpr::unit_type(pos);
+            if (is_punct("->")) {
+                advance();
+                ret = parse_type(in_cast);
+            }
+            return TypeExpr::fn_ptr(pos, std::move(params), std::move(ret));
         }
         if (is_punct("[")) {
             DepthGuard guard(*this, pos);
@@ -2706,7 +2729,7 @@ private:
         } else {
             if (target.kind == Expr::Kind::Timeout && target.args.size() != 1)
                 syntax_error(target.pos, "task::timeout_at already has a deadline; omit it to pipe one in");
-            const int first = target.kind == Expr::Kind::Method ? 1 : 0;
+            const int first = (target.kind == Expr::Kind::Method || target.indirect_call) ? 1 : 0;
             target.args.insert(target.args.begin() + first, std::move(input));
             if (!target.argument_labels.empty())
                 target.argument_labels.insert(target.argument_labels.begin() + first, FieldName{});
@@ -3409,6 +3432,7 @@ private:
 
     Expr parse_postfix(bool* ends_in_call = nullptr) {
         const bool named_primary = cur_.kind == Tok::Ident;
+        const bool parenthesized = is_punct("(");
         Expr primary = parse_primary(ends_in_call != nullptr);
         const auto kind = primary.kind;
         const bool needs_pipe_argument = (kind == Expr::Kind::Scope && primary.args.empty()) ||
@@ -3416,13 +3440,13 @@ private:
         // 괄호 안의 호출만으로는 여기서 요구하는 마지막 호출 후위가 되지 않는다.
         if (ends_in_call) *ends_in_call = named_primary && (kind == Expr::Kind::Call ||
                                                            kind == Expr::Kind::Scope || kind == Expr::Kind::Timeout);
-        Expr result = parse_postfix_tail(std::move(primary), ends_in_call);
+        Expr result = parse_postfix_tail(std::move(primary), ends_in_call, parenthesized);
         if (needs_pipe_argument && result.kind != kind)
             syntax_error(result.pos, "a task call missing an argument must be the final pipe target");
         return result;
     }
 
-    Expr parse_postfix_tail(Expr receiver, bool* ends_in_call = nullptr) {
+    Expr parse_postfix_tail(Expr receiver, bool* ends_in_call = nullptr, bool parenthesized = false) {
         for (;;) {
             if (receiver.kind == Expr::Kind::Closure && is_punct("(")) {
                 receiver.kind = Expr::Kind::Call;
@@ -3430,8 +3454,24 @@ private:
                 parse_arguments(receiver);
                 if (ends_in_call) *ends_in_call = true;
                 seal(receiver);
+                parenthesized = false;
                 continue;
             }
+            if (is_punct("(") &&
+                (parenthesized || receiver.kind == Expr::Kind::Call || receiver.kind == Expr::Kind::Method ||
+                 receiver.kind == Expr::Kind::Index || receiver.kind == Expr::Kind::Field ||
+                 receiver.kind == Expr::Kind::Unary || receiver.kind == Expr::Kind::Name)) {
+                Expr call = make_node(Expr::Kind::Call, cur_.pos, {});
+                call.indirect_call = true;
+                call.args.push_back(std::move(receiver));
+                parse_arguments(call);
+                if (ends_in_call) *ends_in_call = true;
+                seal(call);
+                receiver = std::move(call);
+                parenthesized = false;
+                continue;
+            }
+            parenthesized = false;
             if (is_punct("[")) {
                 if (ends_in_call) *ends_in_call = false;
                 const Position pos = cur_.pos;

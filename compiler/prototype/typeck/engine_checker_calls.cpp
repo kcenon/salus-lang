@@ -59,10 +59,111 @@ Type Checker::check_some(const Expr& e, const Scope& scope, const Type* expect, 
     return record(e, std::move(info));
 }
 
+void Checker::check_fn_ptr_call_args(const Expr& e, const Scope& scope, const FnPtrSig& sig,
+                                     std::size_t arg_offset, ExprInfo& info) {
+    if (in_phi_map_)
+        fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot call indirect function pointers [CL-72]");
+    if (in_contract_)
+        fail(e.pos, "E_TYPE", "a contract predicate cannot call an indirect function pointer");
+    require_positional(e, "fn pointer");
+    const std::size_t supplied = e.args.size() - arg_offset;
+    require_arity(e, "fn pointer", sig.params.size(), supplied);
+    struct BorrowedPlace {
+        const BindingType* root;
+        std::vector<std::string> path;
+        bool exclusive;
+    };
+    auto extract_field_path = [](const Expr& place) {
+        std::vector<std::string> segments;
+        const Expr* cur = &place;
+        while ((cur->kind == Expr::Kind::Field || (cur->kind == Expr::Kind::Unary && cur->text == "*")) &&
+               !cur->args.empty()) {
+            if (cur->kind == Expr::Kind::Field) segments.push_back(cur->text);
+            cur = &cur->args.front();
+        }
+        std::reverse(segments.begin(), segments.end());
+        return std::pair{cur, std::move(segments)};
+    };
+    auto paths_overlap = [](const std::vector<std::string>& a, const std::vector<std::string>& b) {
+        const std::size_t n = std::min(a.size(), b.size());
+        for (std::size_t k = 0; k < n; ++k) {
+            if (a[k] != b[k]) return false;
+        }
+        return true;
+    };
+    std::vector<BorrowedPlace> borrowed_places;
+    for (std::size_t i = 0; i < supplied; ++i) {
+        const Expr& arg = e.args[arg_offset + i];
+        const Type expected = resolve_type_vars(sig.params[i]);
+        const Type t = expected.referent().kind == Kind::Closure ? check_callback_argument(arg, scope) :
+            expected.kind == Kind::Slice ? check_expected(arg, scope, expected) :
+            expected.is_exclusive_borrow() ? check_exclusive_structure_argument(arg, scope) :
+            expected.is_borrowed_value() ? check_shared_structure_argument(arg, scope) :
+            expected.is_cell_ref() ? check_cell_reference(arg, scope)
+                                   : check_expected(arg, scope, expected);
+        if (expected.is_exclusive_borrow()) {
+            info.exclusive_structure_args.resize(e.args.size());
+            info.exclusive_structure_args[arg_offset + i] = true;
+        }
+        if (expected.is_borrowed_value()) {
+            const Expr& stripped = (cell_address(arg) || is_mut_borrow(arg)) ? arg.args.front() : arg;
+            const Expr& place = (stripped.kind == Expr::Kind::Index && stripped.args.size() == 2 &&
+                                 stripped.args[1].kind == Expr::Kind::Range)
+                ? stripped.args[0] : stripped;
+            const auto [root_ptr, field_path] = extract_field_path(place);
+            if (root_ptr->kind == Expr::Kind::Name) {
+                if (const auto* root_binding = scope.find(root_ptr->text)) {
+                    for (const auto& prev : borrowed_places) {
+                        if (prev.root == root_binding && paths_overlap(prev.path, field_path) &&
+                            (prev.exclusive || expected.is_exclusive_borrow())) {
+                            fail(arg.pos, "E_BORROW",
+                                 "cannot borrow `" + root_ptr->text +
+                                     "` as mutable while it is already borrowed in the same call");
+                        }
+                    }
+                    borrowed_places.push_back({root_binding, field_path, expected.is_exclusive_borrow()});
+                }
+            }
+        }
+        require_signature_type(expected, t, arg.pos,
+                               "argument " + std::to_string(i + 1) + " of `fn(...)`");
+        if (!t.text_loans.empty() && !expected.is_str_ref())
+            fail(arg.pos, "E_BORROW", "a borrowed string can only be passed to a `str` parameter");
+    }
+    const Type ret = resolve_type_vars(sig.result);
+    if (ret.is_borrowed_value()) {
+        bool any_borrowed = false;
+        bool all_param = true;
+        for (std::size_t i = 0; i < supplied; ++i) {
+            if (sig.params[i].is_borrowed_value()) {
+                any_borrowed = true;
+                const auto it = analysis_.exprs.find(&e.args[arg_offset + i]);
+                if (it == analysis_.exprs.end() || (!it->second.param_borrow && it->second.type.kind != Kind::Never)) {
+                    all_param = false;
+                }
+            }
+        }
+        info.param_borrow = any_borrowed && all_param;
+    }
+}
+
 Type Checker::check_call(const Expr& e, const Scope& scope, const Type* expect) {
     if (e.closure_invocation) {
         const auto& closure = check_closure(e, scope);
         return check_user_call(e, closure.body, "closure", scope, &closure);
+    }
+    if (e.indirect_call) {
+        const Type callee_t = resolve_type_vars(check_expr(e.args[0], scope));
+        if (callee_t.kind == Kind::Never) return record(e, callee_t);
+        if (callee_t.kind != Kind::FnPtr || !callee_t.fn_sig) {
+            fail(e.args[0].pos, "E_TYPE",
+                 "cannot call value of type `" + display_type(callee_t) + "`; expected a function or `fn(...)` pointer");
+        }
+        ExprInfo info;
+        info.indirect_call = true;
+        check_fn_ptr_call_args(e, scope, *callee_t.fn_sig, 1, info);
+        info.type = resolve_type_vars(callee_t.fn_sig->result);
+        return record(e, std::move(info));
     }
     const std::string path = compact(e.text);
     capture_contextual_none(e, scope);
@@ -71,6 +172,13 @@ Type Checker::check_call(const Expr& e, const Scope& scope, const Type* expect) 
         if (in_contract_ && cl->access != CaptureAccess::Read && predicate_outer_->find(path) == local)
             fail(e.pos, "E_TYPE", "a contract or assert cannot call a FnMut or FnOnce closure");
         return check_user_call(e, cl->body, path, scope, cl);
+    }
+    if (const auto* local = scope.find(path); local && local->referent().kind == Kind::FnPtr && local->referent().fn_sig) {
+        ExprInfo info;
+        info.indirect_call = true;
+        check_fn_ptr_call_args(e, scope, *local->referent().fn_sig, 0, info);
+        info.type = resolve_type_vars(local->referent().fn_sig->result);
+        return record(e, std::move(info));
     }
     if (local_functions_)
         if (const auto* local = local_functions_->find(path))
@@ -882,6 +990,11 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
         std::ranges::any_of(sig.params, [](const Type& t) { return t.is_borrowed_value(); });
     info.discarded_async_call = fn.is_async && discarded_call_ == &e && !borrows && hidden == 0;
     if (fn.is_async && immediate_ != &e && !info.discarded_async_call) {
+        if (fn.mutable_receiver()) {
+            fail(e.pos, "E_BORROW",
+                 "`" + path + "` is an async `&mut self` method; await the call directly (`" + path +
+                     "(...).await`) instead of storing, returning or spawning the future");
+        }
         fail(e.pos, "E_TYPE",
              "`" + path + "` is an async " + (closure ? "closure" : "function") + "; await the call directly (`" + path +
                  "(...).await`)" + ((fn.has_receiver() || closure || borrows) ? "" : " or spawn it in a task scope") +
@@ -1395,9 +1508,24 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             fail(e.method_type_argument->pos, "E_TYPE", "a task scope method does not take a type argument");
         return check_scope_method(e, scope, *bound);
     }
-    const Type receiver = bound && (bound->is_cell_ref() || bound->is_borrowed_value())
-        ? check_name(target, scope, true)
-        : check_expr(target, scope);
+    Type receiver;
+    if (target.kind == Expr::Kind::Unary && compact(target.text) == "*") {
+        const Expr& inner = target.args.front();
+        const Type ref_t = inner.kind == Expr::Kind::Name && shared_structure_place(inner, scope)
+            ? check_name(inner, scope, true)
+            : check_expr(inner, scope);
+        if (ref_t.kind == Kind::Never) return record(e, ref_t);
+        if (!ref_t.is_ref() || !ref_t.is_borrowed_value()) {
+            fail(target.pos, "E_TYPE",
+                 "cannot dereference a value of type " + display_type(ref_t) + " that is not a reference");
+        }
+        record(target, strip_borrow(ref_t));
+        receiver = ref_t;
+    } else {
+        receiver = bound && (bound->is_cell_ref() || bound->is_borrowed_value())
+            ? check_name(target, scope, true)
+            : check_expr(target, scope);
+    }
     require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
     const std::string& name = e.text;
     const bool shared_owner = is_arc(receiver);
@@ -1507,11 +1635,20 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
                 fail(e.pos, "E_BORROW", "a borrow may not escape an Arc receiver method");
             return result;
         };
-        if (!method.borrowed_receiver())
+        if (!method.borrowed_receiver()) {
+            if (target.kind == Expr::Kind::Unary && compact(target.text) == "*") {
+                if (!is_copy_type(receiver.referent())) {
+                    fail(e.pos, "E_BORROW",
+                         "cannot move non-Copy value out of dereference `*" + target.args.front().text +
+                             "` to call `." + name + "()`");
+                }
+                return invoke(receiver.is_ref() ? receiver.referent() : receiver);
+            }
             return invoke(receiver);
+        }
         Type reference = with_borrow(target_type, method.mutable_receiver() ? Mutability::Mutable : Mutability::Shared);
         if (reference.is_exclusive_borrow()) {
-            const Expr& root = field_root(target);
+            const Expr& root = place_root(target);
             const auto* owner = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
             if (!owner || !(owner->is_mutable || owner->is_exclusive_borrow()))
                 fail(target.pos, "E_BORROW", "a mutable method receiver requires a named var or a mutable receiver field");
@@ -1519,6 +1656,51 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
                 fail(target.pos, "E_TYPE", "a contract or assert predicate cannot call a mutable method on an enclosing binding");
         }
         return invoke(reference);
+    }
+    if (!selected && target_type.kind == Kind::Struct && target_type.structure) {
+        const auto& st = *target_type.structure;
+        if (const auto fi = st.field_indices.find(field_key(name)); fi != st.field_indices.end()) {
+            const Type& fty = st.fields[fi->second];
+            if (fty.kind == Kind::FnPtr && fty.fn_sig) {
+                if (st.decl->pos.file != e.pos.file) {
+                    const std::string what = "field `" + name + "` of `" + spelled(st, e.pos.file) + "`";
+                    if (!st.decl->fields.at(fi->second).exported) {
+                        fail(e.pos, "E_MODULE_PRIVATE",
+                             what + " is private to its module; the module must declare it `export " + name +
+                                 ": ...` to let other modules read it");
+                    }
+                    require_visible(fty, e.pos, what);
+                }
+                ExprInfo info;
+                info.indirect_call = true;
+                info.ref_field_call = true;
+                info.field_index = fi->second;
+                check_fn_ptr_call_args(e, scope, *fty.fn_sig, 1, info);
+                info.type = resolve_type_vars(fty.fn_sig->result);
+                return record(e, std::move(info));
+            }
+        }
+    }
+    if (name == "len" && recv_val.kind == Kind::Array) {
+        require_arity(e, "." + name, 0, e.args.size() - 1);
+        ExprInfo info;
+        info.method = Method::Len;
+        info.type = simple_type(Kind::Int32);
+        return record(e, std::move(info));
+    }
+    if (is_option(receiver) && (name == "is_some" || name == "is_none")) {
+        require_arity(e, "." + name, 0, e.args.size() - 1);
+        ExprInfo info;
+        info.method = name == "is_some" ? Method::OptionIsSome : Method::OptionIsNone;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
+    }
+    if (is_checked_result(receiver) && (name == "is_ok" || name == "is_err")) {
+        require_arity(e, "." + name, 0, e.args.size() - 1);
+        ExprInfo info;
+        info.method = name == "is_ok" ? Method::ResultIsOk : Method::ResultIsErr;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
     }
     if (is_option(receiver) && name == "clone") {
         require_arity(e, ".clone", 0, e.args.size() - 1);
@@ -2399,6 +2581,18 @@ Type Checker::check_scope_method(const Expr& e, const Scope& scope, const Type& 
     if (!job || e.args.size() != 3) require_arity(e, "." + e.text, 1, e.args.size() - 1);
     const Expr& task = e.args[1];
     if (task.kind != Expr::Kind::Call) {
+        if (!job && task.kind == Expr::Kind::Method && !task.args.empty()) {
+            struct ResetImmediate {
+                const Expr*& slot;
+                const Expr* saved;
+                explicit ResetImmediate(const Expr*& s) : slot(s), saved(s) { slot = nullptr; }
+                ~ResetImmediate() { slot = saved; }
+            } reset_immediate{immediate_};
+            try { check_expr(task, scope); }
+            catch (const Diagnostic& d) {
+                if (d.code == "E_BORROW") throw;
+            }
+        }
         if (job) fail(task.pos, "E_TYPE", "a CPU job needs a direct call of a synchronous function returning i32");
         fail(task.pos, "E_TYPE",
              "`.spawn` needs a direct call of an async function returning void, e.g. `" + scope_name +

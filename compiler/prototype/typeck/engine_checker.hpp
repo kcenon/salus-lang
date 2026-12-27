@@ -1076,25 +1076,33 @@ private:
 
     Type check_shared_structure_argument(const Expr& e, const Scope& scope);
     Type check_exclusive_structure_argument(const Expr& e, const Scope& scope);
+    Type resolve_ref_target_type(const TypeExpr& ref_expr, Position pos, bool exclusive) const;
+    Type resolve_fn_ptr_type(const TypeExpr& expr, Position pos, int rank) const;
+    Type check_fn_ptr_closure(const Expr& e, const Scope& outer, const Type& expect);
+    void check_fn_ptr_call_args(const Expr& e, const Scope& scope, const FnPtrSig& sig,
+                                std::size_t arg_offset, ExprInfo& info);
 
     static const Expr& field_root(const Expr& e) {
         const Expr* root = &e;
-        while (root->kind == Expr::Kind::Field) root = &root->args.front();
+        while (root->kind == Expr::Kind::Field ||
+               (root->kind == Expr::Kind::Unary && root->text == "*")) {
+            root = &root->args.front();
+        }
         return *root;
     }
 
     static const Expr& place_root(const Expr& e) {
         const Expr* root = &e;
-        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
+        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index ||
+               (root->kind == Expr::Kind::Unary && root->text == "*")) {
             root = &root->args.front();
+        }
         return *root;
     }
 
     static const BindingType* place_binding(const Expr& e, const Scope& scope) {
-        const Expr* root = &e;
-        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
-            root = &root->args.front();
-        return root->kind == Expr::Kind::Name ? scope.find(root->text) : nullptr;
+        const Expr& root = place_root(e);
+        return root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     }
 
     static bool shared_structure_place(const Expr& e, const Scope& scope) {

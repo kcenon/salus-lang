@@ -767,7 +767,7 @@ NAME_CASES = (
          "spec/diagnostics.md (E_NAME); compiler/prototype/engine.cpp:1760", in_main("io::println(dose);"),
          (1, "", "$SRC:3:13: [E_NAME] unknown name `dose`; declare it with `let` or as a parameter before use\n")),
     Case("E_NAME-function-as-value", "함수 이름을 값으로 쓴다",
-         "compiler/prototype/engine.cpp:1757", "module m;\nfn f() {}\nfn main() { let g = f; }\n",
+         "compiler/prototype/engine.cpp:1757", "module m;\nasync fn f() {}\nfn main() { let g = f; }\n",
          (1, "", "$SRC:3:21: [E_NAME] `f` is a function, not a value; call it with `f(...)`\n")),
     Case("E_NAME-unknown-function", "정의하지 않은 함수",
          "compiler/prototype/engine.cpp:2090", in_main("frobnicate(1);"),
@@ -2048,6 +2048,22 @@ MIR_CASES = (
          (0, "2:false:20:20:30:99\n", ""), RUNTIME,
          mir=(("type.kind", "Slice"),
               ("meta.method", "SliceLen SliceIsEmpty SliceGet SliceFirst SliceLast"))),
+    Case("OK-mir-phase2b-refs-fn-async-mut", "일반 참조(&T/&mut T), 함수 포인터(fn)와 즉시 await async &mut self를 실행한다",
+         f"{MIR_BASIS}; tests/run/declarative/phase2b_refs_fn_async_mut.sal",
+         "module m;\n"
+         "fn inc(x: i32) -> i32 { x + 1 }\n"
+         "fn apply(f: fn(i32) -> i32, r: &mut i32) -> i32 { *r = f(*r); *r }\n"
+         "struct Counter { v: i32; async fn add(&mut self, n: i32) -> i32 { time::sleep_until(1).await; self.v += n; self.v } }\n"
+         "async fn main() {\n"
+         "    var x = 10;\n"
+         "    let f: fn(i32) -> i32 = inc;\n"
+         "    let a = apply(f, &mut x);\n"
+         "    var c = Counter { v: a };\n"
+         "    let b = c.add(5).await;\n"
+         "    io::println(f\"{x}:{b}\");\n"
+         "}\n",
+         (0, "11:16\n", ""), RUNTIME,
+         mir=(("type.kind", "FnPtr"),)),
 )
 
 DOCUMENTATION_CASES = (

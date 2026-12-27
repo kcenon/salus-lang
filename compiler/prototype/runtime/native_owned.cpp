@@ -101,6 +101,16 @@ void salus_owned_drop(Object* ptr, std::int32_t depth) {
     if (pending_panic) std::rethrow_exception(pending_panic);
 }
 
+void salus_owned_assign(Object* dst, Object* src, std::int32_t depth) {
+    if (!dst || !src || dst == src) return;
+    std::swap(dst->members, src->members);
+    std::swap(dst->resource, src->resource);
+    std::swap(dst->sync_resource, src->sync_resource);
+    std::swap(dst->retain_gap, src->retain_gap);
+    std::swap(dst->created, src->created);
+    salus_owned_drop(src, depth);
+}
+
 void salus_unboxed_dtor(salus::native::Destructor dtor, void* self, std::int32_t depth) {
     if (!dtor || salus::coop::is_hard_stopping()) return;
     Depth cleanup(destructor_depth);

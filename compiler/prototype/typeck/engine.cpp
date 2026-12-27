@@ -111,6 +111,13 @@ struct CellMetadata {
         if (marker_ptr && (leaf.frame.marker == marker_ptr || leaf.target.marker == marker_ptr))
             return true;
         if (leaf.structure == marker) return true;
+        if (leaf.kind == Kind::FnPtr && leaf.fn_sig) {
+            if (keeps_marker(leaf.fn_sig->result, marker)) return true;
+            for (const auto& p : leaf.fn_sig->params) {
+                if (keeps_marker(p, marker)) return true;
+            }
+            return false;
+        }
         if (leaf.kind != Kind::Struct) return false;
         if (leaf.structure->type_argument) {
             for (const auto& arg : leaf.structure->all_type_arguments()) {
@@ -208,6 +215,13 @@ bool contains_bare_float(const detail::Type& t, std::unordered_set<const detail:
     if (t.kind == Kind::RangeValue) return false;
     if ((t.kind == Kind::Number || t.kind == Kind::Float32) && !t.quantity) return true;
     if (t.element && contains_bare_float(*t.element, seen)) return true;
+    if (t.kind == Kind::FnPtr && t.fn_sig) {
+        if (contains_bare_float(t.fn_sig->result, seen)) return true;
+        for (const auto& p : t.fn_sig->params) {
+            if (contains_bare_float(p, seen)) return true;
+        }
+        return false;
+    }
     if (t.kind != Kind::Struct || !t.structure) return false;
     if (!seen.insert(t.structure).second) return false;
     if (const Type* vec_elem = t.structure->vector_element(); vec_elem && contains_bare_float(*vec_elem, seen)) return true;
@@ -614,6 +628,7 @@ private:
         case Kind::Number:
         case Kind::RawPtr:
         case Kind::Ref:
+        case Kind::FnPtr:
             return {false, 8, 8};
         case Kind::Slice:
             return {false, 16, 8};
@@ -2025,6 +2040,15 @@ std::string detail::type_identity(const Type& type) {
         if (type.element && type.element->kind == Kind::Closure) return type_identity(*type.element);
         return std::string(type.is_mut() ? "&mut " : "&") +
             (type.element ? type_identity(*type.element) : std::string("void"));
+    }
+    if (type.kind == Kind::FnPtr && type.fn_sig) {
+        std::string out = "fn(";
+        for (std::size_t i = 0; i < type.fn_sig->params.size(); ++i) {
+            if (i) out += ",";
+            out += type_identity(type.fn_sig->params[i]);
+        }
+        out += ")->" + type_identity(type.fn_sig->result);
+        return out;
     }
     if (type.kind == Kind::Closure) {
         const auto& fn = type.closure->body;
