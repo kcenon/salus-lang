@@ -140,6 +140,13 @@ The current prototype's [`mir::Op`](../../compiler/prototype/mir.hpp) was cross-
 | `GuardGet` | None | — | Copies a Copy payload out through `MutexGuard<T>`, `RwLockReadGuard<T>`, or `RwLockWriteGuard<T>`. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
 | `GuardSet` | None | — | Overwrites the protected payload through a writable lock guard and drops the prior value. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
 | `GuardReplace` | None | — | Exchanges the protected payload through a writable lock guard and returns the prior value. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `RefAddress` | None | — | Takes a `&T` or `&mut T` reference to a local value slot. Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
+| `RefField` | None | — | Projects a `&T` or `&mut T` reference to a struct field through a borrowed value or reference. Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
+| `RefIndex` | None | — | Bounds-checked `&T` or `&mut T` element reference projection on arrays, `Vec<T>`, or slices (with CoW detach on mutable Copy arrays); emits `panic.index` on out-of-bounds. Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
+| `RefRead` | None | — | Reads a `Copy` value through a `&T` or `&mut T` reference (`*r`). Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
+| `RefWrite` | None | — | Overwrites the target slot through a `&mut T` reference (`*r = v`), dropping any prior owned value. Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
+| `FnRef` | None | — | Materializes a first-class non-capturing `fn(...)` function pointer value from a direct function or non-capturing closure. Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
+| `CallIndirect` | None | — | Calls a first-class `fn(...)` pointer value with checked arguments and return handling. Outside the registered set; verified in `phase2b_refs_fn_async_mut.sal` and `test_diagnostics_catalog.py`. |
 
 ## Panic Kinds and Guard Variants
 

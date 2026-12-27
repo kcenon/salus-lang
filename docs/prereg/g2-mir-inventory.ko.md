@@ -140,6 +140,13 @@
 | `GuardGet` | 없음 | — | `MutexGuard<T>`·`RwLockReadGuard<T>`·`RwLockWriteGuard<T>`를 통해 Copy 페이로드를 복사해 읽는다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
 | `GuardSet` | 없음 | — | 쓰기 가능한 락 가드를 통해 보호된 페이로드를 덮어쓰고 이전 값을 해제한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
 | `GuardReplace` | 없음 | — | 쓰기 가능한 락 가드를 통해 보호된 페이로드를 교체하고 이전 값을 반환한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `RefAddress` | 없음 | — | 지역 값 슬롯에 대한 `&T` 또는 `&mut T` 참조를 만든다. 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
+| `RefField` | 없음 | — | 대여된 값이나 참조를 통해 구조체 필드의 `&T` 또는 `&mut T` 참조를 투영한다. 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
+| `RefIndex` | 없음 | — | 배열·`Vec<T>`·슬라이스에서 경계 검사 후 `&T` 또는 `&mut T` 원소 참조를 투영하며(가변 Copy 배열은 CoW 분리 수행), 범위 밖이면 `panic.index`를 낸다. 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
+| `RefRead` | 없음 | — | `&T` 또는 `&mut T` 참조를 통해 `Copy` 값을 읽는다(`*r`). 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
+| `RefWrite` | 없음 | — | `&mut T` 참조를 통해 대상 슬롯에 값을 덮어쓰며(`*r = v`), 이전 소유 값을 해제한다. 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
+| `FnRef` | 없음 | — | 직접 함수나 비캡처 클로저에서 1급 비캡처 `fn(...)` 함수 포인터 값을 생성한다. 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
+| `CallIndirect` | 없음 | — | 검사된 인자와 반환 처리를 거쳐 1급 `fn(...)` 함수 포인터를 간접 호출한다. 등록 세트 밖이며 `phase2b_refs_fn_async_mut.sal`과 `test_diagnostics_catalog.py`에서 확인한다. |
 
 ## 패닉 종류와 가드 변형
 
