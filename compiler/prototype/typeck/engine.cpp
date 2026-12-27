@@ -288,6 +288,7 @@ bool is_dynamic_alloc_call(const Expr& e) {
            path == "json::escape" || path == "json::get_num_str" || path == "io::read_line" ||
            path == "Vec::new" || path == "Arc::new" || path == "Arc::clone" ||
            path == "Box::new" || path == "Box::clone" ||
+           path == "Secret::new" ||
            path == "Mutex::new" || path == "RwLock::new";
 }
 
@@ -301,6 +302,7 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
             case Builtin::VecNew:
             case Builtin::ArcNew:
             case Builtin::BoxNew:
+            case Builtin::SecretNew:
             case Builtin::MutexNew:
             case Builtin::RwLockNew:
             case Builtin::TextField:
@@ -654,6 +656,8 @@ private:
         case Kind::Phi:
             if (raw.element) return classify(*raw.element, false);
             return {false, 8, 8};
+        case Kind::Secret:
+            return {true, 0, 1};
         case Kind::Cell:
             if (raw.element) return classify(*raw.element, false);
             return {false, 4, 4};
@@ -2059,6 +2063,9 @@ std::string detail::type_identity(const Type& type) {
     }
     if (type.kind == Kind::Phi && type.element) {
         return "Phi<" + type_identity(*type.element) + ">";
+    }
+    if (type.kind == Kind::Secret) {
+        return "Secret<" + type_identity(secret_inner(type)) + ">";
     }
     if (type.kind == Kind::Ref) {
         if (type.is_str_ref()) return "str";

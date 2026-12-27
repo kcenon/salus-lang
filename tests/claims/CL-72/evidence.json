@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-72",
+  "status": "tested",
+  "scope": "prototype-phi-propagation-and-cohort-threshold: Phi::map taint preservation and Phi::aggregate_count/aggregate_sum_i32 minimum-cohort-size gate (min_cohort >= 1 and len >= min_cohort); k-anonymity/differential-privacy against auxiliary-data re-identification out of scope",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-72",
+    "tests/prototype/test_phase3_secret_phi_dogfooding.py"
+  ],
+  "verified_at": "2026-12-28",
+  "approved_by": "kcenon"
+}

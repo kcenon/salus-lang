@@ -6,6 +6,11 @@
 #include <type_traits>
 
 namespace salus::native {
+struct Array;
+struct Object;
+} // namespace salus::native
+
+namespace salus::native {
 
 // str, Phi, PatientId의 단일 LLVM `ptr` 값은 이 헤더를 가리킨다.
 // 읽기 전용 LLVM 리터럴은 references == 0을 가지며 해제되지 않는다. 형식 빌더, io::read_line 또는
@@ -97,4 +102,54 @@ const char* salus_rt_crypto_aead_open_bytes_hex_n(
     const char* nonce_hex, std::int64_t nonce_len,
     const char* ad, std::int64_t ad_len,
     const char* sealed_hex, std::int64_t sealed_len);
+
+// Pinned heap Secret<T> runtime primitives (CL-43).
+salus::native::Object* salus_secret_from_text(salus::native::Text* text, std::int32_t wipe_source);
+salus::native::Object* salus_secret_from_bytes(salus::native::Object* bytes_obj);
+salus::native::Object* salus_secret_from_u8_array(salus::native::Array* arr, std::int32_t len);
+salus::native::Object* salus_secret_from_raw(void* staging_ptr, std::int64_t len);
+std::int32_t salus_secret_ct_eq(const salus::native::Object* a, const salus::native::Object* b);
+std::int32_t salus_secret_byte_len(const salus::native::Object* secret);
+std::int32_t salus_secret_try_mlock(salus::native::Object* secret);
+
+// Wiped C-string marshaling for Secret<str>, Secret<Bytes>, PatientId, and crypto FFI keys.
+char* salus_secret_cstr_alloc(const salus::native::Object* secret);
+char* salus_text_secret_cstr_alloc(const salus::native::Text* value);
+std::int64_t salus_secret_cstr_len(const char* ptr);
+std::int32_t salus_secret_cstr_has_nul(const char* ptr);
+void salus_secret_cstr_free(char* ptr);
+
+// Quarantine inspection hooks for -O3 release wipe verification tests (inactive by default).
+void salus_rt_secret_quarantine_begin();
+std::uint64_t salus_rt_secret_quarantine_count();
+std::uint64_t salus_rt_secret_quarantine_last_addr();
+std::int64_t salus_rt_secret_quarantine_last_size();
+std::int32_t salus_rt_secret_quarantine_any_nonzero();
+void salus_rt_secret_quarantine_end();
+std::uint64_t salus_rt_secret_cstr_wipe_count();
+std::int32_t salus_rt_secret_cstr_quarantine_any_nonzero();
+
+// Normalized PatientId runtime primitives.
+salus::native::Text* salus_patient_id_normalize(const salus::native::Text* raw);
+std::int32_t salus_patient_id_ct_eq(const salus::native::Text* a, const salus::native::Text* b);
+std::int32_t salus_patient_id_is_empty(const salus::native::Text* a);
+
+// Zeroized-FFI crypto wrappers taking wiped Secret/PatientId C-string buffers.
+const char* salus_rt_crypto_hmac_blake2b_secret(const char* key_cstr, const char* data, std::int64_t data_len);
+const char* salus_rt_crypto_hmac_blake2b_bytes_secret(const char* key_cstr, const char* data, std::int64_t data_len);
+const char* salus_rt_crypto_hmac_sha256_secret(const char* key_cstr, const char* data, std::int64_t data_len);
+const char* salus_rt_crypto_hmac_sha256_bytes_secret(const char* key_cstr, const char* data, std::int64_t data_len);
+const char* salus_rt_crypto_aead_seal_hex_secret(
+    const char* key_cstr, const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len, const char* pt, std::int64_t pt_len);
+const char* salus_rt_crypto_aead_open_str_secret(
+    const char* key_cstr, const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len, const char* sealed_hex, std::int64_t sealed_len);
+const char* salus_rt_crypto_aead_seal_bytes_hex_secret(
+    const char* key_cstr, const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len, const char* pt_hex, std::int64_t pt_hex_len);
+const char* salus_rt_crypto_aead_open_bytes_hex_secret(
+    const char* key_cstr, const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len, const char* sealed_hex, std::int64_t sealed_len);
+const char* salus_rt_crypto_pseudonymize_pid_secret(const char* key_cstr, const char* pid_cstr);
 }

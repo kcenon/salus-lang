@@ -1,0 +1,11 @@
+// claim: CL-04
+// rule: Phi::map closures must be pure; auditing or side-effecting inside map must fail with E_PHI.
+module cl04_reject_impure_map;
+
+fn main() {
+    let name: Phi<str> = Phi::new("KIM");
+    let _mapped = name.map(|s| {
+        trace::audit("leak"); // reject: E_PHI
+        s
+    });
+}

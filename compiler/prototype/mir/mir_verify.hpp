@@ -51,6 +51,7 @@ inline constexpr ArgTransfer op_arg_transfer(Op op) noexcept {
     case Op::RwLockNew:
     case Op::MutexIntoInner:
     case Op::RwLockIntoInner:
+    case Op::SecretNew:
         return ArgTransfer::Arg0;
     case Op::StoreField:
     case Op::VecPush:
@@ -192,6 +193,12 @@ inline constexpr ArgTransfer op_arg_transfer(Op op) noexcept {
     case Op::RwLockIsPoisoned:
     case Op::RwLockClearPoison:
     case Op::GuardGet:
+    case Op::SecretCtEq:
+    case Op::SecretByteLen:
+    case Op::SecretTryMlock:
+    case Op::PatientIdNew:
+    case Op::PatientIdEq:
+    case Op::PatientIdIsEmpty:
         return ArgTransfer::None;
     }
     return ArgTransfer::None;

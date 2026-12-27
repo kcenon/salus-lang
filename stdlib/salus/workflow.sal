@@ -156,12 +156,18 @@ export enum GatewayEvent {
 export struct GatewayJob {
     export job_id: str;
     export study_uid: str;
-    export patient_id: str;
+    export patient_id: PatientId;
     export order_version: i32;
     export job_version: i32;
     export state: GatewayState;
     export redecide_flagged: bool;
     export has_initiation_marker: bool;
+}
+
+/// Compares a `GatewayJob`'s protected `patient_id` against `expected` without revealing PHI (CL-04).
+#[req("REQ-STD-WORKFLOW")]
+export fn job_matches_patient(job: &GatewayJob, expected: &PatientId) -> bool {
+    job.patient_id.matches(expected)
 }
 
 #[req("REQ-STD-WORKFLOW")]

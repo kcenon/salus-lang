@@ -2034,6 +2034,11 @@ private:
         case Builtin::PtrNullMut:
         case Builtin::SliceFromRawParts:
         case Builtin::SliceFromRawPartsMut:
+        case Builtin::SecretNew:
+        case Builtin::PatientIdNew:
+        case Builtin::PatientIdFromPhi:
+        case Builtin::PhiAggregateCount:
+        case Builtin::PhiAggregateSumI32:
             fail(e.pos, "E_AST", "unsupported post-freeze builtin in frozen AST interpreter");
         case Builtin::VecNew:
             co_return own(meta.type.structure, {});
@@ -3122,6 +3127,13 @@ private:
         case Method::BoxClone:
         case Method::PtrCast:
         case Method::PtrIsNull:
+        case Method::SecretCtEq:
+        case Method::SecretByteLen:
+        case Method::SecretIsEmpty:
+        case Method::SecretTryMlock:
+        case Method::PatientIdMatches:
+        case Method::PatientIdIsEmpty:
+        case Method::CodeAsStr:
             fail(e.pos, "E_AST", "unsupported post-freeze method in frozen AST interpreter");
         case Method::Clone:
         case Method::None: case Method::ArcClone:
@@ -4490,6 +4502,7 @@ struct AstFreezeChecker {
 
     std::optional<std::string_view> unsupported_type_feature(const detail::Type& type) {
         if (type.kind == detail::Kind::RawPtr) return "raw pointer types (`*const T` / `*mut T`)";
+        if (type.kind == detail::Kind::Secret) return "pinned secrets (`Secret<T>`)";
         if (type.type_id.valid()) {
             if (const detail::TypeNode* node = analysis.types.get(type.type_id)) {
                 if (node->ctor == detail::TypeCtor::RawPtr) return "raw pointer types (`*const T` / `*mut T`)";
@@ -4572,6 +4585,26 @@ struct AstFreezeChecker {
             if (info.builtin == detail::Builtin::SliceFromRawParts ||
                 info.builtin == detail::Builtin::SliceFromRawPartsMut) {
                 reject(e.pos, "raw pointer slice bridging (`slice::from_raw_parts`)");
+            }
+            if (info.builtin == detail::Builtin::SecretNew ||
+                info.method == detail::Method::SecretCtEq ||
+                info.method == detail::Method::SecretByteLen ||
+                info.method == detail::Method::SecretIsEmpty ||
+                info.method == detail::Method::SecretTryMlock) {
+                reject(e.pos, "pinned secrets (`Secret<T>`)");
+            }
+            if (info.builtin == detail::Builtin::PatientIdNew ||
+                info.builtin == detail::Builtin::PatientIdFromPhi ||
+                info.method == detail::Method::PatientIdMatches ||
+                info.method == detail::Method::PatientIdIsEmpty) {
+                reject(e.pos, "normalized `PatientId` operations");
+            }
+            if (info.builtin == detail::Builtin::PhiAggregateCount ||
+                info.builtin == detail::Builtin::PhiAggregateSumI32) {
+                reject(e.pos, "cohort `Phi` aggregation (`CL-72`)");
+            }
+            if (info.method == detail::Method::CodeAsStr) {
+                reject(e.pos, "terminology `Code::as_str()`");
             }
             check_type(info.type, e.pos);
             enqueue_fn(info.callee);

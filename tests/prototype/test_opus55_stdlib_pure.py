@@ -35,6 +35,22 @@ class Opus55StdlibPureTests(unittest.TestCase):
                     self.assertEqual(res.returncode, 0, f"{engine}: {res.stderr}")
                     self.assertEqual(res.stdout, expected_out)
 
+    def assert_mir_and_native(self, src_text: str, expected_out: str) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "app.sal"
+            src.write_text(src_text, encoding="utf-8")
+            for engine in ("mir", "native"):
+                with self.subTest(engine=engine):
+                    res = subprocess.run(
+                        [str(SALUS), "run", "--engine", engine, str(src)],
+                        cwd=td,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self.assertEqual(res.returncode, 0, f"{engine}: {res.stderr}")
+                    self.assertEqual(res.stdout, expected_out)
+
     def test_h1_m7_l9_hl7_ack_alignment_hd_fields_and_unescape(self) -> None:
         src = (
             "module demo.hl7_prop;\n"
@@ -142,21 +158,22 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "    io::println(datetime::iso_datetime_to_unix_ms(\"2026-1-5T1:2:3Z\"));\n"
             "    // L-6: strict base64 rejects non-zero padding bits (\"QR==\")\n"
             "    io::println(codec::base64_decode_bytes_strict(\"QR==\").is_none());\n"
-            "    // L-8: FHIR id/birthDate validation and omitting empty fields\n"
-            "    let p_min = fhir::FhirPatient { id: \"p-1\", family: \"Kim\", given: \"\", birth_date: \"\", gender: \"\" };\n"
-            "    let pj = fhir::build_patient_json(&p_min).unwrap_or(\"\");\n"
-            "    io::println(strings::contains(pj, \"given\"));\n"
+            "    // L-8: FHIR id/birthDate validation and omitting empty fields (protected FhirPatient)\n"
+            "    let key = Secret::new(\"opus55-test-pseudonym-key-32-bytes\");\n"
+            "    let p_min = fhir::FhirPatient { id: PatientId::new(\"p-1\"), family: Some(Phi::new(\"Kim\")), given: None, birth_date: None, gender: None };\n"
+            "    let pj = fhir::build_patient_json(&p_min, &key).unwrap_or(\"\");\n"
+            "    io::println(strings::contains(pj, \"given\") || strings::contains(pj, \"Kim\"));\n"
             "    let parsed_min = fhir::parse_patient(pj);\n"
             "    match parsed_min {\n"
-            "        Ok(pp) => io::println(strings::is_empty(pp.gender)),\n"
+            "        Ok(pp) => io::println(pp.gender.is_none()),\n"
             "        Err(_) => io::println(false),\n"
             "    }\n"
-            "    let p_bad_id = fhir::FhirPatient { id: \"bad id!\", family: \"Kim\", given: \"\", birth_date: \"\", gender: \"male\" };\n"
-            "    io::println(fhir::build_patient_json(&p_bad_id).is_err());\n"
+            "    let p_bad_gender = fhir::FhirPatient { id: PatientId::new(\"p-2\"), family: Some(Phi::new(\"Kim\")), given: None, birth_date: None, gender: Some(\"invalid\") };\n"
+            "    io::println(fhir::build_patient_json(&p_bad_gender, &key).is_err());\n"
             "}\n"
         )
         expected = "0\ntrue\n0\ntrue\ntrue\n-1\ntrue\nfalse\ntrue\ntrue\n"
-        self.assert_three_engines(src, expected)
+        self.assert_mir_and_native(src, expected)
 
     def test_o6_nm3_nm4_nl5_nl7_nl8_nl9_nl10_nl11(self) -> None:
         src = (
@@ -192,7 +209,8 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "    io::println(fhir::validate_fhir_date(\"1980-05\"));\n"
             "    io::println(fhir::validate_fhir_date(\"2026-02-31\"));\n"
             "    io::println(fhir::validate_fhir_date(\"2024-02-29\"));\n"
-            "    let obs = fhir::FhirObservation { id: \"o1\", status: \"final\", loinc_code: \"8867-4\", display: \"\", subject_ref: \"\", has_value_quantity: true, value_num: 72.0, unit: \"\" };\n"
+            "    let hr_code = match loinc::parse(\"8867-4\") { Ok(c) => c, Err(_) => return };\n"
+            "    let obs = fhir::FhirObservation { id: \"o1\", status: \"final\", code: hr_code, display: \"\", quantity: Some(fhir::ClinicalQuantity::Unitless(72.0)), subject: None };\n"
             "    let oj = fhir::build_observation_json(&obs).unwrap_or(\"\");\n"
             "    io::println(strings::contains(oj, \"display\") || strings::contains(oj, \"subject\") || strings::contains(oj, \"unit\"));\n"
             "    // N-L7: subnormal median must not underflow to 0.0\n"
@@ -234,7 +252,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "true\n0\n0\ntrue\n"
             "true\n0\n0\n4\n5\n"
         )
-        self.assert_three_engines(src, expected)
+        self.assert_mir_and_native(src, expected)
 
     def test_r3_nl9_rl3_rl4_rl6_calendar_http_and_ring_drop(self) -> None:
         src = (

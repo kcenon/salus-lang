@@ -122,6 +122,9 @@ std::string Checker::format_display_type(const Type& raw, std::unordered_set<con
     if (t.kind == Kind::Phi) {
         return "Phi<" + format_display_type(phi_inner(t), seen) + ">";
     }
+    if (t.kind == Kind::Secret) {
+        return "Secret<" + format_display_type(secret_inner(t), seen) + ">";
+    }
     if (t.kind == Kind::Channel) {
         return "Channel<" + format_display_type(channel_element(t), seen) + ">";
     }
@@ -327,6 +330,8 @@ Type Checker::materialize_type(const Type& type, Position pos, bool apply_defaul
         out = array_type(materialize_type(*cur.element, effective_pos, apply_default), cur.length, effective_pos);
     } else if (cur.kind == Kind::Phi) {
         out = phi_type(materialize_type(phi_inner(cur), effective_pos, apply_default));
+    } else if (cur.kind == Kind::Secret) {
+        out = secret_type(materialize_type(secret_inner(cur), effective_pos, apply_default));
     } else if (cur.kind == Kind::Channel) {
         out = channel_type(materialize_type(channel_element(cur), effective_pos, apply_default));
     } else if (cur.kind == Kind::Cell) {
@@ -548,6 +553,8 @@ bool Checker::try_unify(const Type& expected, const Type& actual, Position pos, 
     }
     case Kind::Phi:
         return try_unify(phi_inner(exp), phi_inner(act), pos, unit_mismatch);
+    case Kind::Secret:
+        return try_unify(secret_inner(exp), secret_inner(act), pos, unit_mismatch);
     case Kind::Channel:
         return try_unify(channel_element(exp), channel_element(act), pos, unit_mismatch);
     case Kind::Cell:
@@ -2202,6 +2209,8 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
             !(expect && expect->is_borrowed_value())) {
             if (type->referent().kind == Kind::PatientId)
                 fail(e.pos, "E_BORROW", "a shared PatientId parameter can only be passed to a shared PatientId parameter");
+            if (type->referent().kind == Kind::Secret)
+                fail(e.pos, "E_BORROW", "a shared Secret parameter can only be inspected via constant-time methods or passed to a shared Secret parameter");
             fail(e.pos, "E_BORROW", "a shared structure parameter can only be read through its fields or passed to a shared parameter");
         }
         if (type->kind == Kind::Closure)
@@ -2557,6 +2566,10 @@ Type Checker::check_dereference(const Expr& e, const Scope& scope) {
     }
     if (value.is_borrowed_value() && value.kind == Kind::Ref) {
         Type inner = resolve_type_vars(strip_borrow(value));
+        if (inner.kind == Kind::Secret || inner.kind == Kind::PatientId) {
+            fail(e.pos, "E_PHI",
+                 "cannot dereference protected `" + display_type(value) + "`");
+        }
         if (is_copy_type(inner)) return record(e, std::move(inner));
         fail(e.pos, "E_BORROW",
              "cannot move non-Copy value of type `" + type_text(inner) + "` out of a borrow with `*`");
@@ -2691,6 +2704,10 @@ Type Checker::check_unary(const Expr& e, const Scope& scope, const Type* expect)
         if (val.kind == Kind::PatientId)
             fail(e.pos, "E_BORROW", is_mut ? "cannot form a mutable `&mut PatientId` reference"
                                            : "a shared PatientId reference is only allowed as an argument for a shared parameter");
+        if (val.kind == Kind::Secret)
+            fail(e.pos, "E_PHI",
+                 is_mut ? "cannot form a mutable `&mut " + type_text(val) + "` reference [CL-43]"
+                        : "a shared Secret reference is only allowed as an argument for a shared parameter [CL-43]");
         if (operand.kind == Expr::Kind::Name && value.is_borrowed_value()) {
             if (is_mut && !value.is_exclusive_borrow())
                 fail(e.pos, "E_BORROW", "cannot mutably borrow through a shared `&` reference");

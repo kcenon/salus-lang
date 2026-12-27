@@ -2673,7 +2673,8 @@ inline bool is_owned_completion_type(const salus::detail::Type& type) {
         if (cur->is_cell_ref() || cur->is_str_ref()) return false;
         cur = &cur->referent();
     }
-    return cur->owned_text || cur->kind == Kind::Phi || cur->kind == Kind::PatientId ||
+    return cur->owned_text || cur->kind == Kind::Phi || cur->kind == Kind::Secret ||
+           cur->kind == Kind::PatientId ||
            cur->kind == Kind::Struct || cur->kind == Kind::Cell ||
            cur->kind == Kind::Closure || cur->kind == Kind::Bytes ||
            cur->kind == Kind::TcpListener || cur->kind == Kind::TcpStream ||
@@ -2686,6 +2687,7 @@ inline bool is_cloneable_completion_type(const salus::detail::Type& raw_type, co
     using salus::detail::StructInfo;
     if (depth > 8) return false;
     const salus::detail::Type& type = raw_type.referent();
+    if (type.kind == Kind::Secret) return false;
     if (type.kind == Kind::PatientId) return true;
     if (type.kind == Kind::Phi) {
         return !type.element || is_cloneable_completion_type(*type.element, analysis, true, depth + 1);
@@ -2844,8 +2846,22 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("clone", 2, "fn clone(&self) -> Self");
         }
         break;
+    case Kind::Secret:
+        push("ct_eq", 2, "fn ct_eq(&self, other: &" + salus::detail::type_spelling(val) + ") -> bool");
+        push("byte_len", 2, "fn byte_len(&self) -> i32");
+        push("is_empty", 2, "fn is_empty(&self) -> bool");
+        push("try_mlock", 2, "fn try_mlock(&self) -> bool");
+        break;
     case Kind::PatientId:
         push("clone", 2, "fn clone(&self) -> PatientId");
+        push("matches", 2, "fn matches(&self, other: &PatientId) -> bool");
+        push("is_empty", 2, "fn is_empty(&self) -> bool");
+        break;
+    case Kind::LoincCode:
+    case Kind::SnomedCode:
+    case Kind::Kcd8Code:
+    case Kind::Kcd9Code:
+        push("as_str", 2, "fn as_str(&self) -> str");
         break;
     case Kind::Cell:
         push("get", 2, "fn get(&self)");

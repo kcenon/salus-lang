@@ -1,15 +1,17 @@
-// stdlib/salus 통합 병원 게이트웨이 순수 3-엔진 결정론적 요약 및 #[verifies] 단위 테스트 진입점이다.
+// engines: mir, native
+// stdlib/salus 통합 병원 게이트웨이 결정론적 요약 및 #[verifies] 단위 테스트 진입점이다.
 module hospital_gateway;
 
 import gw.ingest;
 import gw.policy;
 import salus.crypto;
+import salus.fhir;
 import salus.workflow;
 
 fn main() {
     let sample_hl7 = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-GW-001|P|2.5.1\rPID|1||MRN-9001||HONG^GILDONG||19850412|M";
-    let demo_key = "salus-demo-mrn-hmac-key-not-for-prod-01";
-    match ingest::ingest_hl7_to_fhir(sample_hl7, demo_key) {
+    let demo_key = Secret::new("salus-demo-mrn-hmac-key-not-for-prod-01");
+    match ingest::ingest_hl7_to_fhir(sample_hl7, &demo_key) {
         Err(e) => {
             io::println(f"ingest-err {e.code}");
         },
@@ -37,15 +39,17 @@ fn main() {
 #[verifies("RC-GW-PHI-ISOLATION")]
 fn ingests_hl7_into_deidentified_fhir_json_without_leaking_phi() {
     let hl7 = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-T01|P|2.5.1\rPID|1||MRN-7788||KIM^MINSU||19900102|F";
-    let key_a = "salus-test-mrn-hmac-key-alpha-0001";
-    let key_b = "salus-test-mrn-hmac-key-beta-00002";
-    let expected_mac = crypto::hmac_sha256_hex(key_a, "salus-gw-mrn-v1|8:MRN-7788|0:");
+    let key_a = Secret::new("salus-test-mrn-hmac-key-alpha-0001");
+    let key_b = Secret::new("salus-test-mrn-hmac-key-beta-00002");
+    let expected_pid = PatientId::new("MRN-7788");
+    let expected_mac = crypto::pseudonymize_patient_id(&key_a, &expected_pid);
     let expected_id = f"pat-{text::slice(expected_mac, 0, 32)}";
-    let res = ingest::ingest_hl7_to_fhir(hl7, key_a);
+    let res = ingest::ingest_hl7_to_fhir(hl7, &key_a);
     match res {
         Err(_) => assert(false),
         Ok(rec) => {
             assert(rec.has_phi_mrn);
+            assert(rec.patient_id.matches(&expected_pid));
             assert(rec.resource_type == "Patient");
             assert(rec.fhir_id == expected_id);
             assert(text::byte_len(rec.fhir_id) == 36);
@@ -59,14 +63,22 @@ fn ingests_hl7_into_deidentified_fhir_json_without_leaking_phi() {
             assert(aid == f"Patient/{expected_id}");
             assert(!text::contains(aid, "|"));
             let hl7_2 = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090500||ORM^O01|MSG-T09|P|2.5.1\rPID|1||MRN-7788||KIM^MINSU||19900102|F";
-            match ingest::ingest_hl7_to_fhir(hl7_2, key_a) {
+            match ingest::ingest_hl7_to_fhir(hl7_2, &key_a) {
                 Err(_) => assert(false),
                 Ok(rec2) => assert(rec2.fhir_id == rec.fhir_id),
             }
-            match ingest::ingest_hl7_to_fhir(hl7_2, key_b) {
+            match ingest::ingest_hl7_to_fhir(hl7_2, &key_b) {
                 Err(_) => assert(false),
                 Ok(rec3) => assert(rec3.fhir_id != rec.fhir_id),
             }
+        },
+    }
+    let obs_doc = "{\"resourceType\":\"Observation\",\"id\":\"obs-hr-1\",\"status\":\"final\",\"code\":{\"coding\":[{\"system\":\"http://loinc.org\",\"code\":\"8867-4\",\"display\":\"Heart rate\"}]},\"valueQuantity\":{\"value\":72,\"unit\":\"/min\",\"system\":\"http://unitsofmeasure.org\",\"code\":\"/min\"},\"subject\":{\"reference\":\"Patient/MRN-7788\"}}";
+    match fhir::parse_observation(obs_doc) {
+        Err(_) => assert(false),
+        Ok(obs) => {
+            assert(obs.code.as_str() == "8867-4");
+            assert(fhir::observation_matches_patient(&obs, &expected_pid));
         },
     }
 }
@@ -74,27 +86,29 @@ fn ingests_hl7_into_deidentified_fhir_json_without_leaking_phi() {
 #[test]
 #[verifies("REQ-GW-INGEST")]
 fn rejects_malformed_and_unsupported_hl7_messages() {
-    let test_key = "salus-test-mrn-hmac-key-alpha-0001";
+    let test_key = Secret::new("salus-test-mrn-hmac-key-alpha-0001");
+    let empty_key = Secret::new("");
+    let short_key = Secret::new("short-key");
     let valid_hl7 = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-T00|P|2.5.1\rPID|1||MRN-1122||KIM^MINSU";
-    match ingest::ingest_hl7_to_fhir(valid_hl7, "") {
+    match ingest::ingest_hl7_to_fhir(valid_hl7, &empty_key) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == "E_GW_WEAK_KEY"),
     }
-    match ingest::ingest_hl7_to_fhir(valid_hl7, "short-key") {
+    match ingest::ingest_hl7_to_fhir(valid_hl7, &short_key) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == "E_GW_WEAK_KEY"),
     }
-    match ingest::ingest_hl7_to_fhir("BAD|HEADER", test_key) {
+    match ingest::ingest_hl7_to_fhir("BAD|HEADER", &test_key) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == "E_HL7_NO_MSH"),
     }
     let unsupported = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ZZZ^Z99|MSG-T02|P|2.5.1";
-    match ingest::ingest_hl7_to_fhir(unsupported, test_key) {
+    match ingest::ingest_hl7_to_fhir(unsupported, &test_key) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == "E_GW_UNSUPPORTED_TYPE"),
     }
     let no_mrn = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-T03|P|2.5.1\rPID|1||||KIM^MINSU";
-    match ingest::ingest_hl7_to_fhir(no_mrn, test_key) {
+    match ingest::ingest_hl7_to_fhir(no_mrn, &test_key) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == "E_GW_MISSING_MRN"),
     }

@@ -332,6 +332,7 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                        info.builtin == Builtin::TextParseI32Ok || info.builtin == Builtin::TextParseI32 ||
                        info.builtin == Builtin::TextParseI64Ok || info.builtin == Builtin::TextParseI64 ||
                        info.builtin == Builtin::BoundedRangeFromStr ||
+                       info.builtin == Builtin::PatientIdNew ||
                        info.builtin == Builtin::Println ||
                        info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit;
     facts.borrow_kind = t.is_borrowed_value() ? t.borrow_kind() : BorrowKind::None;
@@ -1015,6 +1016,8 @@ const StructInfo& Checker::box_type(const Type& payload, Position pos) const {
 }
 
 const StructInfo& Checker::arc_type(const Type& payload, Position pos) const {
+    if (contains_secret(payload))
+        fail(pos, "E_PHI", "Secret<T> cannot be placed inside Arc<T>; pinned secrets cannot be shared by reference counting [CL-43]");
     if (!storable_option_payload(payload))
         fail(pos, "E_TYPE", "an Arc payload must be a storable value type");
     const auto [entry, added] = analysis_.arcs.try_emplace(generic_enum_key(payload));
@@ -1255,6 +1258,20 @@ const StructInfo* Checker::nominal_generic(const std::string& base, const std::v
         if (args.size() != 1) fail(pos, "E_TYPE", "RwLockWriteGuard expects one type argument");
         return &rwlock_write_guard_type(resolve_type(args[0], pos), pos);
     }
+    if (base == "Secret") {
+        const StructInfo* user_secret = nullptr;
+        if (local_types_) {
+            if (const auto* local = local_types_->find("Secret")) user_secret = *local;
+        }
+        if (!user_secret) {
+            if (const auto it = analysis_.structures.find(scoped_name(pos.file, "Secret"));
+                it != analysis_.structures.end()) {
+                user_secret = &it->second;
+            }
+        }
+        if (!user_secret) user_secret = selected_type("Secret", pos);
+        if (!user_secret) return nullptr;
+    }
     if (base == "Point3" || base == "Affine" || base == "Phi" || base == "Channel" ||
         base == "Range" || base == "Cell") {
         return nullptr;
@@ -1291,6 +1308,8 @@ Type Checker::resolve_ref_target_type(const TypeExpr& ref_expr, Position pos, bo
     }
     if (inner.kind == Kind::PatientId && exclusive)
         fail(pos, "E_TYPE", "cannot form a mutable `&mut PatientId` reference");
+    if (inner.kind == Kind::Secret && exclusive)
+        fail(pos, "E_PHI", "cannot form a mutable `&mut " + type_text(inner) + "` reference [CL-43]");
     return ref_type(std::move(inner), exclusive ? Mutability::Mutable : Mutability::Shared);
 }
 
@@ -1439,6 +1458,7 @@ Type Checker::resolve_type(const TypeExpr& expr, Position pos, int rank) const {
         if (s == "String") return owned_string_type();
         if (s == "str") return simple_type(Kind::Text);
         if (s == "PatientId") return simple_type(Kind::PatientId);
+        if (s == "Secret") fail(pos, "E_TYPE", "`Secret` needs its payload type; write e.g. Secret<str>");
         if (s == "Channel") fail(pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
         if (s == atomic_name) return simple_type(Kind::Atomic);
         break;
@@ -1492,10 +1512,30 @@ Type Checker::resolve_type(const TypeExpr& expr, Position pos, int rank) const {
             Type inner = resolve_type(arg, pos, rank);
             if (inner.kind == Kind::Void) fail(pos, "E_TYPE", "Phi<T> cannot wrap void");
             if (inner.kind == Kind::Phi) fail(pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+            if (contains_secret(inner)) {
+                fail(pos, "E_PHI", "Phi<T> cannot wrap Secret<T>; keep secrets inside Secret<T> [CL-43]");
+            }
             if (inner.is_borrowed()) {
                 fail(pos, "E_TYPE", "Phi<T> cannot wrap a borrowed or slice type");
             }
             return phi_type(std::move(inner));
+        }
+        if (expr.base == "Secret") {
+            if (expr.args.size() != 1) fail(pos, "E_TYPE", "Secret expects one type argument");
+            const TypeExpr& arg = expr.args[0];
+            Type inner = ((arg.kind == K::Named && arg.base == "str") || arg.is_str_ref())
+                ? simple_type(Kind::Text)
+                : resolve_type(arg, pos, rank);
+            if (inner.kind == Kind::Secret)
+                fail(pos, "E_TYPE", "nested Secret<Secret<...>> is not allowed");
+            if (inner.kind == Kind::Phi || inner.kind == Kind::PatientId)
+                fail(pos, "E_TYPE", "Secret<T> cannot wrap `" + type_text(inner) + "`; use Secret<str> or Secret<Bytes>");
+            if (inner.is_owned_text()) inner = simple_type(Kind::Text);
+            if (!is_allowed_secret_payload(inner)) {
+                fail(pos, "E_TYPE",
+                     "Secret<T> supports str, Bytes, integer scalars, and [u8; N], got `" + type_text(inner) + "`");
+            }
+            return secret_type(std::move(inner));
         }
         if (expr.base == "Affine" && expr.args.size() == 2 &&
             expr.args[0].kind == K::Named && expr.args[1].kind == K::Named) {
@@ -2632,12 +2672,35 @@ void Checker::collect_signatures() {
                  "extern \"C\" signature cannot use range-constrained type `" + type_text(t) + "`");
         }
     };
+    const auto is_zeroized_secret_extern = [](std::string_view name) {
+        return name == "salus_rt_crypto_hmac_blake2b_secret" ||
+               name == "salus_rt_crypto_hmac_blake2b_bytes_secret" ||
+               name == "salus_rt_crypto_hmac_sha256_secret" ||
+               name == "salus_rt_crypto_hmac_sha256_bytes_secret" ||
+               name == "salus_rt_crypto_aead_seal_hex_secret" ||
+               name == "salus_rt_crypto_aead_open_str_secret" ||
+               name == "salus_rt_crypto_aead_seal_bytes_hex_secret" ||
+               name == "salus_rt_crypto_aead_open_bytes_hex_secret" ||
+               name == "salus_rt_crypto_pseudonymize_pid_secret" ||
+               name == "salus_rt_audit_write_checkpoint_secret" ||
+               name == "salus_rt_audit_verify_with_checkpoint_secret";
+    };
     for (const ExternFunction& ext : program_.extern_functions) {
         Signature sig;
         for (const Parameter& p : ext.params) {
             if (p.type.is_shared_structure_param()) {
                 const bool exclusive = p.type.is_mut;
                 Type pt = resolve_type(*p.type.inner, p.type.pos);
+                const bool allowed_secret_ref =
+                    !exclusive && is_zeroized_secret_extern(ext.name) &&
+                    (pt.kind == Kind::PatientId ||
+                     (pt.kind == Kind::Secret &&
+                      (secret_inner(pt).kind == Kind::Text || secret_inner(pt).kind == Kind::Bytes)));
+                if (allowed_secret_ref) {
+                    sig.params.push_back(ref_type(std::move(pt), Mutability::Shared));
+                    continue;
+                }
+                if (is_protected(pt)) check_ffi_type(p.type.pos, pt);
                 if (pt.kind != Kind::Struct || !pt.structure || !pt.structure->repr_c) {
                     fail(p.type.pos, "E_TYPE",
                          "extern \"C\" &" + std::string(exclusive ? "mut " : "") +
@@ -3089,6 +3152,10 @@ void Checker::collect_signature(const Function& fn) {
         }
         if (!fn.is_async && ((want_mut && has_mut_param) || (!want_mut && has_shared_param))) {
             sig.result = resolve_ref_target_type(fn.result, fn.result.pos, want_mut);
+            if (sig.result.referent().kind == Kind::Secret) {
+                fail(fn.result.pos, "E_PHI",
+                     "cannot return a borrowed `" + type_text(sig.result) + "` reference [CL-43]");
+            }
         } else if (!fn.is_async && want_mut && has_shared_param) {
             fail(fn.result.pos, "E_BORROW",
                  "returning a mutable `&mut` reference requires at least one mutable `&mut` parameter");
@@ -3244,6 +3311,12 @@ void Checker::check_body(const Function& fn) try {
         if (is_derived_clone) {
             for (std::size_t i = 0; i < st.fields.size() && i < st.decl->fields.size(); ++i) {
                 const Type& field_type = st.fields[i];
+                if (contains_secret(field_type)) {
+                    fail(st.decl->fields[i].pos, "E_PHI",
+                         "cannot derive `Clone` for field `" + st.decl->fields[i].name +
+                             "` of type `" + type_text(field_type) +
+                             "`; Secret<T> is non-cloneable [CL-43]");
+                }
                 const bool is_tuple_field =
                     field_type.kind == Kind::Struct && field_type.structure && field_type.structure->is_tuple();
                 if ((field_type.kind == Kind::Array || is_tuple_field) && is_owned(field_type)) {
@@ -3771,6 +3844,10 @@ Type Checker::check_reborrow_chain(const Expr& borrow_expr, const Expr& deref_op
                  "a contract or assert predicate cannot mutably borrow an enclosing binding");
         }
     }
+    if (is_mut && cur.kind == Kind::Secret) {
+        fail(borrow_expr.pos, "E_PHI",
+             "cannot form a mutable `&mut " + type_text(cur) + "` reference [CL-43]");
+    }
     if (cur.kind == Kind::Void || cur.kind == Kind::Never || cur.kind == Kind::TaskScope ||
         cur.kind == Kind::Closure || is_sync_guard(cur) || (is_mut && cur.kind == Kind::PatientId)) {
         fail(borrow_expr.pos, "E_TYPE",
@@ -3835,6 +3912,8 @@ Type Checker::check_exclusive_structure_argument(const Expr& e, const Scope& sco
     if (type.is_borrowed_value() && !type.is_exclusive_borrow())
         fail(e.pos, "E_BORROW", "cannot mutably borrow through a shared `&` reference");
     const Type& val = type.referent();
+    if (val.kind == Kind::Secret)
+        fail(owner.pos, "E_PHI", "cannot form a mutable `&mut " + type_text(val) + "` reference [CL-43]");
     if (val.is_borrowed() || val.kind == Kind::Void || val.kind == Kind::Never ||
         val.kind == Kind::TaskScope || val.kind == Kind::Closure || is_sync_guard(val) ||
         val.kind == Kind::PatientId)

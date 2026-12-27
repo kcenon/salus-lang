@@ -17,8 +17,8 @@
           match hl7::parse(raw) {
               Err(_) => "AE:E_PARSE",
               Ok(msg) => {
-                  let pid3 = msg.patient_id().unwrap_or("");
-                  if text::byte_len(pid3) == 0 {
+                  let pid3 = msg.patient_id_phi();
+                  if pid3.is_none() {
                       let ack = hl7::build_ack(&msg, "AE", "MISSING_PID3", "GW", "HOSP").unwrap_or("MSA|AE|UNKNOWN|MISSING_PID3");
                       if text::contains(ack, "MSA|AE|") { return "AE:MISSING_PID3"; }
                       return "ERR";

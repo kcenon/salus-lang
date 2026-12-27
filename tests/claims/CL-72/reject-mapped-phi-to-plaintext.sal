@@ -1,0 +1,8 @@
+// claim: CL-72
+// rule: The result of Phi::map remains Phi<T> and must be rejected when passed directly to a plaintext sink.
+module cl72_reject_mapped_phi;
+
+fn main() {
+    let aged: Phi<i32> = Phi::new(42).map(|x| x + 1);
+    io::println(aged); // reject: E_PHI
+}

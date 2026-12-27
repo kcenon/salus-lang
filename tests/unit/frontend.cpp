@@ -4398,6 +4398,54 @@ void test_mir_verify() {
                     "OK|OK|OK|V2|V2|V2", got);
     }
 
+    // 9d. Phase 3 pinned Secret<T>, normalized PatientId, and cohort Phi aggregation ops pass mir::verify and reject bad IR (#592).
+    {
+        const std::string got = attempt([&] {
+            const auto prog = salus::parse(
+                "module u_phase3_verify;\n"
+                "fn main() {\n"
+                "    let s1 = Secret::new(\"alpha\");\n"
+                "    let s2 = Secret::new(\"alpha\");\n"
+                "    let _ = s1.ct_eq(&s2);\n"
+                "    let _ = s1.byte_len();\n"
+                "    let _ = s1.is_empty();\n"
+                "    let _ = s1.try_mlock();\n"
+                "    let p1 = PatientId::new(\"  MRN-7  \");\n"
+                "    let phi = Phi::new(\"MRN-7\");\n"
+                "    let p2 = PatientId::from_phi(&phi);\n"
+                "    let _ = p1.matches(&p2);\n"
+                "    let _ = p1.is_empty();\n"
+                "    let c = loinc!(\"2345-7\");\n"
+                "    let _ = c.as_str();\n"
+                "    let vals: [Phi<i32>; 2] = [Phi::new(10), Phi::new(20)];\n"
+                "    let _ = Phi::aggregate_count(&vals, 2);\n"
+                "    let _ = Phi::aggregate_sum_i32(&vals, 2);\n"
+                "}\n");
+            salus::detail::Effects effects;
+            const auto analysis = salus::detail::analyze(prog, true, nullptr, &effects);
+            const Module m_def = lower(prog, false);
+            const Module m_dbg = lower(prog, true);
+            const Module m_ret = lower(prog, analysis, true, true);
+
+            Function bad_secret{};
+            bad_secret.name = "bad_secret";
+            bad_secret.slots = {Type::I32, Type::I32};
+            bad_secret.code = {mk_instr(Op::Integer, 0), mk_instr(Op::SecretByteLen, 1, {0}), mk_instr(Op::Return)};
+
+            Function bad_pid{};
+            bad_pid.name = "bad_pid";
+            bad_pid.slots = {Type::I32, Type::Bool};
+            bad_pid.code = {mk_instr(Op::Integer, 0), mk_instr(Op::PatientIdIsEmpty, 1, {0}), mk_instr(Op::Return)};
+
+            return rule_of(m_def) + "|" + rule_of(m_dbg) + "|" + rule_of(m_ret) + "|" +
+                   rule_of(single_fn_module(bad_secret)) + "|" +
+                   rule_of(single_fn_module(bad_pid));
+        });
+        table.check("lower/phase3-secret-patientid-verify",
+                    "Phase 3 Secret<T>, PatientId, and cohort Phi ops pass mir::verify and reject bad IR",
+                    "OK|OK|OK|V2|V2", got);
+    }
+
     // 10. Deterministic single-instruction mutation harness over lowered MIR modules.
     {
         const std::string got = attempt([&] {

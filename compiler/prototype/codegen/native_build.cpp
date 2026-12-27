@@ -1495,7 +1495,13 @@ __attribute__((destructor)) static void unregister_globals() {
                                 decltype(&salus_vector_retain_keep),
                                 decltype(&salus_vector_retain_reject), decltype(&salus_vector_retain_finish),
                                 decltype(&salus_arc_wrap), decltype(&salus_arc_clone), decltype(&salus_arc_borrow),
-                                decltype(&salus_audit_validate_phi_reason));
+                                decltype(&salus_audit_validate_phi_reason),
+                                decltype(&salus_secret_from_text), decltype(&salus_secret_from_bytes),
+                                decltype(&salus_secret_from_u8_array), decltype(&salus_secret_from_raw),
+                                decltype(&salus_secret_ct_eq), decltype(&salus_secret_byte_len),
+                                decltype(&salus_secret_try_mlock),
+                                decltype(&salus_patient_id_normalize), decltype(&salus_patient_id_ct_eq),
+                                decltype(&salus_patient_id_is_empty));
     const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
     if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
     calls_.resize(cell ? 1 : module.functions.size());
@@ -1534,7 +1540,10 @@ __attribute__((destructor)) static void unregister_globals() {
                 salus_object_slice_data, salus_object_slice_stride,
                 drop_object, check_call, salus_vector_len, salus_vector_append, salus_vector_erase,
                 salus_vector_swap_erase, salus_vector_retain_keep, salus_vector_retain_reject, salus_vector_retain_finish,
-                salus_arc_wrap, salus_arc_clone, salus_arc_borrow, salus_audit_validate_phi_reason);
+                salus_arc_wrap, salus_arc_clone, salus_arc_borrow, salus_audit_validate_phi_reason,
+                salus_secret_from_text, salus_secret_from_bytes, salus_secret_from_u8_array, salus_secret_from_raw,
+                salus_secret_ct_eq, salus_secret_byte_len, salus_secret_try_mlock,
+                salus_patient_id_normalize, salus_patient_id_ct_eq, salus_patient_id_is_empty);
     handle_ = candidate.release();
 #else
     (void)module;

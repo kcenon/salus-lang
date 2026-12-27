@@ -1,0 +1,39 @@
+// engines: mir, native
+// release
+// claim: CL-72
+// rule: Phi::map keeps values wrapped in Phi<T>, and Phi::aggregate_count/aggregate_sum_i32 unwrap only when len >= min_cohort and min_cohort >= 1.
+// out: none
+// out: none
+// out: 3
+// out: none
+// out: 150
+module cl72_accept;
+
+fn main() {
+    var cohort: Vec<Phi<i32>> = Vec::<Phi<i32>>::new();
+    cohort.push(Phi::new(40).map(|v| v + 10));
+    cohort.push(Phi::new(30).map(|v| v + 20));
+    cohort.push(Phi::new(25).map(|v| v * 2));
+
+    let slice: &[Phi<i32>] = &cohort[..];
+    match Phi::aggregate_count(slice, 0) {
+        None => io::println("none"),
+        Some(n) => io::println(n),
+    }
+    match Phi::aggregate_count(slice, 4) {
+        None => io::println("none"),
+        Some(n) => io::println(n),
+    }
+    match Phi::aggregate_count(slice, 3) {
+        None => io::println("none"),
+        Some(n) => io::println(n),
+    }
+    match Phi::aggregate_sum_i32(slice, 4) {
+        None => io::println("none"),
+        Some(total) => io::println(total),
+    }
+    match Phi::aggregate_sum_i32(slice, 3) {
+        None => io::println("none"),
+        Some(total) => io::println(total),
+    }
+}

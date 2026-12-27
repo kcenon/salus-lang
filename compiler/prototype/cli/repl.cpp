@@ -161,7 +161,7 @@ bool is_native_value(const detail::Type& type, bool allow_owned) {
     leaf = &leaf->referent();
     const auto kind = leaf->kind;
     if (kind == Kind::Phi) return !leaf->element || is_native_value(*leaf->element, allow_owned);
-    return (allow_owned && kind == Kind::Struct) ||
+    return (allow_owned && (kind == Kind::Struct || kind == Kind::Secret)) ||
            kind == Kind::Int32 || kind == Kind::Bool || kind == Kind::Text || kind == Kind::Number ||
            detail::is_terminology_code(kind) ||
            kind == Kind::Point || kind == Kind::Affine || kind == Kind::PatientId;
@@ -190,7 +190,9 @@ void check_native_cell_support(const Statement& cell, const detail::Analysis& an
             builtin == Builtin::TextParseI64Ok || builtin == Builtin::TextParseI64 ||
             builtin == Builtin::BoundedRangeFromStr ||
             builtin == Builtin::StringFrom || builtin == Builtin::VecNew || builtin == Builtin::ArcNew ||
-            builtin == Builtin::BoxNew ||
+            builtin == Builtin::BoxNew || builtin == Builtin::SecretNew ||
+            builtin == Builtin::PatientIdNew || builtin == Builtin::PatientIdFromPhi ||
+            builtin == Builtin::PhiAggregateCount || builtin == Builtin::PhiAggregateSumI32 ||
             builtin == Builtin::FromAbsolute || builtin == Builtin::PointNew || builtin == Builtin::AffineFlip ||
             builtin == Builtin::PhiNew || builtin == Builtin::LogInfo || builtin == Builtin::TraceAudit;
         if ((!supported_type || !supported_call) &&
@@ -649,7 +651,9 @@ struct NativeSession {
         if (type_only) output << (result_type == mir::Type::Unit ? "unit" : detail::type_spelling(result_detail)) << '\n';
         else if (declaration) output << root.name << " : " << detail::type_spelling(staged.types.locals.at(root.name)) << '\n';
         else if (show_result) {
-            if (result_type.kind != mir::Type::Array && result_type.kind != mir::Type::Struct &&
+            if (result_detail.kind == detail::Kind::Secret) {
+                output << "<secret>\n";
+            } else if (result_type.kind != mir::Type::Array && result_type.kind != mir::Type::Struct &&
                 detail::is_protected_type(result_detail)) {
                 output << "<masked>\n";
             } else if (result_type == mir::Type::I32) {

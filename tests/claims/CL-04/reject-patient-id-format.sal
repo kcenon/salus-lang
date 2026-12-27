@@ -1,0 +1,8 @@
+// claim: CL-04
+// rule: Explicit flow interpolating PatientId in an f-string must fail to compile with E_PHI.
+module cl04_reject_patient_id_format;
+
+fn main() {
+    let pid = PatientId::new("MRN-1");
+    let _msg = f"patient={pid}"; // reject: E_PHI
+}

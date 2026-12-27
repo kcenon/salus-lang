@@ -51,7 +51,7 @@ struct Frame {
 // task::scope 바인더의 타입이며, 이를 명명하는 타입 표기는 없다.
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
-enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Slice, Struct,
+enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, Secret, PatientId, Array, Slice, Struct,
                   Channel, TaskScope, Atomic, Cell, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int64, Char, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr, Ref, FnPtr, IntVar, FloatVar };
 
 inline bool is_terminology_code(Kind kind) {
@@ -523,7 +523,8 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, BoxNew, DurationFromSeconds, BoundedRangeNew,
                      BoundedRangeFromStr, DevBreakpointIf, DevTrace, TaskSupervise, CodeParse,
                      MutexNew, RwLockNew,
-                     PtrFromRef, PtrFromMut, PtrNull, PtrNullMut, SliceFromRawParts, SliceFromRawPartsMut };
+                     PtrFromRef, PtrFromMut, PtrNull, PtrNullMut, SliceFromRawParts, SliceFromRawPartsMut,
+                     SecretNew, PatientIdNew, PatientIdFromPhi, PhiAggregateCount, PhiAggregateSumI32 };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
@@ -541,7 +542,9 @@ enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn,
                     MutexLock, MutexTryLock, MutexIsPoisoned, MutexClearPoison, MutexIntoInner,
                     RwLockRead, RwLockTryRead, RwLockWrite, RwLockTryWrite,
                     RwLockIsPoisoned, RwLockClearPoison, RwLockIntoInner,
-                    GuardGet, GuardSet, GuardReplace };
+                    GuardGet, GuardSet, GuardReplace,
+                    SecretCtEq, SecretByteLen, SecretIsEmpty, SecretTryMlock,
+                    PatientIdMatches, PatientIdIsEmpty, CodeAsStr };
 
 struct ExprInfo {
     Type type;
