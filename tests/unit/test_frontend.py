@@ -73,6 +73,7 @@ EXPECTED_STDOUT = (
     "type_expr_ast: 10 passed\n"
     "type_id_core: 10 passed\n"
     "struct_meta_and_spec_cache: 10 passed\n"
+    "local_int_float_inference: 12 passed\n"
     "OK\n"
 )
 

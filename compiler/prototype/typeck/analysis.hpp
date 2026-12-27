@@ -52,7 +52,7 @@ struct Frame {
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Slice, Struct,
-                  Channel, TaskScope, Atomic, Cell, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int64, Char, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr, Ref };
+                  Channel, TaskScope, Atomic, Cell, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int64, Char, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr, Ref, IntVar, FloatVar };
 
 inline bool is_terminology_code(Kind kind) {
     return kind == Kind::LoincCode || kind == Kind::SnomedCode ||
@@ -132,9 +132,11 @@ struct Type {
     bool owned_text = false;
     std::vector<TextLoan> text_loans{};
     Mutability mutability = Mutability::Shared; // Ref/Slice/RawPtr 가변성이다.
+    std::uint32_t infer_var = 0;                // 함수 본문 스코프 IntVar/FloatVar 식별자(1-indexed)다.
     TypeId type_id{};                           // Analysis::types 정규화 ID다.
 
     bool is_ref() const noexcept { return kind == Kind::Ref; }
+    bool is_numeric_var() const noexcept { return kind == Kind::IntVar || kind == Kind::FloatVar; }
     bool is_slice() const noexcept { return kind == Kind::Slice; }
     bool is_raw_ptr() const noexcept { return kind == Kind::RawPtr; }
     bool is_mut() const noexcept { return mutability == Mutability::Mutable; }
@@ -532,11 +534,6 @@ struct ExprInfo {
     Type type;
     bool pattern_exhaustive = false;  // 반박 불가능한 조건부 패턴의 대상이다.
     bool mutable_binding = false;    // 이름이 재할당 가능한 지역 변수로 해석된다.
-    bool i32_context = false;
-    bool had_literal_context = false;
-    bool prelim_deferred = false;
-    bool prelim_statements_exit = false;
-    std::size_t prelim_scope_level = 0;
     bool parameter_default = false;
     bool forwards_mutable_borrow = false; // 이름으로 전달하는 &mut 인자다. 공유 매개변수로 전달할 때는 거짓이다.
     float number32 = 0.0f;           // 원문에서 binary32로 직접 읽은 값이다.

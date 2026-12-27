@@ -7029,7 +7029,7 @@ fn effect() -> bool { io::println(io::read_line()); true }
             self.source.unlink()
             mode.write_text("cell-fail")
             console(':type { io::println("PRIVATE-CELL"); effect() }\n', "bool")
-            console(":type 1 + 2\n", "f64")
+            console(":type 1 + 2\n", "i32")
             console(":type text::byte_len(io::read_line());\n", "i32")
             self.native_repl_diagnostic(child, '{ io::println("PRIVATE-CELL"); missing() }\n', b"[E_NAME]")
             self.native_repl_diagnostic(child, 'text::byte_len(Phi::new("PRIVATE-CELL"))\n', b"[E_PHI]")
@@ -7049,7 +7049,7 @@ fn effect() -> bool { io::println(io::read_line()); true }
             console("text::byte_len(io::read_line())\n", "5")
             console("io::println(1 + 2)\n", "3")
             console("bump((2 + 3) * 2)\n", "20")
-            console("1 / 8\n", "0.125")
+            console("1.0 / 8.0\n", "0.125")
             console('f"PRIVATE-CELL {bump(2)}"\n', "<masked>")
             console('f"PRIVATE-CELL {bump(2)}";\n{ let x: i32 = 2; bump(x) }\n', "12")
             self.native_repl_diagnostic(child, "x\n", b"[E_NAME]")
@@ -11718,7 +11718,7 @@ fn main() {
     let n: i32 = 3;
     io::println([7 / 2, n][0]);
     io::println([n, 7 / 2][1]);
-}''', "3\n9\n0\n3.5\ntwo\n3\n3\n")
+}''', "3\n9\n0\n3\ntwo\n3\n3\n")
 
     # 배열 원소가 인덱스보다 먼저 평가된다. 반복 초기화식은 길이 0이든 최대 길이든 한 번만 평가한다.
     def test_inferred_array_nesting_uses_a_bounded_representation(self):
@@ -11885,7 +11885,7 @@ fn main() {
         self.valid(program("let n: i32 = 8; let r = match 0 { 0 => 7/2, 1 => 5/2, _ => n }; "
                            "io::println(r); io::println(match 0 { _ => 7/2 }); "
                            "let a: [i32; 2] = match true { true => [1, 2], false => [n; 2] }; "
-                           "io::println(a[1]);"), "3\n3.5\n2\n")
+                           "io::println(a[1]);"), "3\n3\n2\n")
         run = self.repl("let n: i32 = -2\nmatch n { -3..0 | 8 => true, _ => false }\n:quit\n")
         self.assertEqual((run.returncode, run.stdout.splitlines(), run.stderr), (0, ["n : i32", "true"], ""))
         formatted = self.fmt(b"module m;fn main(){match -1{-2..0|9 if true=>{},_=>{}}}")
@@ -12061,8 +12061,8 @@ fn main() { var r= 1 .. 2; r= -2 ..= 1+2; show(Range {id: 5}, r as Range<i32,>);
                                text=True, capture_output=True, timeout=10)
         self.assertEqual(debug.returncode, 0, debug)
         self.assertEqual(debug.stderr.count("[breakpoint]"), 5, debug.stderr)
-        self.assertIn("n: f64 = 2", debug.stderr)
-        self.assertIn("n: f64 = 4", debug.stderr)
+        self.assertIn("n: i32 = 2", debug.stderr)
+        self.assertIn("n: i32 = 4", debug.stderr)
 
     def test_loop_remainder_and_vec_index_in_fmt_repl_and_debugger(self):
         source = '''module tools;

@@ -1,0 +1,75 @@
+// engines: both
+// expect-stdout: -3
+// expect-stdout: 2
+// expect-stdout: 255
+// expect-stdout: -128
+// expect-stdout: -32768
+// expect-stdout: -9223372036854775808
+// expect-stdout: 65535
+// expect-stdout: 4294967296
+// expect-stdout: 3
+// expect-stdout: 3.5
+// expect-stdout: 5 mg
+// expect-stdout: 5 mg
+// expect-stdout: 500000000 ns
+// expect-stdout: 5 m/s
+// expect-stdout: 1
+// expect-stdout: 1
+// expect-stdout: 15
+module local_int_float_inference;
+
+fn pick_u64(flag: bool) -> u64 {
+    loop {
+        if flag {
+            break 4294967296;
+        }
+        break 1;
+    }
+}
+
+export fn main() {
+    let div = -7 / 2;
+    let arr = [1, 2, 3];
+    let hx = 0xff;
+    io::println(div);
+    io::println(arr[1]);
+    io::println(hx);
+
+    let x8 = -128;
+    let y8: i8 = x8;
+    let x16 = -32768;
+    let y16: i16 = x16;
+    let x64 = -9223372036854775808;
+    let y64: i64 = x64;
+    let tu = (65535, 3.5);
+    let pair: (u16, f32) = tu;
+    io::println(y8);
+    io::println(y16);
+    io::println(y64);
+    io::println(pair.0);
+    io::println(pick_u64(true));
+    io::println(1 + 2.0);
+    io::println(pair.1);
+
+    let def_mg = 5[mg];
+    let i32_src = 5[mg];
+    let i32_dst: i32[mg] = i32_src;
+    let dur: Duration = 500[ms];
+    let v = 10[m] / 2[s];
+    let v32: f32[m/s] = v;
+    io::println(def_mg);
+    io::println(i32_dst);
+    io::println(dur);
+    io::println(v32);
+
+    let keep_int = 1;
+    let casted = keep_int as f64;
+    io::println(keep_int);
+    io::println(casted);
+
+    var items: Vec<i64> = Vec::<i64>::new();
+    items.push(7);
+    items.push(8);
+    let total: i64 = items.fold(0, |acc, elem| acc + elem);
+    io::println(total);
+}

@@ -3536,7 +3536,7 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 ),
                 (
                     "m1_neg_dead_lit_coal.sal",
-                    "module m;\nfn f() -> i32 { let v: i64 = 1; let _ = (if false { None ?? 2 } else if true { 1 } else { return 0; }) + v; 0 }\nfn main() {}\n",
+                    "module m;\nfn f() -> i32 { let v: i64 = 1; let _ = (if false { None ?? 2.0 } else if true { 1 } else { return 0; }) + v; 0 }\nfn main() {}\n",
                     "got f64 and i64",
                 ),
                 (

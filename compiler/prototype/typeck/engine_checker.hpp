@@ -144,17 +144,100 @@ private:
         ~LocalDeclarations() { active = names.parent; }
     };
 
+    enum class InferFlavor { Int, UnitInt, Float };
+
+    struct InferVar {
+        std::uint32_t parent = 0; // 유니온-파인드 부모 ID다. 0이면 자신이 루트다.
+        std::uint32_t rank = 0;
+        std::optional<Type> concrete{};
+        bool float_var = false;
+        bool unit_int = false;
+        bool int_only = false;
+        bool bound_to_local = false;
+        bool quantity = false;
+        Unit unit{};
+        Kind default_kind = Kind::Int32;
+        Position origin{};
+        std::vector<std::uint32_t> sites{};
+    };
+
+    struct LiteralSite {
+        const Expr* expr = nullptr;     // 바깥 식(Number 또는 단항 `-`)이다.
+        const Expr* num_expr = nullptr; // 실제 숫자 리터럴 노드다.
+        bool negative = false;
+        InferFlavor flavor = InferFlavor::Int;
+        Unit unit{};
+        bool quantity = false;
+        std::uint32_t var = 0;
+    };
+
+    struct FloatWidthLink {
+        Type lhs;
+        Type rhs;
+        Type result;
+        Position pos{};
+    };
+
+    struct DeferredUnary {
+        const Expr* expr = nullptr;
+        Type operand;
+        std::string op;
+        Position pos{};
+    };
+
+    struct DeferredBinary {
+        const Expr* expr = nullptr;
+        Type lhs;
+        Type rhs;
+        Type result;
+        std::string op;
+        Position pos{};
+    };
+
+    struct DeferredCast {
+        const Expr* expr = nullptr;
+        const Expr* operand = nullptr;
+        Type source;
+        Type target;
+        std::optional<double> special{};
+    };
+
+    struct InferCtx {
+        std::vector<InferVar> vars{InferVar{}}; // 1-indexed 추론 변수 아레나다.
+        std::vector<LiteralSite> literal_sites;
+        std::vector<FloatWidthLink> float_width_links;
+        std::vector<DeferredUnary> deferred_unaries;
+        std::vector<DeferredBinary> deferred_binaries;
+        std::vector<DeferredCast> deferred_casts;
+        std::vector<const Expr*> recorded_exprs;
+        std::vector<const Statement*> recorded_locals;
+        std::vector<const Pattern*> recorded_patterns;
+        std::vector<ClosureInfo*> recorded_closures;
+        std::vector<StructInfo*> recorded_future_structs;
+        std::unordered_map<const VariantInfo*, const StructInfo*> variant_owners;
+        bool finalizing = false;
+        bool is_top_level = false;
+    };
+
+    struct InferScope {
+        Checker& checker;
+        InferCtx ctx{};
+        InferCtx* previous;
+        explicit InferScope(Checker& c) : checker(c), previous(std::exchange(c.infer_ctx_, &ctx)) {
+            ctx.is_top_level = previous == nullptr;
+        }
+        ~InferScope() { checker.infer_ctx_ = previous; }
+        bool is_top_level() const noexcept { return ctx.is_top_level; }
+    };
+
     // 현재 반복문을 대상으로 하는 break의 요약이다. `loop`만 `break 값`을 받고, 그 값들의 타입이 `loop` 식의 타입이 된다.
     struct LoopBreaks {
         bool any = false;                 // 이 반복문을 끝내는 break가 있다.
         bool takes_value = false;         // `loop`이다.
-        bool want_i32 = false;            // 값 문맥이 정수다.
-        bool expect_is_cast_hint = false; // 캐스트 목표가 전달한 암시적 기대 타입이다.
-        bool defer_only = false;          // 복합 break 예비 검사 중이다.
         const Type* expect = nullptr;     // `loop` 식이 놓인 자리의 기대 타입이다.
+        bool expect_is_cast_hint = false; // 기대 타입이 바깥 `as` 캐스트 대상에서 온 문맥 힌트일 뿐인가다.
         std::size_t level = 0;            // 본문 블록의 스코프 깊이다. 값이 본문 지역을 빌리면 안 된다.
         std::optional<Type> value{};      // 값 있는 break가 정한 타입이다.
-        std::vector<const Expr*> pending_literals{}; // 구체 break 타입 결정 뒤 검사할 순수 리터럴 값이다.
         std::optional<Position> bare{};   // 처음 만난 값 없는 break의 위치다.
         std::optional<Position> valued{}; // 처음 만난 값 있는 break의 위치다.
     };
@@ -172,7 +255,6 @@ private:
         const MethodTypeBinding* type_binding;
         ClosureCaptureContext* captures;
         LoopBreaks* loop;
-        const Type* cast_expect;
         int depth;
         bool contract;
         bool phi_map;
@@ -186,7 +268,7 @@ private:
               local_types(c.local_types_), local_functions(c.local_functions_),
               type_binding(std::exchange(c.type_binding_, c.body_type_binding(fn, is_closure || local_default))),
               captures(std::exchange(c.closure_captures_, nullptr)),
-              loop(std::exchange(c.loop_break_, nullptr)), cast_expect(std::exchange(c.cast_expect_, nullptr)),
+              loop(std::exchange(c.loop_break_, nullptr)),
               depth(std::exchange(c.scope_depth_, 0)),
               contract(std::exchange(c.in_contract_, false)), phi_map(std::exchange(c.in_phi_map_, false)),
               owns(std::exchange(c.uses_owned_, false)),
@@ -206,7 +288,6 @@ private:
             checker.type_binding_ = type_binding;
             checker.closure_captures_ = captures;
             checker.loop_break_ = loop;
-            checker.cast_expect_ = cast_expect;
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
             checker.in_phi_map_ = phi_map;
@@ -458,10 +539,27 @@ private:
 
     Type check_constant_value(const Expr& expr, const Scope& scope, const Type& expected) {
         const bool previous = std::exchange(checking_constant_value_, true);
+        InferScope infer_scope(*this);
         try {
-            const auto actual = check_expected(expr, scope, expected);
+            const Type actual = check_expected(expr, scope, expected);
+            bool unit_mismatch = false;
+            bool preserve_unit_mismatch_kind = false;
+            if (contains_infer_var(actual)) {
+                if (!try_unify(expected, actual, expr.pos, &unit_mismatch) &&
+                    unit_mismatch && actual.is_numeric_var() && !expected.is_numeric_var() &&
+                    (expected.kind == Kind::Float32 || expected.kind == Kind::Number ||
+                     expected.kind == Kind::Int32 || expected.kind == Kind::Int64)) {
+                    preserve_unit_mismatch_kind = true;
+                }
+            }
+            finalize_inference();
+            Type resolved = resolve_type_vars(actual);
+            if (preserve_unit_mismatch_kind) {
+                resolved.kind = expected.kind;
+                resolved.infer_var = 0;
+            }
             checking_constant_value_ = previous;
-            return actual;
+            return resolved;
         } catch (...) {
             checking_constant_value_ = previous;
             throw;
@@ -470,7 +568,7 @@ private:
 
     bool i32_constant_tree(const Expr& e) const {
         const auto& info = analysis_.exprs.at(&e);
-        if (info.type.kind != Kind::Int32) return false;
+        if (resolve_type_vars(info.type).kind != Kind::Int32) return false;
         if (info.i32_literal) return true;
         return (e.kind == Expr::Kind::Unary || e.kind == Expr::Kind::Binary) &&
             std::ranges::all_of(e.args, [&](const Expr& arg) { return i32_constant_tree(arg); });
@@ -794,7 +892,7 @@ private:
         if (!unresolved_result(expected) || !is_checked_result(actual) || unresolved_result(actual)) return;
         require_signature_type(result_error_type(*expected.struct_info()), result_error_type(*actual.struct_info()), at,
                                "inferred Result error type");
-        finish_result(result_success_type(*actual.struct_info()), at);
+        finish_result(materialize_default(result_success_type(*actual.struct_info()), at), at);
     }
 
     // 서명과 먼저 확인한 식이 같은 임시 Result를 가리킨다. 그 레이아웃을 제자리에서
@@ -858,10 +956,8 @@ private:
     void check_return(Position pos, const std::vector<Expr>& values, const Scope& scope);
 
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
-                          bool want_i32, bool function_body = false,
-                          const Type* expect = nullptr, std::size_t* checked_prefix = nullptr,
-                          bool defer_tail_literal = false, bool* statements_exited = nullptr,
-                          const Expr* prelim_block_owner = nullptr);
+                          bool function_body = false, const Type* expect = nullptr,
+                          std::size_t* checked_prefix = nullptr);
 
     static bool is_owned_future(const Type& type) {
         const Type& r = type.referent();
@@ -914,7 +1010,7 @@ private:
                  "`; choose a new name for a second binding in the same scope");
     }
 
-    Type binding_type(const Statement& st, const Scope& scope, bool want_i32);
+    Type binding_type(const Statement& st, const Scope& scope);
 
     Type cell_reference_type(const TypeExpr& ref) const;
 
@@ -1314,7 +1410,7 @@ private:
     void require_signature_type(const Type& expected, const Type& actual, Position pos,
                                 const std::string& what) const;
 
-    static void require_displayable(const Type& t, Position pos, const std::string& what);
+    void require_displayable(const Type& t, Position pos, const std::string& what) const;
 
     static void require_positional(const Expr& e, const std::string& name) {
         if (!e.argument_labels.empty()) {
@@ -1358,26 +1454,36 @@ private:
             ? &candidate : nullptr;
     }
 
-    // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 정수
-    // 리터럴(및 그것만으로 된 리터럴 산술)은 i32 타입이 된다. 그 밖의
-    // 모든 식은 자기가 확정한 타입을 유지한다.
-    // 결합 식과 분기는 전체 기대 타입을 자식 문맥으로 전한다. 다른 식에는 리터럴에
-    // 필요한 기대 타입만 적용하며 이미 타입이 있는 값을 다른 폭으로 바꾸지 않는다.
-    Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
-                    const Type* expect = nullptr);
+    // 함수 본문 스코프 숫자 추론기 헬퍼다.
+    static bool allows_infer_kind(const InferVar& var, Kind kind) noexcept;
+    std::string format_display_type(const Type& raw, std::unordered_set<const StructInfo*>& seen) const;
+    std::uint32_t find_var(std::uint32_t id) const;
+    Type fresh_int_var(InferFlavor flavor, Unit unit, bool quantity, Position pos) const;
+    Type fresh_float_var(Unit unit, bool quantity, Position pos) const;
+    void mark_bound_to_local(const Type& type) const;
+    bool contains_infer_var(const Type& type) const;
+    Type resolve_type_vars(const Type& type) const;
+    Type default_type_of_var(std::uint32_t root) const;
+    Type materialize_type(const Type& type, Position pos, bool apply_default) const;
+    Type materialize_default(const Type& type, Position pos) const;
+    std::string display_type(const Type& type) const;
+    void set_var_int_only(std::uint32_t id, Position pos) const;
+    void set_var_float_only(std::uint32_t id) const;
+    void propagate_float_width(const Type& type, Kind float_kind, Position pos) const;
+    bool try_unify(const Type& expected, const Type& actual, Position pos, bool* unit_mismatch = nullptr) const;
+    void populate_literal_site(const LiteralSite& site, const Type& concrete) const;
+    void materialize_var_literals(std::uint32_t root, const Type& concrete) const;
+    void validate_unary_types(const Expr& e, const std::string& op, const Type& operand, Position pos);
+    Type validate_binary_types(const Expr& e, const std::string& op, Type left, Type right, Position pos,
+                               bool record_result);
+    void validate_cast_types(const Expr& e, const Expr& operand, const Type& source, const Type& target,
+                             std::optional<double> special, bool record_result);
+    void finalize_inference(Scope* persist_scope = nullptr);
 
-    Type retype_literal_expr(const Expr& e, bool want_i32, const Type* expect);
-
-    Type prelim_check_literal_tree(const Expr& e, const Scope& scope);
-
-    bool is_checked_diverging(const Expr& e) const;
-
-    bool is_retypable_integer_literal_tree(const Expr& e) const;
-
-    bool is_retypable_float_literal_tree(const Expr& e) const;
+    Type check_expr(const Expr& e, const Scope& scope, const Type* expect = nullptr);
 
     Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
-        return check_expr(e, scope, expected.kind == Kind::Int32, &expected);
+        return check_expr(e, scope, &expected);
     }
 
     static std::uint64_t unsigned_max(Kind kind) {
@@ -1396,7 +1502,7 @@ private:
 
     std::optional<Type> check_narrow_signed_literal(const Expr& e, const Type& expected);
 
-    Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type resolve_expr(const Expr& e, const Scope& scope, const Type* expect);
 
     // 성공 값은 피연산자의 Ok에서 꺼낸다. Err일 때는 같은 오류 값을 현재 함수의
     // 반환 레이아웃으로 다시 감싸므로 피연산자와 반환형의 성공 타입이 달라도 된다.
@@ -1413,11 +1519,11 @@ private:
 
     Type check_propagation(const Expr& e, const Scope& scope);
 
-    Type check_optional_chain(const Expr& e, const Scope& scope, bool want_i32, const Type* expect, bool outer_option);
+    Type check_optional_chain(const Expr& e, const Scope& scope, const Type* expect, bool outer_option);
 
-    Type check_coalesce(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_coalesce(const Expr& e, const Scope& scope, const Type* expect);
 
-    Type check_if(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_if(const Expr& e, const Scope& scope, const Type* expect);
 
     void require_result_pattern(const Pattern& p, const Type& type) const {
         if (p.kind == Pattern::Kind::Variant && bare_result_variant(p.path) && !is_checked_result(type))
@@ -1684,10 +1790,8 @@ private:
     // 값 있는 break는 가장 가까운 반복문이 `loop`일 때만 쓴다. 한 `loop`의 break는 모두 값을 주거나 모두 주지 않는다.
     void check_break(const Expr& e, const Scope& scope, LoopBreaks& target);
 
-    void recheck_loop_breaks(const Expr& node, const Scope& scope, LoopBreaks& breaks);
-
     // `loop`은 break로만 끝난다. break가 없으면 발산하고, 값 없는 break만 있으면 void, 값 있는 break가 있으면 그 값의 타입이다.
-    Type check_loop(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_loop(const Expr& e, const Scope& scope, const Type* expect);
 
     Type check_while(const Expr& e, const Scope& scope);
 
@@ -1697,10 +1801,9 @@ private:
 
     Type check_pattern_let(const Statement& st, Scope& scope);
 
-    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect,
-                     bool defer_arms = false);
+    Type check_match(const Expr& e, const Scope& scope, const Type* expect);
 
-    Type check_number(const Expr& e, bool want_i32, bool want_f32);
+    Type check_number(const Expr& e, const Type* expect);
 
     // 변형 경로 `Enum::Variant`(경로를 쓴 소스의 열거형) 또는 `한정자::Enum::Variant`(그 소스가 직접 가져온
     // 모듈의 공개 열거형)의 열거형이다. 열거형 경로가 아니면 nullptr이다. 공개 열거형의 변형은 모두 공개다.
@@ -1750,8 +1853,7 @@ private:
             (selected && selected->kind == LinkedExport::Kind::Function);
     }
 
-    int option_literal_context(const Expr& e, const Scope& scope);
-    int result_literal_context(const Expr& e, const Scope& scope);
+    bool needs_variant_context(const Expr& e, const Scope& scope);
 
     Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false,
                     const Type* expect = nullptr, bool read = true);
@@ -1786,9 +1888,9 @@ private:
 
     Type check_result_constructor(const Expr& e, const Scope& scope, const Type* expect, const std::string& path);
 
-    Type check_some(const Expr& e, const Scope& scope, bool want_i32, const Type* expect, const std::string& path);
+    Type check_some(const Expr& e, const Scope& scope, const Type* expect, const std::string& path);
 
-    Type check_call(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_call(const Expr& e, const Scope& scope, const Type* expect);
 
     // 인자 목록은 소스 순서 그대로 두고 슬롯 대응만 만든다. 생략된 슬롯에는 선언에서
     // 검사한 기본식을 연결한다. 클로저 캡처의 숨은 슬롯은 이름 인자에서 접근할 수 없다.
@@ -1950,7 +2052,7 @@ private:
     // 타입(u8 등 다른 정수, 범위 타입, str)은 지원 범위 밖이므로 E_TYPE, 참조가 아닌 값도 E_TYPE이다.
     Type check_dereference(const Expr& e, const Scope& scope);
 
-    Type check_unary(const Expr& e, const Scope& scope, bool want_i32, const Type* expect = nullptr);
+    Type check_unary(const Expr& e, const Scope& scope, const Type* expect = nullptr);
 
     Type check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut, const Type* expect);
 
@@ -1960,7 +2062,7 @@ private:
 
     Type check_assign(const Expr& e, const Scope& scope);
 
-    Type check_binary(const Expr& e, const Scope& scope, bool want_i32, const std::string& op,
+    Type check_binary(const Expr& e, const Scope& scope, const std::string& op,
                       const Type* expect = nullptr);
 
     // 온도 점(아핀 단위: Cel 또는 [degF])이 관여하는 산술이다.
@@ -2012,11 +2114,11 @@ private:
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
     bool in_phi_map_ = false;
-    bool retyping_literal_tree_ = false;
     int unsafe_depth_ = 0;
     std::unordered_map<std::string, Signature> extern_functions_;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
     LoopBreaks* loop_break_ = nullptr; // break가 대상으로 하는 현재 루프다.
+    const Type* cast_expect_ = nullptr; // 바깥 `as T` 캐스트가 피연산자에 전달하는 문맥 타입이다.
     Callers callers_;
     std::unordered_set<const Function*> writes_output_;
     bool uses_owned_ = false;
@@ -2079,23 +2181,11 @@ private:
     bool in_closure_ = false;
     mutable bool checking_test_only_decl_ = false;
     FunctionSet test_only_locals_;
-    struct PrelimEnv {
-        const Scope* scope = nullptr;
-        const LocalTypes* local_types = nullptr;
-        const LocalFunctions* local_functions = nullptr;
-    };
-    std::vector<std::unique_ptr<Scope>> prelim_scope_arena_;
-    std::vector<std::unique_ptr<LocalTypes>> prelim_type_arena_;
-    std::vector<std::unique_ptr<LocalFunctions>> prelim_fn_arena_;
-    std::unordered_map<const Expr*, PrelimEnv> prelim_envs_;
-    PrelimEnv snapshot_prelim_env(const Scope& scope);
-
-    const Type* cast_expect_ = nullptr;
+    mutable InferCtx* infer_ctx_ = nullptr;
     Unit mm_;
 };
 
 inline void Checker::forget_expr(const Expr& e) {
-    prelim_envs_.erase(&e);
     for (const Expr& arg : e.args) forget_expr(arg);
     for (const Statement& st : e.body) forget_statement(st);
 }

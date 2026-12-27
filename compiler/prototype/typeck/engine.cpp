@@ -641,6 +641,9 @@ private:
             return {false, 24, 8};
         case Kind::Affine:
             return {false, 1, 1};
+        case Kind::IntVar:
+        case Kind::FloatVar:
+            return {false, 8, 8};
         default:
             return {true, 0, 1};
         }
@@ -2005,6 +2008,15 @@ bool detail::is_protected_type(const Type& type) {
 }
 
 std::string detail::type_identity(const Type& type) {
+    if (type.kind == Kind::IntVar || type.kind == Kind::FloatVar) {
+        std::string id = std::string(type.kind == Kind::IntVar ? "int_var#" : "float_var#") +
+            std::to_string(type.infer_var);
+        if (type.quantity) id += "[" + unit_text(type.unit) + "]";
+        return id;
+    }
+    if (type.kind == Kind::Phi && type.element) {
+        return "Phi<" + type_identity(*type.element) + ">";
+    }
     if (type.kind == Kind::Ref) {
         if (type.is_str_ref()) return "str";
         if (type.is_cell_ref()) {

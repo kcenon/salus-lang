@@ -32,7 +32,7 @@ Check spelling, capitalization, and `import` statements. Functions from another 
 | Message | Cause and fix |
 |---|---|
 | `cannot assign to immutable binding … declare it with var` | Assigned to a `let` binding. Declare it with `var` |
-| `operator … needs two i32 operands … got f64 and i32` | Untyped numeric literals default to `f64`. Add a type annotation like `let n: i32 = 8;` |
+| `operator … needs two i32 operands … got f64 and i32` | Mixed an `i32` operand with a `f64` value or decimal literal (`1.0`). Convert intentionally (`as f64`) or keep both sides `i32` |
 | `unused Result; handle it or bind it with let _ =` | Discarded a `Result`. Handle it with `match` or `?`, or explicitly discard with `let _ = …;` |
 | ``unused Result bound to `saved` `` · `unused owned future bound to …` | Bound to a name and never read. Handle that binding with `match`, `?`, or `.await`. To discard intentionally, use `let _ = …;` instead of naming it |
 | ``unused Result in `pending` is overwritten`` · ``unused Result assigned to `pending` `` | A `Result` stored in a `var` was overwritten on some path without being read (first), or the last assigned value was never read before leaving the `var`'s declaring scope or exiting via `return`, `break`, or `continue` (second). Handle it with `match` or `?` on every branch before reassigning, or discard with `let _ = pending;`. Inside loops, read it before the next iteration's assignment. Owned futures report `unused owned future in …` and are handled with `.await` |

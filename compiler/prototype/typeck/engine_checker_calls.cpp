@@ -22,11 +22,14 @@ Type Checker::check_result_constructor(const Expr& e, const Scope& scope, const 
             info.unit_result_argument = true;
             return record(e, std::move(info));
         }
-        if (unresolved_result(*expect)) finish_result(payload, at);
+        if (unresolved_result(*expect)) finish_result(materialize_default(payload, at), at);
         else require_signature_type(void_type(), payload, at, "Result success value");
         ExprInfo info;
         info.type = *expect;
         info.variant = &expect->structure->variants.front();
+        if (infer_ctx_ && contains_infer_var(info.type)) {
+            infer_ctx_->variant_owners.emplace(info.variant, expect->structure);
+        }
         info.unit_result_argument = payload.kind == Kind::Void && !e.args.empty();
         if (payload.kind != Kind::Void) info.field_indices.push_back(0);
         note_drops(info.type, e.pos);
@@ -36,24 +39,27 @@ Type Checker::check_result_constructor(const Expr& e, const Scope& scope, const 
     return check_variant(e, scope, *expect->structure, form);
 }
 
-Type Checker::check_some(const Expr& e, const Scope& scope, bool want_i32, const Type* expect, const std::string& path) {
+Type Checker::check_some(const Expr& e, const Scope& scope, const Type* expect, const std::string& path) {
     require_positional(e, path);
     require_arity(e, path, 1, e.args.size());
     if (expect && is_option(*expect))
         return check_variant(e, scope, *expect->structure, VariantForm::Tuple);
     const Expr& arg = e.args.front();
-    const Type payload = check_expr(arg, scope, want_i32);
+    const Type payload = check_expr(arg, scope);
     require_storable_text(payload, arg.pos);
     const StructInfo& owner = option_type(payload, arg.pos);
     ExprInfo info;
     info.type = struct_type(owner);
     info.variant = &owner.variants.front();
+    if (infer_ctx_ && contains_infer_var(info.type)) {
+        infer_ctx_->variant_owners.emplace(info.variant, &owner);
+    }
     info.field_indices.push_back(0);
     note_drops(info.type, e.pos);
     return record(e, std::move(info));
 }
 
-Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+Type Checker::check_call(const Expr& e, const Scope& scope, const Type* expect) {
     if (e.closure_invocation) {
         const auto& closure = check_closure(e, scope);
         return check_user_call(e, closure.body, "closure", scope, &closure);
@@ -181,7 +187,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         !imported_module("Result", path, e.pos))
         return check_result_constructor(e, scope, expect, path);
     if (!owner && path == "Option::Some" && !imported_module("Option", path, e.pos))
-        return check_some(e, scope, want_i32, expect, path);
+        return check_some(e, scope, expect, path);
     ExprInfo info;
 
     if (builtin_duration_constructor(e))
@@ -626,7 +632,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             expected_storage = cell_element(*expect);
         }
         const Type* expected = expected_storage ? &*expected_storage : nullptr;
-        const Type actual = expected ? check_expected(arg, scope, *expected) : check_expr(arg, scope, true);
+        const Type actual = expected ? check_expected(arg, scope, *expected) : check_expr(arg, scope);
         if (actual.kind == Kind::Never) return record(e, actual);
         if (actual.is_borrowed_value())
             fail(arg.pos, "E_BORROW", "Cell::new needs an owned value");
@@ -634,7 +640,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         require_storable_text(actual, arg.pos);
         const Type& payload = expected ? *expected : actual;
         if (!is_storable_element(payload))
-            fail(arg.pos, "E_TYPE", "unsupported cell element type `" + type_text(payload) + "`");
+            fail(arg.pos, "E_TYPE", "unsupported cell element type `" + display_type(payload) + "`");
         info.builtin = Builtin::CellNew;
         info.type = cell_type(payload);
         note_drops(info.type, e.pos);
@@ -645,7 +651,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         if (bare_result_variant(path) || path == "Some") {
             if (const auto* local = scope.find(path))
                 fail(e.pos, "E_TYPE", "binding `" + path + "` of type " + type_text(*local) + " is not callable");
-            return path == "Some" ? check_some(e, scope, want_i32, expect, path) :
+            return path == "Some" ? check_some(e, scope, expect, path) :
                 check_result_constructor(e, scope, expect, path);
         }
         if (const std::string hint = enum_path_hint(path, e.pos); !hint.empty())
@@ -1240,7 +1246,15 @@ Type Checker::check_text_call(const Expr& e, const std::string& path, const Scop
 Type Checker::check_from_absolute(const Expr& e, const std::string& path, const Scope& scope) {
     require_arity(e, path, 1, e.args.size());
     const Expr& arg = e.args[0];
-    const Type t = check_expr(arg, scope);
+    Type t = check_expr(arg, scope);
+    if (t.is_numeric_var()) {
+        if (t.quantity && infer_ctx_ && !infer_ctx_->vars[find_var(t.infer_var)].int_only) {
+            (void)try_unify(number_type(t.unit, true), t, arg.pos);
+            t = resolve_type_vars(t);
+        } else {
+            t = materialize_default(t, arg.pos);
+        }
+    }
     require_value(t, arg.pos, "`" + path + "`");
     ExprInfo info;
     info.builtin = Builtin::FromAbsolute;
@@ -1395,13 +1409,32 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         return record(e, std::move(info));
     }
     const Type& target_type = arc_receiver_type(receiver);
-    const Type& recv_val = receiver.referent();
+    Type recv_val = resolve_type_vars(receiver.referent());
+    if (recv_val.is_numeric_var() && recv_val.quantity && e.method_type_argument &&
+        (name == "checked_convert" || name == "round_convert") &&
+        infer_ctx_ && !infer_ctx_->vars[find_var(recv_val.infer_var)].float_var) {
+        const Type target = resolve_type(*e.method_type_argument);
+        if (target.kind == Kind::Int32 || target.kind == Kind::Int64) {
+            Type int_qty = number_type(recv_val.unit, true);
+            int_qty.kind = target.kind;
+            (void)try_unify(int_qty, recv_val, e.args[0].pos);
+            recv_val = resolve_type_vars(recv_val);
+        }
+    }
     if ((recv_val.kind == Kind::Int32 || recv_val.kind == Kind::Int64) &&
         (name == "checked_convert" || name == "round_convert"))
         return check_integer_unit_convert(e, scope, recv_val);
     const Function* selected = receiver_method(target_type, name);
     if (e.method_type_argument && !selected)
-        fail(e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`");
+        fail(e.pos, "E_NAME", display_type(receiver) + " has no generic method `." + name + "()`");
+    if (recv_val.is_numeric_var() && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) {
+        if (infer_ctx_ && !infer_ctx_->vars[find_var(recv_val.infer_var)].int_only) {
+            (void)try_unify(number_type(recv_val.unit, recv_val.quantity), recv_val, e.args[0].pos);
+            recv_val = resolve_type_vars(recv_val);
+        } else {
+            recv_val = materialize_default(recv_val, e.args[0].pos);
+        }
+    }
     if (recv_val.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
         return check_float_method(e, scope, recv_val);
     if (recv_val.kind == Kind::Slice)
@@ -1830,13 +1863,14 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         }
         if (!expect || expect->kind != Kind::Int64 || expect->quantity)
             fail(e.pos, "E_TYPE", ".into() needs an expected i64 type");
-        if (!widens_to_i64(receiver.kind) || receiver.quantity)
-            fail(e.pos, "E_TYPE", "cannot convert " + type_text(receiver) + " to i64 with .into() without losing values");
+        const Type concrete_recv = materialize_default(receiver, e.args[0].pos);
+        if (!widens_to_i64(concrete_recv.kind) || concrete_recv.quantity)
+            fail(e.pos, "E_TYPE", "cannot convert " + type_text(concrete_recv) + " to i64 with .into() without losing values");
         info.type = *expect;
         info.method = Method::Into;
         return record(e, std::move(info));
     }
-    fail(e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`");
+    fail(e.pos, "E_NAME", display_type(receiver) + " has no method `." + name + "()`");
 }
 
 void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context) {
@@ -1991,7 +2025,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
         const Type& element = *vector.structure->vector_element();
         if (is_owned(element))
             fail(e.pos, "E_MOVE", "Vec.fold currently requires a Copy element type");
-        const Type init_type = check_expr(e.args[1], scope, element.kind == Kind::Int32);
+        const Type init_type = check_expr(e.args[1], scope);
         if (init_type.kind == Kind::Void || init_type.kind == Kind::Never)
             fail(e.args[1].pos, "E_TYPE", "Vec.fold initial accumulator must be a value");
         if (is_owned(init_type))
@@ -2001,8 +2035,9 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
             argument.closure_async || argument.params.size() != 2)
             fail(argument.pos, "E_TYPE", "Vec.fold requires a synchronous closure with two parameters (acc, elem)");
         const ClosureInfo& cb = check_closure(argument, scope, nullptr, &init_type, false, &element);
-        const Type& out_type = analysis_.signatures.at(&cb.body).result;
-        require_signature_type(init_type, out_type, argument.pos, "Vec.fold accumulator");
+        const Type out_type = resolve_type_vars(analysis_.signatures.at(&cb.body).result);
+        const Type resolved_init = resolve_type_vars(init_type);
+        require_signature_type(resolved_init, out_type, argument.pos, "Vec.fold accumulator");
         ExprInfo closure_info;
         closure_info.type = simple_type(Kind::Closure);
         closure_info.type.closure = &cb;
@@ -2011,7 +2046,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
         note_call(cb.body, e.pos);
         info.method = Method::VecFold;
         info.closure = &cb;
-        info.type = init_type;
+        info.type = resolve_type_vars(resolved_init);
         return record(e, std::move(info));
     }
     if (e.text == "map" || e.text == "filter") {
