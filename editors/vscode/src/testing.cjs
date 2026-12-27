@@ -181,6 +181,7 @@ function activateTesting(context) {
           for (const test of tests) {
             const result = cases.get(test.id);
             if (result?.status === "passed") { run.passed(test); ++passed; }
+            else if (result?.status === "unsupported") { run.skipped(test); }
             else {
               const issue = result?.failure || report.errors[0];
               const message = failureMessage(issue, doc, version);

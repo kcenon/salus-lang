@@ -18,22 +18,45 @@ function reportedFile(d, file) {
   return d.file === file || (typeof d.file === "string" && path.isAbsolute(d.file));
 }
 
+const ENGINE_NAMES = new Set(["ast", "mir", "native"]);
+function allowedEngines(requested) {
+  return requested === "both" ? ENGINE_NAMES : new Set([requested]);
+}
+function validEnginesLabel(label, allowed) {
+  if (typeof label !== "string") return false;
+  if (label === "none") return true;
+  if (label === "both") return allowed.size === 3;
+  return label.split(";").every(group => group.length > 0 && group.split(",").every(e => allowed.has(e)));
+}
+
 // 프로세스 종료 코드와 보고서의 사례·오류를 함께 검사한다. 형식이 깨진 JSON이나 중단된 실행을 테스트 통과로 표시하지 않게 한다.
 function readReport(bytes, status, file, names, engines, verifies, testId) {
   try {
     const report = JSON.parse(bytes);
-    if (report.salusTests !== 1 || report.engines !== engines || !Array.isArray(report.cases) || !Array.isArray(report.errors) ||
-        !report.errors.every(d => reportedFile(d, file) && issue(d))) throw new Error();
+    const allowed = allowedEngines(engines);
+    if (report.salusTests !== 1 || !validEnginesLabel(report.engines, allowed) || !Array.isArray(report.cases) ||
+        !Array.isArray(report.errors) || !report.errors.every(d => reportedFile(d, file) && issue(d))) throw new Error();
+    if (report.engine_sets !== undefined && (!Array.isArray(report.engine_sets) ||
+        !report.engine_sets.every(s => typeof s === "string"))) throw new Error();
+    if (report.without_ast !== undefined && (!Number.isSafeInteger(report.without_ast) || report.without_ast < 0))
+      throw new Error();
     const seen = new Set();
     for (const t of report.cases) {
+      const validCaseEngines = t.engines === undefined || (Array.isArray(t.engines) &&
+        t.engines.every(e => allowed.has(e)) && (t.status !== "unsupported" || t.engines.length === 0));
+      const validStatus = (t.status === "passed" && !t.failure) ||
+        (t.status === "failed" && issue(t.failure)) ||
+        (t.status === "unsupported" && !t.failure && (t.reason === undefined || typeof t.reason === "string"));
       if (t.file !== file || !identifier.test(t.name) || !names.has(t.name) || seen.has(t.name) ||
           (verifies && (!Array.isArray(t.verifies) || !t.verifies.includes(verifies))) ||
-          (testId && t.test_id !== testId) ||
-          !(t.status === "passed" && !t.failure || t.status === "failed" && issue(t.failure))) throw new Error();
+          (testId && t.test_id !== testId) || !validCaseEngines || !validStatus) throw new Error();
       seen.add(t.name);
     }
+    const hasPassed = report.cases.some(t => t.status === "passed");
+    const hasFailed = report.cases.some(t => t.status === "failed");
+    const hasUnsupported = report.cases.some(t => t.status === "unsupported");
     const exit = report.errors.some(d => d.code === "E_TEST_TOOL" || d.code === "E_TEST_INPUT") ? 2 :
-      report.errors.length || report.cases.some(t => t.status === "failed") ? 1 : 0;
+      report.errors.length || hasFailed || (!hasPassed && hasUnsupported) ? 1 : 0;
     if (status !== exit || (!report.errors.length && seen.size !== names.size)) throw new Error();
     return report;
   } catch { throw new Error(badReport()); }

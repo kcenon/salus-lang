@@ -1422,10 +1422,10 @@ PROJECT_COMMANDS = (
             ("check", "examples/traceability.salproj"), QUIET),
     Command("traceability-test-list-json", "JSON 목록의 cases에 두 함수와 검증 ID가 있다", "docs/usage.md:115",
             ("test", "--list", "--json", "examples/traceability.salproj"),
-            (0, '{"salusTests":1,"engines":"mir","cases":[{"file":"$JSON_ROOT/examples/traceability.sal","name":"accepts_endpoints",'
-                '"line":15,"column":4,"status":"listed","verifies":["RC-CAPACITY","REQ-BATCH-SIZE"]},'
+            (0, '{"salusTests":1,"engines":"none","engine_sets":[],"without_ast":0,"cases":[{"file":"$JSON_ROOT/examples/traceability.sal","name":"accepts_endpoints",'
+                '"line":15,"column":4,"status":"listed","engines":[],"verifies":["RC-CAPACITY","REQ-BATCH-SIZE"]},'
                 '{"file":"$JSON_ROOT/examples/traceability.sal","name":"rejects_outside_range","line":22,"column":4,'
-                '"status":"listed","verifies":["RC-CAPACITY"]}],"errors":[]}\n', "")),
+                '"status":"listed","engines":[],"verifies":["RC-CAPACITY"]}],"errors":[]}\n', "")),
     Command("traceability-trace-file", "두 ID마다 구현과 테스트 위치를 나열하고 2 IDs, 0 issues로 끝난다",
             "examples/traceability.sal:32-33; docs/usage.md:262", ("trace", "examples/traceability.sal"),
             (0, TRACE_ROWS.replace("$ROOT/", ""), "")),

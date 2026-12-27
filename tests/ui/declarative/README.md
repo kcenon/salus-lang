@@ -16,7 +16,7 @@ This directory holds declarative compile-failure UI fixtures executed natively b
 | `// forbid-output: SUBSTR` | Standalone comment line (repeatable) | Forbids non-empty substring `SUBSTR` across `stdout` + normalized `stderr` (in run mode) or rendered diagnostics (when paired with `expect-error:`) |
 | `// expect-audit: LINE` | Standalone comment line | Appends `LINE` to expected `audit:` records (without the `audit:` prefix) |
 | `// expect-panic: [substring]` | Standalone comment line | Expects the program to trigger a runtime `E_RUNTIME` panic (and checks stderr substring when non-empty) |
-| `// engines: ast\|mir\|native\|both\|list` | Standalone comment line | Constrains which execution engines run for run directives or `#[test]` fixtures (intersected with CLI `--engines`) |
+| `// engines: ast\|mir\|native\|both\|list` | Standalone comment line | Constrains which execution engines run for run directives or `#[test]` fixtures (always intersected with CLI `--engines`, defaulting to `mir`; excluded cases report `unsupported` instead of `E_TEST_NONE`) |
 
 Multi-file directory fixtures named `<case>.case/` (containing `main.sal` plus imported modules) are discovered as a single test case `<case>` using `<case>.case/` as the module root without executing companion modules as standalone tests.
 

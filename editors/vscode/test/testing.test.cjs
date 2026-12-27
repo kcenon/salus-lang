@@ -120,6 +120,25 @@ test("unstructured tool output and incomplete successful reports cannot pass an 
   }
 });
 
+test("directive-restricted tests report executed engines and unsupported status", async t => {
+  const dir = await work(t), file = path.join(dir, "e2.sal");
+  await fs.writeFile(file, "// engines: mir, native\nmodule t;\n#[test]\nfn only() { assert(true); }\n");
+  const signal = new AbortController().signal;
+  const both = await runSuite(compiler, file, ["only"], "both", undefined, signal);
+  assert.equal(both.engines, "mir,native");
+  assert.deepEqual(both.engine_sets, ["mir,native"]);
+  assert.equal(both.without_ast, 1);
+  assert.deepEqual(both.cases.map(c => [c.name, c.status, c.engines]), [["only", "passed", ["mir", "native"]]]);
+  assert.deepEqual(both.errors, []);
+
+  const ast = await runSuite(compiler, file, ["only"], "ast", undefined, signal);
+  assert.equal(ast.engines, "none");
+  assert.deepEqual(ast.engine_sets, []);
+  assert.deepEqual(ast.cases.map(c => [c.name, c.status, c.engines]), [["only", "unsupported", []]]);
+  assert.match(ast.cases[0].reason, /not supported on engine ast/);
+  assert.deepEqual(ast.errors, []);
+});
+
 test("history queries pass a literal scope, report errors and cancel the Git process tree", async t => {
   const dir = await work(t);
   const missing = path.join(dir, "untracked [x].sal");

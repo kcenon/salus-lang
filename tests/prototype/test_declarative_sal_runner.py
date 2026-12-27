@@ -278,8 +278,28 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
             native_only = self.run_salus("test", "--json", "--engines=native", str(sub_dir))
             self.assertEqual(native_only.returncode, 0, native_only.stderr)
             native_report = json.loads(native_only.stdout)
-            self.assertEqual([c["name"] for c in native_report["cases"]], ["all_engines"])
-            self.assertEqual(native_report["cases"][0]["status"], "passed")
+            self.assertEqual(native_report["engines"], "native")
+            self.assertEqual(native_report["engine_sets"], ["native"])
+            self.assertEqual(native_report["without_ast"], 1)
+            by_name = {c["name"]: c for c in native_report["cases"]}
+            self.assertEqual(set(by_name), {"all_engines", "ast_only"})
+            self.assertEqual(by_name["all_engines"]["status"], "passed")
+            self.assertEqual(by_name["all_engines"]["engines"], ["native"])
+            self.assertEqual(by_name["ast_only"]["status"], "unsupported")
+            self.assertEqual(by_name["ast_only"]["engines"], [])
+            self.assertIn("not supported on engine native", by_name["ast_only"]["reason"])
+
+            mir_native_only = tmp_path / "mir_native_only.sal"
+            mir_native_only.write_text(
+                "// engines: mir, native\nmodule t;\n#[test]\nfn only() { assert(true); }\n",
+                encoding="utf-8",
+            )
+            no_cxx_env = {"HOME": os.environ.get("HOME", str(tmp_path)), "PATH": "", "SALUS_CLANGXX": str(tmp_path / "no-clangxx")}
+            plain_no_cxx = self.run_salus("test", "--json", str(mir_native_only), env=no_cxx_env)
+            self.assertEqual(plain_no_cxx.returncode, 0, plain_no_cxx.stdout + plain_no_cxx.stderr)
+            plain_rep = json.loads(plain_no_cxx.stdout)
+            self.assertEqual(plain_rep["engines"], "mir")
+            self.assertEqual(plain_rep["cases"][0]["engines"], ["mir"])
 
             cxx_bin = os.environ.get("SALUS_CLANGXX") or shutil.which("clang++")
             if cxx_bin:
