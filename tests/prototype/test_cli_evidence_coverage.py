@@ -922,6 +922,81 @@ class BuildAndVerifyReportTests(unittest.TestCase):
             prov_comp = json.loads((td / "rep" / "provenance.json").read_text(encoding="utf-8"))
             self.assertEqual(prov_comp["entry"], "src/app.sal")
 
+    def test_verify_report_records_actual_executed_engines_and_without_ast_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            # Case 1: Single mir,native-only check file (e2.sal reproduction from #607)
+            p1_dir = td / "mir_native_only"
+            p1_dir.mkdir()
+            (p1_dir / "e2.sal").write_text(
+                "// engines: mir, native\n"
+                "module t;\n"
+                "#[test]\n"
+                "fn only() { assert(true); }\n",
+                encoding="utf-8",
+            )
+            p1 = p1_dir / "e2.salproj"
+            p1.write_text('entry "e2.sal";\nchecks "e2.sal";\n', encoding="utf-8")
+            v1 = td / "vrep_e2"
+            r1 = run_salus("verify", "--report", str(v1), "--report-format", "all", str(p1))
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+
+            tests_json = json.loads((v1 / "tests.json").read_text(encoding="utf-8"))
+            self.assertEqual(tests_json["engines"], "mir,native")
+            self.assertEqual(tests_json["engine_sets"], ["mir,native"])
+            self.assertEqual(tests_json["without_ast"], 1)
+            self.assertEqual(tests_json["cases"][0]["engines"], ["mir", "native"])
+
+            vrep = json.loads((v1 / "verification-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(vrep["tests"]["engines"], "mir,native")
+            self.assertEqual(vrep["tests"]["engine_sets"], ["mir,native"])
+            self.assertEqual(vrep["tests"]["without_ast"], 1)
+            self.assertEqual(vrep["tests"]["unsupported"], 0)
+            self.assertEqual(vrep["tests"]["cases"][0]["engines"], ["mir", "native"])
+
+            vmd = (v1 / "verification-report.md").read_text(encoding="utf-8")
+            self.assertNotIn("Three-Engine Tests", vmd)
+            self.assertNotIn("`both`", vmd)
+            self.assertIn("| Verification Tests (`mir, native`) |", vmd)
+            self.assertIn("| Cases Without AST Comparison | `1 / 1` |", vmd)
+            self.assertIn("| `mir, native` | `passed` |", vmd)
+
+            vhtml = (v1 / "verification-report.html").read_text(encoding="utf-8")
+            self.assertNotIn("Three-Engine Tests", vhtml)
+            self.assertIn("Verification Tests", vhtml)
+            self.assertIn("mir, native", vhtml)
+            self.assertIn("Cases Without AST Comparison", vhtml)
+            self.assertIn("1 / 1", vhtml)
+            self.assertIn("Without AST: <code>1/1</code>", vhtml)
+
+            # Case 2: Mixed project (one 3-engine file + one mir,native file)
+            p2_dir = td / "mixed"
+            (p2_dir / "checks").mkdir(parents=True)
+            (p2_dir / "main.sal").write_text("module m;\nfn main() {}\n", encoding="utf-8")
+            (p2_dir / "checks" / "a_three.sal").write_text(
+                "module a;\n#[test]\nfn three() { assert(1 + 1 == 2); }\n",
+                encoding="utf-8",
+            )
+            (p2_dir / "checks" / "b_two.sal").write_text(
+                "// engines: mir, native\nmodule b;\n#[test]\nfn two() { assert(true); }\n",
+                encoding="utf-8",
+            )
+            p2 = p2_dir / "mixed.salproj"
+            p2.write_text('entry "main.sal";\nchecks "checks";\n', encoding="utf-8")
+            v2 = td / "vrep_mixed"
+            r2 = run_salus("verify", "--report", str(v2), "--report-format", "all", str(p2))
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            vrep2 = json.loads((v2 / "verification-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(vrep2["tests"]["engines"], "ast,mir,native;mir,native")
+            self.assertEqual(vrep2["tests"]["engine_sets"], ["ast,mir,native", "mir,native"])
+            self.assertEqual(vrep2["tests"]["without_ast"], 1)
+            by_name = {c["name"]: c for c in vrep2["tests"]["cases"]}
+            self.assertEqual(by_name["three"]["engines"], ["ast", "mir", "native"])
+            self.assertEqual(by_name["two"]["engines"], ["mir", "native"])
+            vmd2 = (v2 / "verification-report.md").read_text(encoding="utf-8")
+            self.assertIn("| Verification Tests (`ast, mir, native; mir, native`) |", vmd2)
+            self.assertIn("| Cases Without AST Comparison | `1 / 2` |", vmd2)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

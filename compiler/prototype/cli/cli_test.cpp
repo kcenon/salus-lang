@@ -33,7 +33,7 @@ struct Options {
     std::optional<std::string> root; // 프로젝트의 모듈 뿌리다. 없으면 범위로 받은 디렉터리나 파일의 디렉터리를 쓴다.
     std::optional<std::string> project; // --project로 받은 .salproj다. 범위는 넓히지 않고 모듈 뿌리만 정한다.
     std::optional<std::string> junit;
-    bool list = false, json = false, engine_set = false;
+    bool list = false, json = false;
 };
 
 bool glob_match(std::string_view pattern, std::string_view text) {
@@ -105,7 +105,6 @@ Options options(int argc, char** argv) {
             if (opts.engines != "ast" && opts.engines != "mir" && opts.engines != "native" && opts.engines != "both")
                 throw std::runtime_error("--engines expects ast, mir, native or both");
             engine_set = true;
-            opts.engine_set = true;
         } else if (!arg.starts_with('-') && !target_set) {
             opts.target = arg;
             target_set = true;
@@ -223,8 +222,29 @@ EngineSelection parse_directive_engines(std::string_view value, int line_no) {
 EngineSelection effective_engines(const Options& opts, const std::optional<EngineSelection>& file_engines) {
     const EngineSelection cli = parse_cli_engines(opts.engines);
     if (!file_engines) return cli;
-    if (!opts.engine_set) return *file_engines;
     return {cli.ast && file_engines->ast, cli.mir && file_engines->mir, cli.native && file_engines->native};
+}
+
+std::vector<std::string> engine_names(const EngineSelection& sel) {
+    std::vector<std::string> out;
+    if (sel.ast) out.emplace_back("ast");
+    if (sel.mir) out.emplace_back("mir");
+    if (sel.native) out.emplace_back("native");
+    return out;
+}
+
+std::string join_strings(const std::vector<std::string>& items, std::string_view sep) {
+    std::string out;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i) out += sep;
+        out += items[i];
+    }
+    return out;
+}
+
+std::string unsupported_reason(std::string_view requested, const EngineSelection& allowed) {
+    return "not supported on engine " + std::string(requested) + " (directive allows " +
+           join_strings(engine_names(allowed), ", ") + ")";
 }
 
 bool valid_error_code(std::string_view code) {
@@ -571,6 +591,8 @@ struct Case {
     std::optional<std::string> test_id;
     std::string failure_file; // 실패 위치가 가져온 모듈에 있을 때 그 파일이며, 그 밖에는 비어 있다.
     double duration_sec = 0.0;
+    std::vector<std::string> engines;
+    std::string reason;
 };
 
 struct Report {
@@ -793,6 +815,7 @@ std::optional<Diagnostic> compare(const mir::NativeTestOutput& a, const mir::Nat
 void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module, const EngineSelection& sel,
               const std::string& driver, const std::string& input, const std::vector<modules::File>& files,
               const RunExpectation* expect = nullptr) {
+    test.engines = engine_names(sel);
     std::optional<Diagnostic> panic;
     bool has_prev = false;
     std::string prev_name;
@@ -944,7 +967,7 @@ void run_declarative_ui(const TestTarget& target, std::string source, const File
     const std::string& file = target.entry;
     if (!matches_filter(opts, target.case_name, matched)) return;
 
-    Case test{file, target.case_name, {directives.first_directive_line, 1, 0}, "listed", {}, {}, {}, {}, 0.0};
+    Case test{file, target.case_name, {directives.first_directive_line, 1, 0}, "listed", {}, {}, {}, {}, 0.0, {}, {}};
     if (!opts.list) {
         const auto t0 = std::chrono::steady_clock::now();
         std::vector<Diagnostic> actual;
@@ -1062,31 +1085,35 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
             throw std::runtime_error("declarative run test requires an entry function in " + file);
         if (file_opts.verifies && !analysis.main->trace.verifies.contains(*file_opts.verifies)) return;
         if (file_opts.test_id) return;
-        if (!file_opts.list && !sel.any()) return;
         if (!matches_filter(file_opts, target.case_name, matched)) return;
 
-        Case test{file, target.case_name, analysis.main->pos, "listed", {}, analysis.main->trace.verifies, {}, {}, 0.0};
+        Case test{file, target.case_name, analysis.main->pos, "listed", {}, analysis.main->trace.verifies, {}, {}, 0.0, {}, {}};
         if (!file_opts.list) {
-            std::optional<mir::Module> module;
-            if (sel.mir || sel.native) {
-                module = mir::lower(program, analysis);
-                if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
+            if (!sel.any()) {
+                test.status = "unsupported";
+                test.reason = unsupported_reason(file_opts.engines, *directives.engines);
+            } else {
+                std::optional<mir::Module> module;
+                if (sel.mir || sel.native) {
+                    module = mir::lower(program, analysis);
+                    if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
+                }
+                const RunExpectation expect{
+                    directives.expect_exit,
+                    directives.expect_stdout,
+                    directives.expect_stderr,
+                    directives.expect_stderr_contains,
+                    directives.forbid_output,
+                    directives.expect_audit,
+                    directives.expect_panic,
+                    fixture_base_dir(file),
+                };
+                const auto t0 = std::chrono::steady_clock::now();
+                exercise(test, analysis, module ? &*module : nullptr, sel, driver, run_input, files, &expect);
+                const auto t1 = std::chrono::steady_clock::now();
+                test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
+                if (test.failure) report.exit_code = std::max(1, report.exit_code);
             }
-            const RunExpectation expect{
-                directives.expect_exit,
-                directives.expect_stdout,
-                directives.expect_stderr,
-                directives.expect_stderr_contains,
-                directives.forbid_output,
-                directives.expect_audit,
-                directives.expect_panic,
-                fixture_base_dir(file),
-            };
-            const auto t0 = std::chrono::steady_clock::now();
-            exercise(test, analysis, module ? &*module : nullptr, sel, driver, run_input, files, &expect);
-            const auto t1 = std::chrono::steady_clock::now();
-            test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
-            if (test.failure) report.exit_code = std::max(1, report.exit_code);
         }
         report.cases.push_back(std::move(test));
         return;
@@ -1108,24 +1135,28 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
         has_file0_test = true;
         if (file_opts.verifies && !fn.trace.verifies.contains(*file_opts.verifies)) continue;
         if (file_opts.test_id && fn.trace.test_id != file_opts.test_id) continue;
-        if (!file_opts.list && !sel.any()) continue;
         if (!matches_filter(file_opts, fn.name, matched)) continue;
-        Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, fn.trace.test_id, {}, 0.0};
+        Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, fn.trace.test_id, {}, 0.0, {}, {}};
         if (!file_opts.list) {
-            analysis.main = &fn;
-            if (sel.mir || sel.native) {
-                if (!module) {
-                    module = mir::lower(program, analysis);
-                    if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
+            if (!sel.any()) {
+                test.status = "unsupported";
+                test.reason = unsupported_reason(file_opts.engines, *directives.engines);
+            } else {
+                analysis.main = &fn;
+                if (sel.mir || sel.native) {
+                    if (!module) {
+                        module = mir::lower(program, analysis);
+                        if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
+                    }
+                    module->entry = current_mir_index; // 최상위 비중립 함수의 MIR 인덱스를 유지한다.
+                    module->result_main = detail::is_main_result(analysis.signatures.at(&fn).result);
                 }
-                module->entry = current_mir_index; // 최상위 비중립 함수의 MIR 인덱스를 유지한다.
-                module->result_main = detail::is_main_result(analysis.signatures.at(&fn).result);
+                const auto t0 = std::chrono::steady_clock::now();
+                exercise(test, analysis, module ? &*module : nullptr, sel, driver, input, files);
+                const auto t1 = std::chrono::steady_clock::now();
+                test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
+                if (test.failure) report.exit_code = std::max(1, report.exit_code);
             }
-            const auto t0 = std::chrono::steady_clock::now();
-            exercise(test, analysis, module ? &*module : nullptr, sel, driver, input, files);
-            const auto t1 = std::chrono::steady_clock::now();
-            test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
-            if (test.failure) report.exit_code = std::max(1, report.exit_code);
         }
         report.cases.push_back(std::move(test));
     }
@@ -1144,27 +1175,67 @@ void json_issue(std::ostream& os, const Diagnostic& d) {
     os << ",\"code\":" << json_quoted(d.code) << ",\"message\":" << json_quoted(d.message);
 }
 
+struct ReportSummary {
+    std::string engines_label;
+    std::vector<std::string> engine_sets;
+    std::size_t passed = 0;
+    std::size_t failed = 0;
+    std::size_t unsupported = 0;
+    std::size_t without_ast = 0;
+};
+
+ReportSummary summarize_report(const Report& report) {
+    ReportSummary s;
+    std::set<std::string> distinct_sets;
+    for (const auto& t : report.cases) {
+        if (t.status == "passed") ++s.passed;
+        else if (t.status == "failed") ++s.failed;
+        else if (t.status == "unsupported") ++s.unsupported;
+        if (!t.engines.empty()) {
+            distinct_sets.insert(join_strings(t.engines, ","));
+            if (std::find(t.engines.begin(), t.engines.end(), "ast") == t.engines.end()) {
+                ++s.without_ast;
+            }
+        }
+    }
+    s.engine_sets.assign(distinct_sets.begin(), distinct_sets.end());
+    if (s.engine_sets.empty()) {
+        s.engines_label = "none";
+    } else if (s.engine_sets.size() == 1 && s.engine_sets[0] == "ast,mir,native" && s.unsupported == 0) {
+        s.engines_label = "both";
+    } else if (s.engine_sets.size() == 1) {
+        s.engines_label = s.engine_sets[0];
+    } else {
+        s.engines_label = join_strings(s.engine_sets, ";");
+    }
+    return s;
+}
+
 void write_junit(const Report& report, const Options& opts) {
     if (!opts.junit) return;
     std::ofstream out(*opts.junit, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("cannot write JUnit report: " + *opts.junit);
     std::size_t failures = 0;
+    std::size_t skipped = 0;
     double total_time = 0.0;
     for (const auto& t : report.cases) {
         if (t.failure) ++failures;
+        if (t.status == "unsupported") ++skipped;
         total_time += t.duration_sec;
     }
     out << std::fixed << std::setprecision(6);
     out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         << "<testsuites>\n"
         << "  <testsuite name=\"" << xml_escape(opts.target) << "\" tests=\"" << report.cases.size()
-        << "\" failures=\"" << failures << "\" errors=\"" << report.errors.size()
-        << "\" time=\"" << total_time << "\">\n";
+        << "\" failures=\"" << failures << "\" errors=\"" << report.errors.size() << "\"";
+    if (skipped > 0) out << " skipped=\"" << skipped << "\"";
+    out << " time=\"" << total_time << "\">\n";
     for (const auto& t : report.cases) {
         out << "    <testcase classname=\"" << xml_escape(t.file) << "\" name=\"" << xml_escape(t.name)
             << "\" time=\"" << t.duration_sec << "\"";
         const bool has_props = t.test_id.has_value() || !t.verifies.empty();
-        if (!t.failure && !has_props) {
+        const bool is_unsupported = (t.status == "unsupported");
+        if (!t.failure && !has_props && !is_unsupported) {
             out << "/>\n";
             continue;
         }
@@ -1184,6 +1255,9 @@ void write_junit(const Report& report, const Options& opts) {
             }
             out << "      </properties>\n";
         }
+        if (is_unsupported) {
+            out << "      <skipped message=\"" << xml_escape(t.reason) << "\"/>\n";
+        }
         if (t.failure) {
             out << "      <failure type=\"" << xml_escape(t.failure->code)
                 << "\" message=\"" << xml_escape(t.failure->message) << "\">"
@@ -1201,12 +1275,18 @@ void write_junit(const Report& report, const Options& opts) {
     out << "  </testsuite>\n</testsuites>\n";
 }
 
-void print_json(std::ostream& os, const Report& report, const Options& opts,
+void print_json(std::ostream& os, const Report& report,
                 const std::function<std::string(const std::string&)>& format_path = {}) {
     auto fmt = [&](const std::string& p) -> std::string {
         return format_path ? format_path(p) : p;
     };
-    os << "{\"salusTests\":1,\"engines\":" << json_quoted(opts.engines) << ",\"cases\":[";
+    const ReportSummary summary = summarize_report(report);
+    os << "{\"salusTests\":1,\"engines\":" << json_quoted(summary.engines_label) << ",\"engine_sets\":[";
+    for (std::size_t i = 0; i < summary.engine_sets.size(); ++i) {
+        if (i) os << ',';
+        os << json_quoted(summary.engine_sets[i]);
+    }
+    os << "],\"without_ast\":" << summary.without_ast << ",\"cases\":[";
     bool comma = false;
     for (const auto& t : report.cases) {
         if (comma) os << ',';
@@ -1214,7 +1294,13 @@ void print_json(std::ostream& os, const Report& report, const Options& opts,
         os << "{\"file\":" << json_quoted(fmt(t.file)) << ",\"name\":" << json_quoted(t.name) << ',';
         json_pos(os, t.pos);
         if (t.test_id) os << ",\"test_id\":" << json_quoted(*t.test_id);
-        os << ",\"status\":" << json_quoted(t.status);
+        os << ",\"status\":" << json_quoted(t.status) << ",\"engines\":[";
+        for (std::size_t i = 0; i < t.engines.size(); ++i) {
+            if (i) os << ',';
+            os << json_quoted(t.engines[i]);
+        }
+        os << ']';
+        if (!t.reason.empty()) os << ",\"reason\":" << json_quoted(t.reason);
         if (!t.verifies.empty()) os << ",\"verifies\":" << editor::json_ids(t.verifies);
         if (t.failure) {
             os << ",\"failure\":{";
@@ -1247,19 +1333,23 @@ void print_json(std::ostream& os, const Report& report, const Options& opts,
 void print(const Report& report, const Options& opts) {
     write_junit(report, opts);
     if (opts.json) {
-        print_json(std::cout, report, opts);
+        print_json(std::cout, report);
     } else {
-        std::size_t passed = 0;
+        const ReportSummary summary = summarize_report(report);
         for (const auto& t : report.cases) {
             std::cout << t.status;
             if (t.test_id) std::cout << " [" << *t.test_id << ']';
-            std::cout << ' ' << t.name << " (" << t.file << ':' << t.pos.line << ")\n";
+            std::cout << ' ' << t.name << " (" << t.file << ':' << t.pos.line << ')';
+            if (!t.reason.empty()) std::cout << " [" << t.reason << ']';
+            std::cout << '\n';
             if (t.failure) std::cerr << diagnostic_line(t.failure_file.empty() ? t.file : t.failure_file, *t.failure);
-            if (t.status == "passed") ++passed;
         }
         for (const auto& [file, d] : report.errors) std::cerr << diagnostic_line(file, d);
-        if (!opts.list) std::cout << passed << " passed, " << report.cases.size() - passed << " failed, "
-                                  << report.errors.size() << " errors\n";
+        if (!opts.list) {
+            std::cout << summary.passed << " passed, " << summary.failed << " failed, ";
+            if (summary.unsupported > 0) std::cout << summary.unsupported << " unsupported, ";
+            std::cout << report.errors.size() << " errors\n";
+        }
     }
 }
 std::string trim_trailing_slashes(std::string s) {
@@ -1373,6 +1463,10 @@ Report run_tests_core(const Options& opts, const char* driver, bool emit_stdout)
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no #[test] functions found"});
         if (!report.errors.empty()) report.exit_code = 1;
     }
+    if (!opts.list && report.exit_code == 0) {
+        const ReportSummary summary = summarize_report(report);
+        if (summary.passed == 0 && summary.unsupported > 0) report.exit_code = 1;
+    }
     if (emit_stdout) print(report, opts);
     return report;
 }
@@ -1398,15 +1492,19 @@ ProjectTestReport run_project_tests_report(const std::string& target, const char
     opts.engines = "both";
     opts.root = root;
     const Report report = run_tests_core(opts, driver, emit_stdout);
+    const ReportSummary summary = summarize_report(report);
 
     ProjectTestReport out;
     out.exit_code = report.exit_code;
-    out.engines = opts.engines;
+    out.engines = summary.engines_label;
+    out.engine_sets = summary.engine_sets;
+    out.total = report.cases.size();
+    out.passed = summary.passed;
+    out.failed = summary.failed;
+    out.unsupported = summary.unsupported;
+    out.without_ast = summary.without_ast;
     out.cases.reserve(report.cases.size());
     for (const auto& t : report.cases) {
-        ++out.total;
-        if (t.status == "passed") ++out.passed;
-        else ++out.failed;
         out.cases.push_back({
             t.name,
             t.file,
@@ -1416,6 +1514,8 @@ ProjectTestReport run_project_tests_report(const std::string& target, const char
             {t.verifies.begin(), t.verifies.end()},
             t.failure ? std::optional<std::string>(t.failure->code) : std::nullopt,
             t.failure ? std::optional<std::string>(t.failure->message) : std::nullopt,
+            t.engines,
+            t.reason.empty() ? std::nullopt : std::optional<std::string>(t.reason),
         });
     }
     out.error_list.reserve(report.errors.size());
@@ -1424,7 +1524,7 @@ ProjectTestReport run_project_tests_report(const std::string& target, const char
         out.error_list.push_back({file, d.pos.line, d.code, d.message});
     }
     std::ostringstream js;
-    print_json(js, report, opts, format_path);
+    print_json(js, report, format_path);
     out.json = std::move(js).str();
     return out;
 }
