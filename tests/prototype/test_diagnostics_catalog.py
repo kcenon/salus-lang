@@ -1595,6 +1595,18 @@ RUNTIME_CASES = (
          "module m;\nfn on_fail(a: i32) {}\nasync fn child() {}\n"
          "async fn main() { let _ = task::supervise(1, -1, child(), on_fail).await; }\n",
          (1, "", "$SRC:4:27: [E_RUNTIME] supervisor within_ticks must be non-negative\n"), RUNTIME),
+    Case("E_AST-raw-ptr-frozen", "동결된 AST 인터프리터는 출력 전에 원시 포인터 타입을 E_AST로 거부하고 MIR/네이티브 엔진을 안내한다",
+         "docs/adr/adr-017-execution-engine-consolidation.md (#611); compiler/prototype/typeck/engine_interpreter.cpp",
+         'module m;\nfn main() {\n    io::println("before");\n    let p: Option<*const u8> = None;\n'
+         '    io::println(p.is_none());\n}\n',
+         (1, "", "$SRC:4:5: [E_AST] the frozen AST interpreter does not support raw pointer types "
+                 "(`*const T` / `*mut T`); run with `--engine mir` (default `salus run`) or `salus build`\n"),
+         ("run --engine ast",)),
+    Case("OK-ast-freeze-mir-native", "위 E_AST 사례의 동일 소스는 기본 MIR과 네이티브 엔진에서 정상 실행된다",
+         "docs/adr/adr-017-execution-engine-consolidation.md (#611)",
+         'module m;\nfn main() {\n    io::println("before");\n    let p: Option<*const u8> = None;\n'
+         '    io::println(p.is_none());\n}\n',
+         (0, "before\ntrue\n", ""), RUNTIME),
 )
 
 # ----- check --max-errors ---------------------------------------------------------------------------

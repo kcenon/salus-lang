@@ -53,6 +53,10 @@ Before pushing a branch to `origin`, run the relevant checks locally:
   - `python3 -IB tests/doc/test_doccheck.py -v`
 - **GitHub Actions 40-hex SHA pin audit**:
   - `python3 -IB tools/audit_action_pins.py --check-sha`
+- **Frozen AST interpreter & two-engine rule** ([docs/adr/adr-017-execution-engine-consolidation.md](docs/adr/adr-017-execution-engine-consolidation.md)):
+  - Implement post-freeze language features in `typeck`, `mir_lower`, `mir_vm`, and `mir_llvm` only; register unsupported post-freeze constructs in the pre-execution `E_AST` freeze gate instead of extending `engine_interpreter.cpp`.
+  - Annotate tests for post-freeze features with `// engines: mir, native` and include **hand-derived expected output** (`// expect-stdout:`, `// expect-audit:`, or explicit hand-computed value assertions) because AST comparison does not run on them.
+  - Record any `mir_lower.cpp` defect caught uniquely by AST comparison in ADR-017's defect ledger for `#593`.
 - **Prototype compiler build and verification**:
   - `make -C compiler/prototype all`
   - `python3 -IB tools/verify.py`

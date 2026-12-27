@@ -4386,6 +4386,163 @@ coop::Routine<int> ReplInterpreter::close_cell_scope() { return state_->interpre
 
 // 완전한 정적 검사를 스스로 수행하므로 호출자는 먼저 check()를 호출하면 안 된다.
 // 잘못된 프로그램은 어떤 출력도 만들기 전에 거부된다.
+namespace {
+
+struct AstFreezeChecker {
+    const detail::Analysis& analysis;
+    bool repl_mode = false;
+    std::unordered_set<const Function*> visited_fns{};
+    std::unordered_set<const detail::StructInfo*> visited_structs{};
+    std::deque<const Function*> pending_fns{};
+
+    AstFreezeChecker(const detail::Analysis& a, bool repl) : analysis(a), repl_mode(repl) {}
+
+    [[noreturn]] void reject(Position pos, std::string_view feature) const {
+        if (repl_mode) {
+            throw Diagnostic{
+                pos, "E_AST",
+                std::string("the frozen AST REPL does not support ") + std::string(feature) +
+                    "; run with `salus run` (`--engine mir`) or `salus repl --engine native`"};
+        }
+        throw Diagnostic{
+            pos, "E_AST",
+            std::string("the frozen AST interpreter does not support ") + std::string(feature) +
+                "; run with `--engine mir` (default `salus run`) or `salus build`"};
+    }
+
+    void enqueue_fn(const Function* fn) {
+        if (fn && visited_fns.insert(fn).second) pending_fns.push_back(fn);
+    }
+
+    std::optional<std::string_view> unsupported_type_feature(const detail::Type& type) {
+        if (type.kind == detail::Kind::RawPtr) return "raw pointer types (`*const T` / `*mut T`)";
+        if (type.type_id.valid()) {
+            if (const detail::TypeNode* node = analysis.types.get(type.type_id)) {
+                if (node->ctor == detail::TypeCtor::RawPtr) return "raw pointer types (`*const T` / `*mut T`)";
+                if (node->ctor == detail::TypeCtor::BuiltinWrapper) {
+                    if (node->wrapper == detail::BuiltinWrapperKind::Box) return "heap indirection (`Box<T>`)";
+                    if (node->wrapper == detail::BuiltinWrapperKind::Secret) return "pinned secrets (`Secret<T>`)";
+                }
+            }
+        }
+        if (type.element) {
+            if (const auto feat = unsupported_type_feature(*type.element)) return feat;
+        }
+        if (type.fn_sig) {
+            for (const auto& param : type.fn_sig->params) {
+                if (const auto feat = unsupported_type_feature(param)) return feat;
+            }
+            if (const auto feat = unsupported_type_feature(type.fn_sig->result)) return feat;
+        }
+        if (type.closure) enqueue_fn(&type.closure->body);
+        if (type.structure && visited_structs.insert(type.structure).second) {
+            const detail::StructInfo& info = *type.structure;
+            for (const auto& field : info.fields) {
+                if (const auto feat = unsupported_type_feature(field)) return feat;
+            }
+            for (const auto& variant : info.variants) {
+                for (const auto& field : variant.fields) {
+                    if (const auto feat = unsupported_type_feature(field)) return feat;
+                }
+            }
+            if (const auto* elem = info.vector_element()) {
+                if (const auto feat = unsupported_type_feature(*elem)) return feat;
+            }
+            if (const auto* payload = info.sync_payload()) {
+                if (const auto feat = unsupported_type_feature(*payload)) return feat;
+            }
+            if (const auto* aliased = info.aliased_type()) {
+                if (const auto feat = unsupported_type_feature(*aliased)) return feat;
+            }
+            for (const auto& arg : info.all_type_arguments()) {
+                if (const auto feat = unsupported_type_feature(arg)) return feat;
+            }
+            if (const auto* future = info.owned_future()) enqueue_fn(&future->body);
+            enqueue_fn(info.effective_destructor());
+            for (const Function* dtor : info.destructors) enqueue_fn(dtor);
+        }
+        return std::nullopt;
+    }
+
+    void check_type(const detail::Type& type, Position pos) {
+        if (const auto feat = unsupported_type_feature(type)) reject(pos, *feat);
+    }
+
+    void check_pattern(const Pattern& pat) {
+        if (const auto it = analysis.patterns.find(&pat); it != analysis.patterns.end()) {
+            for (const auto& binding : it->second.bindings) check_type(binding.type, pat.pos);
+            if (it->second.variant) {
+                for (const auto& field : it->second.variant->fields) check_type(field, pat.pos);
+            }
+            if (it->second.tuple) {
+                for (const auto& field : it->second.tuple->fields) check_type(field, pat.pos);
+            }
+        }
+        for (const auto& field : pat.fields) check_pattern(field.pattern);
+    }
+
+    void check_expr(const Expr& e) {
+        if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+            const detail::ExprInfo& info = it->second;
+            check_type(info.type, e.pos);
+            enqueue_fn(info.callee);
+            enqueue_fn(info.secondary_callee);
+            if (info.closure) enqueue_fn(&info.closure->body);
+            for (const auto& [_, def_fn] : info.default_arguments) enqueue_fn(def_fn);
+        }
+        for (const Expr& arg : e.args) check_expr(arg);
+        for (const MatchArm& arm : e.arms) {
+            for (const Pattern& pat : arm.patterns) check_pattern(pat);
+        }
+        for (const Statement& st : e.body) check_stmt(st);
+    }
+
+    void check_stmt(const Statement& st) {
+        if (const auto it = analysis.locals.find(&st); it != analysis.locals.end()) {
+            check_type(it->second, st.pos);
+        }
+        for (const Pattern& pat : st.patterns) check_pattern(pat);
+        for (const Expr& val : st.values) check_expr(val);
+    }
+
+    void check_function(const Function& fn) {
+        if (const auto it = analysis.signatures.find(&fn); it != analysis.signatures.end()) {
+            for (std::size_t i = 0; i < it->second.params.size(); ++i) {
+                const Position ppos = (i < fn.params.size() && fn.params[i].pos.line > 0)
+                    ? fn.params[i].pos : fn.pos;
+                check_type(it->second.params[i], ppos);
+            }
+            const Position rpos = fn.result.pos.line > 0 ? fn.result.pos : fn.pos;
+            check_type(it->second.result, rpos);
+        }
+        for (const Contract& contract : fn.contracts) check_expr(contract.predicate);
+        for (const Statement& st : fn.body) check_stmt(st);
+    }
+
+    void drain() {
+        while (!pending_fns.empty()) {
+            const Function* fn = pending_fns.front();
+            pending_fns.pop_front();
+            check_function(*fn);
+        }
+    }
+};
+
+} // namespace
+
+void detail::check_ast_program_supported(const Analysis& analysis) {
+    if (!analysis.main) return;
+    AstFreezeChecker checker{analysis, false};
+    checker.enqueue_fn(analysis.main);
+    checker.drain();
+}
+
+void detail::check_ast_repl_cell_supported(const Analysis& analysis, const Statement& cell) {
+    AstFreezeChecker checker{analysis, true};
+    checker.check_stmt(cell);
+    checker.drain();
+}
+
 void execute(const Program& checked_program, std::ostream& out, std::ostream& audit,
              RunOptions options) {
     detail::execute_checked(detail::analyze(checked_program), out, audit, options);
@@ -4393,6 +4550,7 @@ void execute(const Program& checked_program, std::ostream& out, std::ostream& au
 
 EntryOutcome detail::execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
                                      const RunOptions& options) {
+    check_ast_program_supported(analysis);
     if (analysis.live_io && (options.tape || options.choices))
         fail(analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay or schedule exploration");
     coop::Scheduler scheduler(options);

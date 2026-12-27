@@ -50,6 +50,15 @@ Thank you for contributing to `kcenon/salus-lang`. Salus is currently an experim
 - Do not include AI attribution or `Co-Authored-By` trailers in commits, PRs, or issues.
 - If modifying `.ko.md` or `.ko.svg` documentation, follow [docs/korean-terminology.ko.md](docs/korean-terminology.ko.md) and [spec/korean-terminology.json](spec/korean-terminology.json).
 
+## Execution Engine Freeze & New-Feature Testing Policy ([ADR-017](docs/adr/adr-017-execution-engine-consolidation.md))
+
+The AST reference interpreter (`compiler/prototype/typeck/engine_interpreter.cpp`) is **frozen** at its bounded comparison feature set with no scheduled removal:
+
+- **Two-engine implementation rule**: Implement new language features only in `typeck`, `mir_lower`, `mir_vm`, and `mir_llvm`. Do not extend `engine_interpreter.cpp` with new language semantics; instead register post-freeze constructs in the pre-execution `E_AST` gate (`check_ast_program_supported` / `check_ast_repl_cell_supported`) so `--engine ast` rejects them before any program output and default `salus repl` rejects them before committing the cell.
+- **Expected-output requirement**: Tests for post-freeze features must declare `// engines: mir, native` and **must include hand-derived expected output** (`// expect-stdout:`, `// expect-audit:`, or explicit hand-computed value assertions) because they are no longer cross-checked against the AST interpreter.
+- **Three-engine comparison on the frozen subset**: Keep `--engines=both` and `salus verify` passing across all three engines (`ast`, `mir`, `native`) for existing frozen-subset features.
+- **Lowering defect ledger**: Whenever AST-vs-MIR comparison catches a `mir_lower.cpp` defect that passed `typeck`, `mir::verify`, and MIR-vs-native comparison, record it in [ADR-017 §4.3](docs/adr/adr-017-execution-engine-consolidation.md#43-ast-only-lowering-defect-ledger-evidence-for-593) as evidence for `#593`.
+
 ## Local Verification Checklist
 
 ```bash

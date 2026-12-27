@@ -4,9 +4,9 @@
 
 Salus is a safety-first systems programming language targeting medical software (networking, HL7/FHIR, DICOM/PACS, and 3D spatial safety). The repository hosts the language design specification, bilingual documentation, and a self-contained C++20 compiler prototype with three execution engines:
 
-- **AST interpreter** (`salus run`)
-- **MIR VM & source debugger** (`salus run --engine mir`, `salus debug`, DAP, encrypted `.salrec` record/replay)
-- **LLVM native AOT compiler** (`salus build [--release]`, `salus emit-llvm`)
+- **MIR VM & source debugger** (default `salus run` and `salus test`, `salus run --engine mir`, `salus debug`, DAP, encrypted `.salrec` record/replay)
+- **LLVM native AOT compiler** (`salus build [--release]`, `salus run --engine native`, `salus emit-llvm`)
+- **Frozen AST comparison interpreter** (`salus run --engine ast`, default `salus repl`, `--engines=both`, `salus verify` on the frozen subset; see [ADR-017](docs/adr/adr-017-execution-engine-consolidation.md))
 
 Current ecosystem deliverables in the prototype:
 
@@ -50,6 +50,7 @@ Canonical rules live in [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTIN
 ## Key Project Constraints
 
 - **Pure 7-bit ASCII English & no AI attribution**: All git commits, PR titles/bodies, and GitHub issue titles/comments must be 7-bit ASCII English with zero AI attribution or `Co-Authored-By` trailers.
+- **Two-engine rule & hand-derived expected output ([ADR-017](docs/adr/adr-017-execution-engine-consolidation.md))**: New language features after `#611` are implemented only in `typeck`, `mir_lower`, `mir_vm`, and `mir_llvm`, rejected pre-execution with `E_AST` in `--engine ast` and pre-commit in default `salus repl`, and tested with `// engines: mir, native` plus hand-derived expected output. Record any lowering defect caught uniquely by AST comparison in ADR-017 §4.3.
 - **Zero-Python runtime core**: Compiler and runtime binaries in `compiler/prototype/`, `runtime/`, and `stdlib/` must never depend on Python at runtime (`tools/check_boundary.py`).
 - **Upstream `kcenon` pinning**: `runtime/adapters/kcenon.lock.json` tracks upstream `kcenon/*` `main` commits (`--verify-lock`).
 - **Regulatory separation**: Prototype verification is synthetic-data only; never self-approve or falsify external review gates in [docs/guide/status.md](docs/guide/status.md) or [docs/08-roadmap.md](docs/08-roadmap.md). Under **Decision #23**, solo-project LLM-proxy audits (`review/g4-llm-proxy/*.json`, label `review:llm-proxy-verified`) may close personal-project milestones (`#71`, `#73`) with `personal_milestone_ready: true`, while `independent_human_reviewers` stays `0`, `clinical_regulatory_ready` and `v1_release_ready` stay `false`, and `#32` plus all human sign-off checkboxes remain open/unchecked.

@@ -100,6 +100,10 @@ A value wrapped in `Phi::new(…)` was passed to `io::println`, `log::info`, `f"
 
 `check` and AST execution succeed, but `run`, `build`, and `debug` cannot lower that construct yet. Use the AST interpreter (`salus run --engine ast`), or rewrite the indicated construct into a supported form.
 
+### E_AST — Outside the frozen AST interpreter feature set
+
+The AST interpreter is frozen at its bounded comparison feature set ([ADR-017](../adr/adr-017-execution-engine-consolidation.md)). `check`, default `salus run` (`--engine mir`), and `salus build` accept the construct, while `--engine ast` rejects it before any program output and default `salus repl` rejects the cell before committing it (preserving earlier bindings). Run with default `salus run` (`--engine mir`), `salus build`, or `salus repl --engine native`.
+
 ### E_PROFILE — Safety class profile rule violation
 
 Triggered by `#![safety_class(A|B|C)]` profile rules:

@@ -27,6 +27,15 @@ compiler/prototype/build/salus test --engines=both tests/ui/declarative
 compiler/prototype/build/salus test --engines=both tests/run/declarative
 ```
 
+## Two-Engine Rule for Post-Freeze Features ([ADR-017](../../../docs/adr/adr-017-execution-engine-consolidation.md))
+
+The AST interpreter is frozen as a bounded comparison engine (`#611`). Fixtures exercising post-freeze language features (implemented only in `typeck`, `mir_lower`, `mir_vm`, and `mir_llvm`) **must**:
+
+1. Declare `// engines: mir, native` so `--engines=both` and `salus verify` compare MIR VM against native and report `without_ast` accurately instead of hitting `E_AST`.
+2. Include **hand-derived expected output** (`// expect-stdout:`, `// expect-audit:`, `// expect-exit:`, or explicit hand-computed value assertions inside `#[test]`) because MIR-vs-native comparison alone cannot catch common-mode `mir_lower.cpp` bugs without an AST oracle.
+
+Fixtures exercising the frozen feature set should omit `// engines: mir, native` so `--engines=both` and `salus verify` continue comparing all three engines (`ast`, `mir`, `native`).
+
 ## Python Test Freeze Policy
 
 1. All **new** language, type, unit, ownership, diagnostic, and pure stdlib tests must be added as declarative `.sal` fixtures (`tests/ui/declarative/`, `tests/run/declarative/`, or `#[test]` modules).

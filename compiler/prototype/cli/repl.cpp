@@ -108,7 +108,7 @@ std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagno
 // 셀의 식, 파일 경로, 프로그램 입력은 콘솔 출력에 그대로 반영하지 않는다.
 void report(std::ostream& out, const Diagnostic& d, std::string_view where) {
     out << where << ':' << d.pos.line << ':' << d.pos.column << ": [" << d.code << "] ";
-    if (d.unused_binding) out << d.message;
+    if (d.unused_binding || d.code == "E_AST") out << d.message;
     else if (d.code == "E_RUNTIME") out << "execution failed; bindings cleared";
     else if (d.code == "E_NAME") out << "unknown or duplicate name";
     else if (d.code == "E_MOVE") out << "invalid use of ownership";
