@@ -4,6 +4,7 @@
 #include "cli_recording.hpp"
 #include "live_io.hpp"
 #include "mir.hpp"
+#include "mir_verify.hpp"
 #include "modules.hpp"
 #include "project.hpp"
 #include "replay_fingerprint.hpp"
@@ -1288,6 +1289,12 @@ int sbom_command(int argc, char** argv) {
             cli_adapter_tokens);
         std::cout << out.json;
         return exit_ok;
+    } catch (salus::mir::VerificationFailure& failure) {
+        if (failure.sources.empty()) {
+            for (const auto& f : files) failure.sources.push_back(f.path);
+            if (failure.sources.empty()) failure.sources.push_back(target);
+        }
+        throw;
     } catch (const salus::Diagnostic& d) {
         report(salus::modules::path_of(files, d, target), d);
         return exit_diagnosed;
@@ -1423,6 +1430,12 @@ int provenance_command(int argc, char** argv) {
             raw_arg, target, files, module, *bin_bytes, backend, kcenon_lock_arg, argv[0], true, true, true);
         std::cout << out.json;
         return exit_ok;
+    } catch (salus::mir::VerificationFailure& failure) {
+        if (failure.sources.empty()) {
+            for (const auto& f : files) failure.sources.push_back(f.path);
+            if (failure.sources.empty()) failure.sources.push_back(target);
+        }
+        throw;
     } catch (const salus::Diagnostic& d) {
         report(salus::modules::path_of(files, d, target), d);
         return exit_diagnosed;
@@ -1814,8 +1827,8 @@ int coverage_matrix_command(int argc, char** argv) {
                 if (passed) {
                     for (const auto& v : fn.trace.verifies) verified_ids.insert(v);
                 }
-            } catch (const salus::Diagnostic&) {
-            } catch (const std::exception&) {
+            } catch (const salus::Diagnostic& d) {
+                if (d.code != "E_RUNTIME") throw;
             }
         }
         mod.entry = orig_entry;
@@ -1860,6 +1873,12 @@ int coverage_matrix_command(int argc, char** argv) {
         if (mir_digest) std::cout << ",\"mir_digest\":" << json_escape(*mir_digest);
         std::cout << "}\n";
         return exit_ok;
+    } catch (salus::mir::VerificationFailure& failure) {
+        if (failure.sources.empty()) {
+            for (const auto& f : files) failure.sources.push_back(f.path);
+            if (failure.sources.empty()) failure.sources.push_back(target);
+        }
+        throw;
     } catch (const salus::Diagnostic& d) {
         report(salus::modules::path_of(files, d, target), d);
         return exit_diagnosed;
@@ -2047,6 +2066,12 @@ int evidence_command(int argc, char** argv) {
             return usage_error("cannot write evidence manifest");
         std::cout << manifest;
         return exit_ok;
+    } catch (salus::mir::VerificationFailure& failure) {
+        if (failure.sources.empty()) {
+            for (const auto& f : files) failure.sources.push_back(f.path);
+            if (failure.sources.empty()) failure.sources.push_back(target);
+        }
+        throw;
     } catch (const salus::Diagnostic& d) {
         report(salus::modules::path_of(files, d, target), d);
         return exit_diagnosed;

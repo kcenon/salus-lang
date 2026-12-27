@@ -60,6 +60,7 @@
 // 실패 시 null을 반환하고 호출 지점이 런타임 패닉을 일으킨다.
 
 #include "mir.hpp"
+#include "mir_verify.hpp"
 #include "live_io.hpp"
 #include "mir_llvm_support.hpp"
 #include "duration.hpp"
@@ -6999,12 +7000,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
                const RunOptions& options, bool sanitize_native, const NativeRecording* recording,
                const std::string& target_triple, bool release, bool anti_attach) {
     validate_target_triple(target_triple);
-    if (module.entry >= module.functions.size()) {
-        invalid("module has no entry function");
-    }
-    if (module.functions[module.entry].parameters != 0) {
-        invalid("entry function must not take parameters");
-    }
+    verify_entry_or_throw(module);
 
     std::vector<bool> emit_fn(module.functions.size(), true);
     if (release) {
@@ -7275,6 +7271,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
 void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell) {
     if (module.live_io) throw std::runtime_error("binary I/O is unavailable in the REPL");
     if (module.tasks) throw std::runtime_error("native REPL requires synchronous modules");
+    verify_repl_entry_or_throw(module, cell);
     ConstantPool pool;
     RuntimeUse runtime;
     const std::vector<bool> ahead(module.functions.size());

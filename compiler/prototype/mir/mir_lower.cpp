@@ -3748,9 +3748,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         module.functions.push_back(std::move(fn));
     }
     inherit_local_requirements(module);
-#ifdef SALUS_MIR_VERIFY_OBSERVE
-    observe_verify(module);
-#endif
+    verify_or_throw(module, false);
     return module;
 }
 
@@ -3787,9 +3785,7 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
     }
     for (const Expr* expr : detail::cell_expressions(cell.body.front(), analysis))
         if (expr->kind == Expr::Kind::Timeout || analysis.exprs.at(expr).builtin == detail::Builtin::ClockNow) module.tasks = true;
-#ifdef SALUS_MIR_VERIFY_OBSERVE
-    observe_verify(module);
-#endif
+    verify_or_throw(module, true);
     return module;
 }
 

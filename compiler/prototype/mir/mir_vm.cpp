@@ -1208,6 +1208,7 @@ private:
     }
 
     bool test_condition(const Frame& frame, const DebugPredicate& predicate) const {
+        verify_condition_entry_or_throw(predicate.code, predicate.inputs.size());
         if (frame.in_phi_map) throw Diagnostic{{}, "E_DEBUG", "scalar unavailable"};
         std::vector<Value> arguments;
         for (Index index : predicate.inputs) {
@@ -3959,6 +3960,7 @@ int Machine::run_entry() {
 
 EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger) {
+    verify_entry_or_throw(module);
     const auto& entry = module.functions.at(module.entry);
     if (module.live_io && (options.tape || options.choices || debugger))
         throw Diagnostic{entry.pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay, debugging or schedule exploration"};

@@ -1,12 +1,10 @@
 #include "mir_verify.hpp"
 
-#include "live_io.hpp"
-
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
-#include <deque>
-#include <fstream>
-#include <iostream>
-#include <set>
+#include <cstring>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -202,7 +200,16 @@ std::optional<VerificationError> verify_module_shapes(const Module& m) {
     return std::nullopt;
 }
 
-std::optional<VerificationError> verify_fn_v1_v2_v5(const Module& m, Index fi, const Function& fn) {
+bool is_result_void_shape(const Module& m, Type t) noexcept {
+    if (t.kind != Type::Struct || t.shape >= m.structures.size()) return false;
+    const StructShape& sh = m.structures[t.shape];
+    return sh.fields.empty() && sh.variants.size() == 2 &&
+           sh.variants[0].size() == 1 && sh.variants[0][0] == Type::I32 &&
+           sh.variants[1].size() == 2 && sh.variants[1][0] == Type::I32;
+}
+
+std::optional<VerificationError> verify_fn_v1_v2_v5(const Module& m, Index fi, const Function& fn,
+                                                   std::vector<std::uint8_t>& owner_mask) {
     if (fn.parameters > fn.slots.size()) {
         return make_error("V1", fi, fn.name, none, fn.pos, "parameter count exceeds slot table size");
     }
@@ -223,10 +230,17 @@ std::optional<VerificationError> verify_fn_v1_v2_v5(const Module& m, Index fi, c
         return make_error("V1", fi, fn.name, none, fn.pos, "protected_result slot out of range");
     }
     if (fn.code.empty()) {
+        owner_mask.clear();
         if (fi == m.entry) {
             return make_error("V1", fi, fn.name, none, fn.pos, "entry function has empty code");
         }
         return std::nullopt;
+    }
+    if (fn.owners.empty()) {
+        owner_mask.clear();
+    } else {
+        owner_mask.assign(fn.slots.size(), 0);
+        for (Index o : fn.owners) owner_mask[o] = 1;
     }
     if (!is_terminator(fn.code.back().op)) {
         return make_error("V1", fi, fn.name, fn.code.size() - 1, fn.code.back().pos,
@@ -649,7 +663,7 @@ std::optional<VerificationError> verify_fn_v1_v2_v5(const Module& m, Index fi, c
         case Op::Drop:
             if (inst.dst != none) return v1(pc, inst, "Drop cannot have dst");
             for (Index a : inst.args) {
-                if (!is_owner_slot(fn, a)) {
+                if (owner_mask.empty() || !owner_mask[a]) {
                     return v5(pc, inst, "Drop targets slot not registered in Function::owners");
                 }
             }
@@ -1141,29 +1155,39 @@ struct BasicBlock {
 
 std::vector<BasicBlock> build_cfg(const Function& fn) {
     const Index n = fn.code.size();
-    std::set<Index> leaders{0};
+    std::vector<std::uint8_t> is_leader(n, 0);
+    is_leader[0] = 1;
+    std::size_t leader_count = 1;
+    const auto mark = [&](Index idx) {
+        if (!is_leader[idx]) {
+            is_leader[idx] = 1;
+            ++leader_count;
+        }
+    };
     for (Index pc = 0; pc < n; ++pc) {
         const Instruction& inst = fn.code[pc];
         if (inst.op == Op::Jump || inst.op == Op::JumpExpired || inst.op == Op::JumpCancelled) {
-            leaders.insert(inst.target);
-            if (pc + 1 < n) leaders.insert(pc + 1);
+            mark(inst.target);
+            if (pc + 1 < n) mark(pc + 1);
         } else if (inst.op == Op::Branch) {
-            leaders.insert(inst.target);
-            leaders.insert(inst.otherwise);
-            if (pc + 1 < n) leaders.insert(pc + 1);
+            mark(inst.target);
+            mark(inst.otherwise);
+            if (pc + 1 < n) mark(pc + 1);
         } else if (is_terminator(inst.op) && pc + 1 < n) {
-            leaders.insert(pc + 1);
+            mark(pc + 1);
         }
     }
-    std::vector<Index> starts(leaders.begin(), leaders.end());
+    std::vector<Index> starts;
+    starts.reserve(leader_count);
     std::vector<Index> block_of(n, none);
+    for (Index pc = 0; pc < n; ++pc) {
+        if (is_leader[pc]) starts.push_back(pc);
+        block_of[pc] = starts.size() - 1;
+    }
     std::vector<BasicBlock> blocks(starts.size());
     for (Index b = 0; b < starts.size(); ++b) {
-        const Index begin = starts[b];
-        const Index end = (b + 1 < starts.size()) ? starts[b + 1] : n;
-        blocks[b].begin = begin;
-        blocks[b].end = end;
-        for (Index pc = begin; pc < end; ++pc) block_of[pc] = b;
+        blocks[b].begin = starts[b];
+        blocks[b].end = (b + 1 < starts.size()) ? starts[b + 1] : n;
     }
     for (Index b = 0; b < blocks.size(); ++b) {
         const Instruction& last = fn.code[blocks[b].end - 1];
@@ -1188,131 +1212,201 @@ std::vector<BasicBlock> build_cfg(const Function& fn) {
     return blocks;
 }
 
+inline bool test_bit(const std::uint64_t* bits, Index s) noexcept {
+    return ((bits[s >> 6] >> (s & 63)) & 1u) != 0;
+}
+
+inline void set_bit(std::uint64_t* bits, Index s) noexcept {
+    bits[s >> 6] |= (std::uint64_t{1} << (s & 63));
+}
+
+inline void clear_bit(std::uint64_t* bits, Index s) noexcept {
+    bits[s >> 6] &= ~(std::uint64_t{1} << (s & 63));
+}
+
 /// Checks rule V3 (no read of uninitialized slots on reachable paths) and rule V4 (no live owner at return).
-std::optional<VerificationError> verify_fn_dataflow_v3_v4(const Module& m, Index fi, const Function& fn) {
-    if (fn.code.empty()) return std::nullopt;
+std::optional<VerificationError> verify_fn_dataflow_v3_v4(const Module& m, Index fi, const Function& fn,
+                                                         const std::vector<std::uint8_t>& owner_mask) {
+    if (fn.code.empty() || fn.slots.empty()) return std::nullopt;
+    const std::size_t num_slots = fn.slots.size();
+    const std::size_t words = (num_slots + 63) / 64;
     const std::vector<BasicBlock> blocks = build_cfg(fn);
     const std::size_t num_blocks = blocks.size();
-    const std::size_t num_slots = fn.slots.size();
 
-    std::vector<bool> owner_mask(num_slots, false);
-    for (Index o : fn.owners) owner_mask[o] = true;
-
-    // Rule V3: forward must-init (intersection on merge). Separate `visited` ensures empty 0-slot loops terminate.
-    std::vector<std::vector<std::uint8_t>> in_init(num_blocks, std::vector<std::uint8_t>(num_slots, 1));
-    std::vector<bool> init_visited(num_blocks, false);
-    in_init[0].assign(num_slots, 0);
-    for (Index s = 0; s < fn.parameters; ++s) in_init[0][s] = 1;
-
-    std::deque<Index> work{0};
-    init_visited[0] = true;
-    while (!work.empty()) {
-        const Index b = work.front();
-        work.pop_front();
-        std::vector<std::uint8_t> state = in_init[b];
-        for (Index pc = blocks[b].begin; pc < blocks[b].end; ++pc) {
-            const Instruction& inst = fn.code[pc];
-            if (inst.dst != none) state[inst.dst] = 1;
-        }
-        for (Index succ : blocks[b].succs) {
-            if (!init_visited[succ]) {
-                init_visited[succ] = true;
-                in_init[succ] = state;
-                work.push_back(succ);
-            } else {
-                bool changed = false;
-                for (std::size_t s = 0; s < num_slots; ++s) {
-                    const std::uint8_t next = in_init[succ][s] & state[s];
-                    if (next != in_init[succ][s]) {
-                        in_init[succ][s] = next;
-                        changed = true;
-                    }
-                }
-                if (changed) work.push_back(succ);
-            }
-        }
-    }
-
-    for (Index b = 0; b < num_blocks; ++b) {
-        if (!init_visited[b]) continue;
-        std::vector<std::uint8_t> state = in_init[b];
-        for (Index pc = blocks[b].begin; pc < blocks[b].end; ++pc) {
+    // Fast linear path for acyclic single-block functions.
+    if (num_blocks == 1 && blocks[0].succs.empty()) {
+        std::vector<std::uint64_t> state(words, 0);
+        for (Index s = 0; s < fn.parameters; ++s) set_bit(state.data(), s);
+        for (Index pc = 0; pc < fn.code.size(); ++pc) {
             const Instruction& inst = fn.code[pc];
             if (inst.op != Op::Drop) {
                 for (Index a : inst.args) {
-                    if (!state[a]) {
+                    if (!test_bit(state.data(), a)) {
                         return make_error("V3", fi, fn.name, pc, inst.pos,
                                           "read of potentially uninitialized slot %" + std::to_string(a));
                     }
                 }
             }
-            if (inst.dst != none) state[inst.dst] = 1;
+            if (inst.dst != none) set_bit(state.data(), inst.dst);
         }
-    }
-
-    // Rule V4: forward may-hold-value (union on merge) using the shared ownership-transfer table.
-    std::vector<std::vector<std::uint8_t>> in_live(num_blocks, std::vector<std::uint8_t>(num_slots, 0));
-    std::vector<bool> live_visited(num_blocks, false);
-    for (Index s = 0; s < fn.parameters; ++s) {
-        if (owner_mask[s]) in_live[0][s] = 1;
-    }
-
-    work.push_back(0);
-    live_visited[0] = true;
-    while (!work.empty()) {
-        const Index b = work.front();
-        work.pop_front();
-        std::vector<std::uint8_t> state = in_live[b];
-        for (Index pc = blocks[b].begin; pc < blocks[b].end; ++pc) {
+        if (fn.owners.empty()) return std::nullopt;
+        std::fill(state.begin(), state.end(), std::uint64_t{0});
+        for (Index s = 0; s < fn.parameters; ++s) {
+            if (owner_mask[s]) set_bit(state.data(), s);
+        }
+        for (Index pc = 0; pc < fn.code.size(); ++pc) {
             const Instruction& inst = fn.code[pc];
             for (std::size_t k = 0; k < inst.args.size(); ++k) {
-                if (arg_transfers_ownership(m, fn, inst, k)) {
-                    state[inst.args[k]] = 0;
+                if (arg_transfers_ownership(m, fn, inst, k)) clear_bit(state.data(), inst.args[k]);
+            }
+            if (inst.op == Op::Return || inst.op == Op::CancelReturn) {
+                for (Index owner : fn.owners) {
+                    if (test_bit(state.data(), owner)) {
+                        return make_error("V4", fi, fn.name, pc, inst.pos,
+                                          "owning slot %" + std::to_string(owner) + " still holds a value at return");
+                    }
                 }
             }
-            if (inst.dst != none && owner_mask[inst.dst]) {
-                state[inst.dst] = 1;
-            }
+            if (inst.dst != none && owner_mask[inst.dst]) set_bit(state.data(), inst.dst);
+        }
+        return std::nullopt;
+    }
+
+    // Rule V3: forward must-init (intersection on merge) over packed uint64_t bitsets.
+    std::vector<std::uint64_t> in_init(num_blocks * words, ~std::uint64_t{0});
+    std::fill_n(in_init.data(), words, std::uint64_t{0});
+    for (Index s = 0; s < fn.parameters; ++s) set_bit(in_init.data(), s);
+
+    std::vector<std::uint8_t> visited(num_blocks, 0);
+    std::vector<std::uint8_t> in_work(num_blocks, 0);
+    std::vector<Index> ring(num_blocks + 1);
+    std::size_t head = 0, tail = 0;
+    const auto push_work = [&](Index b) {
+        if (!in_work[b]) {
+            in_work[b] = 1;
+            ring[tail] = b;
+            if (++tail == ring.size()) tail = 0;
+        }
+    };
+    std::vector<std::uint64_t> state(words, 0);
+
+    visited[0] = 1;
+    push_work(0);
+    while (head != tail) {
+        const Index b = ring[head];
+        if (++head == ring.size()) head = 0;
+        in_work[b] = 0;
+        std::memcpy(state.data(), &in_init[b * words], words * sizeof(std::uint64_t));
+        for (Index pc = blocks[b].begin; pc < blocks[b].end; ++pc) {
+            const Instruction& inst = fn.code[pc];
+            if (inst.dst != none) set_bit(state.data(), inst.dst);
         }
         for (Index succ : blocks[b].succs) {
-            if (!live_visited[succ]) {
-                live_visited[succ] = true;
-                in_live[succ] = state;
-                work.push_back(succ);
+            std::uint64_t* succ_in = &in_init[succ * words];
+            if (!visited[succ]) {
+                visited[succ] = 1;
+                std::memcpy(succ_in, state.data(), words * sizeof(std::uint64_t));
+                push_work(succ);
             } else {
                 bool changed = false;
-                for (std::size_t s = 0; s < num_slots; ++s) {
-                    const std::uint8_t next = in_live[succ][s] | state[s];
-                    if (next != in_live[succ][s]) {
-                        in_live[succ][s] = next;
+                for (std::size_t w = 0; w < words; ++w) {
+                    const std::uint64_t next = succ_in[w] & state[w];
+                    if (next != succ_in[w]) {
+                        succ_in[w] = next;
                         changed = true;
                     }
                 }
-                if (changed) work.push_back(succ);
+                if (changed) push_work(succ);
             }
         }
     }
 
     for (Index b = 0; b < num_blocks; ++b) {
-        if (!live_visited[b]) continue;
-        std::vector<std::uint8_t> state = in_live[b];
+        if (!visited[b]) continue;
+        std::memcpy(state.data(), &in_init[b * words], words * sizeof(std::uint64_t));
+        for (Index pc = blocks[b].begin; pc < blocks[b].end; ++pc) {
+            const Instruction& inst = fn.code[pc];
+            if (inst.op != Op::Drop) {
+                for (Index a : inst.args) {
+                    if (!test_bit(state.data(), a)) {
+                        return make_error("V3", fi, fn.name, pc, inst.pos,
+                                          "read of potentially uninitialized slot %" + std::to_string(a));
+                    }
+                }
+            }
+            if (inst.dst != none) set_bit(state.data(), inst.dst);
+        }
+    }
+
+    if (fn.owners.empty()) return std::nullopt;
+
+    // Rule V4: forward may-hold-value (union on merge) using the shared ownership-transfer table.
+    std::vector<std::uint64_t> in_live(num_blocks * words, 0);
+    for (Index s = 0; s < fn.parameters; ++s) {
+        if (owner_mask[s]) set_bit(in_live.data(), s);
+    }
+
+    std::fill(visited.begin(), visited.end(), 0);
+    std::fill(in_work.begin(), in_work.end(), 0);
+    head = tail = 0;
+    visited[0] = 1;
+    push_work(0);
+    while (head != tail) {
+        const Index b = ring[head];
+        if (++head == ring.size()) head = 0;
+        in_work[b] = 0;
+        std::memcpy(state.data(), &in_live[b * words], words * sizeof(std::uint64_t));
         for (Index pc = blocks[b].begin; pc < blocks[b].end; ++pc) {
             const Instruction& inst = fn.code[pc];
             for (std::size_t k = 0; k < inst.args.size(); ++k) {
                 if (arg_transfers_ownership(m, fn, inst, k)) {
-                    state[inst.args[k]] = 0;
+                    clear_bit(state.data(), inst.args[k]);
+                }
+            }
+            if (inst.dst != none && owner_mask[inst.dst]) {
+                set_bit(state.data(), inst.dst);
+            }
+        }
+        for (Index succ : blocks[b].succs) {
+            std::uint64_t* succ_in = &in_live[succ * words];
+            if (!visited[succ]) {
+                visited[succ] = 1;
+                std::memcpy(succ_in, state.data(), words * sizeof(std::uint64_t));
+                push_work(succ);
+            } else {
+                bool changed = false;
+                for (std::size_t w = 0; w < words; ++w) {
+                    const std::uint64_t next = succ_in[w] | state[w];
+                    if (next != succ_in[w]) {
+                        succ_in[w] = next;
+                        changed = true;
+                    }
+                }
+                if (changed) push_work(succ);
+            }
+        }
+    }
+
+    for (Index b = 0; b < num_blocks; ++b) {
+        if (!visited[b]) continue;
+        std::memcpy(state.data(), &in_live[b * words], words * sizeof(std::uint64_t));
+        for (Index pc = blocks[b].begin; pc < blocks[b].end; ++pc) {
+            const Instruction& inst = fn.code[pc];
+            for (std::size_t k = 0; k < inst.args.size(); ++k) {
+                if (arg_transfers_ownership(m, fn, inst, k)) {
+                    clear_bit(state.data(), inst.args[k]);
                 }
             }
             if (inst.op == Op::Return || inst.op == Op::CancelReturn) {
                 for (Index owner : fn.owners) {
-                    if (state[owner]) {
+                    if (test_bit(state.data(), owner)) {
                         return make_error("V4", fi, fn.name, pc, inst.pos,
                                           "owning slot %" + std::to_string(owner) + " still holds a value at return");
                     }
                 }
             }
             if (inst.dst != none && owner_mask[inst.dst]) {
-                state[inst.dst] = 1;
+                set_bit(state.data(), inst.dst);
             }
         }
     }
@@ -1320,37 +1414,238 @@ std::optional<VerificationError> verify_fn_dataflow_v3_v4(const Module& m, Index
     return std::nullopt;
 }
 
+#ifdef SALUS_MIR_VERIFY_TEST_INJECT
+[[noreturn]] void throw_injected_module_violation(const Module& module, Index target_fi) {
+    Module mutated = module;
+    if (target_fi < mutated.functions.size()) {
+        Function& tf = mutated.functions[target_fi];
+        const Position p = tf.code.empty() ? tf.pos : tf.code.front().pos;
+        Instruction bad{};
+        bad.op = Op::Jump;
+        bad.pos = p;
+        bad.target = tf.code.size() + 1;
+        if (tf.code.empty()) tf.code.push_back(bad);
+        else tf.code[0] = bad;
+        if (const auto err = verify(mutated)) {
+            throw VerificationFailure{*err, mutated.sources};
+        }
+    }
+    throw VerificationFailure{make_error("V1", none, "<module>", none, {}, "injected MIR verification failure"),
+                              module.sources};
+}
+
+void maybe_inject_lowering_violation(const Module& module, bool is_repl_cell) {
+    const char* raw = std::getenv("SALUS_TEST_INJECT_MIR_VIOLATION");
+    if (!raw || !*raw) return;
+    const std::string_view spec(raw);
+    if (spec == "entry_run") return;
+    static std::atomic<std::size_t> call_count{0};
+    const std::size_t call_id = call_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    const Index default_fn = module.entry < module.functions.size() ? module.entry : 0;
+
+    if (spec == "always") {
+        throw_injected_module_violation(module, default_fn);
+    }
+    if (spec == "repl_cell") {
+        if (is_repl_cell && !module.functions.empty()) {
+            throw_injected_module_violation(module, 0);
+        }
+        return;
+    }
+    if (spec.starts_with("nth:")) {
+        const std::string_view num = spec.substr(4);
+        std::size_t target = 0;
+        for (char c : num) {
+            if (c < '0' || c > '9') return;
+            target = target * 10 + static_cast<std::size_t>(c - '0');
+        }
+        if (target > 0 && call_id == target) {
+            throw_injected_module_violation(module, default_fn);
+        }
+        return;
+    }
+    if (spec.starts_with("fn:")) {
+        const std::string_view target_name = spec.substr(3);
+        for (Index fi = 0; fi < module.functions.size(); ++fi) {
+            if (module.functions[fi].name == target_name) {
+                throw_injected_module_violation(module, fi);
+            }
+        }
+    }
+}
+
+void maybe_inject_entry_violation(const Module& module) {
+    const char* raw = std::getenv("SALUS_TEST_INJECT_MIR_VIOLATION");
+    if (!raw || std::string_view(raw) != "entry_run") return;
+    const Index fi = module.entry;
+    const std::string fn_name = fi < module.functions.size() ? module.functions[fi].name : "<module>";
+    const Position pos = fi < module.functions.size() ? module.functions[fi].pos : Position{};
+    throw VerificationFailure{make_error("V_ENTRY", fi, fn_name, none, pos, "injected entry verification failure"),
+                              module.sources};
+}
+#endif
+
 } // namespace
+
+std::string format_verification_failure(const VerificationFailure& failure, std::string_view resolved_file) {
+    const VerificationError& err = failure.error;
+    std::string file;
+    if (!resolved_file.empty()) {
+        file = std::string(resolved_file);
+    } else if (err.pos.file < failure.sources.size() && !failure.sources[err.pos.file].empty()) {
+        file = failure.sources[err.pos.file];
+    } else {
+        file = "<mir>";
+    }
+    std::string out = "salus: internal compiler error: MIR verification failed [";
+    out += err.rule.empty() ? "V?" : err.rule;
+    out += "] in fn '";
+    out += err.function_name.empty() ? "<module>" : err.function_name;
+    out += '\'';
+    if (err.pc != none) {
+        out += " (pc ";
+        out += std::to_string(err.pc);
+        out += ')';
+    }
+    out += " at ";
+    out += file;
+    out += ':';
+    out += std::to_string(err.pos.line);
+    out += ':';
+    out += std::to_string(err.pos.column);
+    out += ": ";
+    out += err.message;
+    return out;
+}
 
 std::optional<VerificationError> verify(const Module& module) {
     if (const auto err = verify_module_shapes(module)) return err;
+    std::vector<std::uint8_t> owner_mask;
     for (Index fi = 0; fi < module.functions.size(); ++fi) {
         const Function& fn = module.functions[fi];
-        if (const auto err = verify_fn_v1_v2_v5(module, fi, fn)) return err;
-        if (const auto err = verify_fn_dataflow_v3_v4(module, fi, fn)) return err;
+        if (const auto err = verify_fn_v1_v2_v5(module, fi, fn, owner_mask)) return err;
+        if (const auto err = verify_fn_dataflow_v3_v4(module, fi, fn, owner_mask)) return err;
     }
     return std::nullopt;
 }
 
-void observe_verify(const Module& module) {
-    const auto err = verify(module);
-    if (const char* stats_path = std::getenv("SALUS_MIR_VERIFY_STATS"); stats_path && *stats_path) {
-        std::ofstream stats(stats_path, std::ios::app);
-        if (stats) {
-            stats << (err ? "VIOLATION" : "OK") << " functions=" << module.functions.size()
-                  << " repl=" << (module.repl_binding_outputs.empty() ? 0 : 1) << '\n';
+std::optional<VerificationError> verify_entry(const Module& module) {
+    if (module.entry >= module.functions.size()) {
+        return make_error("V_ENTRY", module.entry, "<module>", none, {},
+                          "module entry function index out of range");
+    }
+    const Function& entry = module.functions[module.entry];
+    if (entry.parameters != 0) {
+        return make_error("V_ENTRY", module.entry, entry.name, none, entry.pos,
+                          "entry function must not take parameters");
+    }
+    if (entry.parameters > entry.slots.size()) {
+        return make_error("V_ENTRY", module.entry, entry.name, none, entry.pos,
+                          "entry function parameter count exceeds slot table size");
+    }
+    if (module.result_main) {
+        if (!is_result_void_shape(module, entry.result)) {
+            return make_error("V_ENTRY", module.entry, entry.name, none, entry.pos,
+                              "result_main=true requires entry function returning Result<void>");
+        }
+    } else if (entry.result != Type::Unit && entry.result != Type::I32) {
+        return make_error("V_ENTRY", module.entry, entry.name, none, entry.pos,
+                          "entry function result type disagrees with result_main=false");
+    }
+    return std::nullopt;
+}
+
+std::optional<VerificationError> verify_condition_entry(const Module& module, std::size_t expected_args) {
+    if (module.entry >= module.functions.size()) {
+        return make_error("V_ENTRY", module.entry, "<predicate>", none, {},
+                          "breakpoint condition entry index out of range");
+    }
+    const Function& entry = module.functions[module.entry];
+    if (module.result_main) {
+        return make_error("V_ENTRY", module.entry, entry.name, none, entry.pos,
+                          "breakpoint condition cannot use result_main");
+    }
+    if (entry.parameters != expected_args) {
+        return make_error("V_ENTRY", module.entry, entry.name, none, entry.pos,
+                          "breakpoint condition parameter count disagrees with captured inputs");
+    }
+    if (entry.parameters > entry.slots.size()) {
+        return make_error("V_ENTRY", module.entry, entry.name, none, entry.pos,
+                          "breakpoint condition parameter count exceeds slot table size");
+    }
+    if (entry.result != Type::Bool) {
+        return make_error("V_ENTRY", module.entry, entry.name, none, entry.pos,
+                          "breakpoint condition must return Bool");
+    }
+    return std::nullopt;
+}
+
+std::optional<VerificationError> verify_repl_entry(const Module& module, bool cell) {
+    if (cell) {
+        if (module.functions.empty()) {
+            return make_error("V_ENTRY", none, "<cell>", none, {},
+                              "native REPL cell module has no entry function");
+        }
+        if (module.result_main) {
+            return make_error("V_ENTRY", 0, module.functions[0].name, none, module.functions[0].pos,
+                              "native REPL cell cannot use result_main");
+        }
+        if (module.entry != none && module.entry != 0) {
+            return make_error("V_ENTRY", module.entry, "<cell>", none, {},
+                              "native REPL cell module has unexpected entry index");
+        }
+        if (module.functions[0].parameters > module.functions[0].slots.size()) {
+            return make_error("V_ENTRY", 0, module.functions[0].name, none, module.functions[0].pos,
+                              "native REPL cell parameter count exceeds slot table size");
+        }
+        return std::nullopt;
+    }
+    if (module.entry != none) {
+        if (const auto err = verify_entry(module)) return err;
+    } else if (module.result_main) {
+        return make_error("V_ENTRY", none, "<module>", none, {},
+                          "result_main=true requires a valid entry function");
+    }
+    for (Index fi = 0; fi < module.functions.size(); ++fi) {
+        const Function& fn = module.functions[fi];
+        if (fn.parameters > fn.slots.size()) {
+            return make_error("V_ENTRY", fi, fn.name, none, fn.pos,
+                              "native REPL function parameter count exceeds slot table size");
         }
     }
-    if (!err) return;
-    std::string entry = "VIOLATION rule=" + err->rule + " fn=" + err->function_name +
-                        " pc=" + std::to_string(err->pc) + " line=" + std::to_string(err->pos.line) +
-                        " col=" + std::to_string(err->pos.column) + " msg=" + err->message + '\n';
-    if (const char* log_path = std::getenv("SALUS_MIR_VERIFY_LOG"); log_path && *log_path) {
-        std::ofstream log(log_path, std::ios::app);
-        if (log) log << entry;
-        return;
+    return std::nullopt;
+}
+
+void verify_or_throw(const Module& module, bool is_repl_cell) {
+#ifdef SALUS_MIR_VERIFY_TEST_INJECT
+    maybe_inject_lowering_violation(module, is_repl_cell);
+#else
+    (void)is_repl_cell;
+#endif
+    if (const auto err = verify(module)) {
+        throw VerificationFailure{*err, module.sources};
     }
-    std::cerr << entry;
+}
+
+void verify_entry_or_throw(const Module& module) {
+#ifdef SALUS_MIR_VERIFY_TEST_INJECT
+    maybe_inject_entry_violation(module);
+#endif
+    if (const auto err = verify_entry(module)) {
+        throw VerificationFailure{*err, module.sources};
+    }
+}
+
+void verify_condition_entry_or_throw(const Module& module, std::size_t expected_args) {
+    if (const auto err = verify_condition_entry(module, expected_args)) {
+        throw VerificationFailure{*err, module.sources};
+    }
+}
+
+void verify_repl_entry_or_throw(const Module& module, bool cell) {
+    if (const auto err = verify_repl_entry(module, cell)) {
+        throw VerificationFailure{*err, module.sources};
+    }
 }
 
 } // namespace salus::mir
