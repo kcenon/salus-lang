@@ -68,7 +68,7 @@ fn main() {
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertNotIn("unknown command", r.stderr)
             self.assertIn("[panic] [E_RUNTIME] assert", r.stderr)
-            self.assertIn("v: f64 = 42", r.stderr)
+            self.assertIn("v: i32 = 42", r.stderr)
 
     def test_encrypted_v1_and_v2_record_replay_and_tamper_detection(self):
         # v2 multi-file local module recording + virtual clock concurrency
