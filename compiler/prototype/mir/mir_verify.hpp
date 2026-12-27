@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace salus::mir {
 
@@ -259,10 +261,38 @@ struct VerificationError {
     std::string message;
 };
 
+/// Dedicated internal compiler error raised when MIR verification rejects a lowered or entry module.
+/// Intentionally does not inherit from `std::exception` so generic catch handlers cannot swallow it.
+struct VerificationFailure {
+    VerificationError error;
+    std::vector<std::string> sources;
+};
+
+/// Formats `failure` as a single-line internal compiler error naming rule, function, and source location.
+std::string format_verification_failure(const VerificationFailure& failure, std::string_view resolved_file = {});
+
 /// Verifies `module` against rules V1..V5 and returns the first violation, or `std::nullopt` if valid.
 std::optional<VerificationError> verify(const Module& module);
 
-/// Observe-only hook for Step 1 (#606): verifies `module` and logs any violation without altering execution.
-void observe_verify(const Module& module);
+/// Re-verifies execution/codegen entry invariants (`entry`, 0 params, and `result_main` agreement).
+std::optional<VerificationError> verify_entry(const Module& module);
+
+/// Re-verifies debugger breakpoint condition entry invariants.
+std::optional<VerificationError> verify_condition_entry(const Module& module, std::size_t expected_args);
+
+/// Re-verifies native REPL LLVM emission entry invariants.
+std::optional<VerificationError> verify_repl_entry(const Module& module, bool cell);
+
+/// Enforces `verify(module)` and throws `VerificationFailure` on the first violation.
+void verify_or_throw(const Module& module, bool is_repl_cell = false);
+
+/// Enforces `verify_entry(module)` and throws `VerificationFailure` on violation.
+void verify_entry_or_throw(const Module& module);
+
+/// Enforces `verify_condition_entry(module, expected_args)` and throws `VerificationFailure` on violation.
+void verify_condition_entry_or_throw(const Module& module, std::size_t expected_args);
+
+/// Enforces `verify_repl_entry(module, cell)` and throws `VerificationFailure` on violation.
+void verify_repl_entry_or_throw(const Module& module, bool cell);
 
 } // namespace salus::mir

@@ -3,6 +3,7 @@
 #include "analysis.hpp"
 #include "cli_file.hpp"
 #include "mir.hpp"
+#include "mir_verify.hpp"
 #include "schedule_path.hpp"
 
 #include <exception>
@@ -152,9 +153,17 @@ private:
 
 mir::Module lower_linked(const Program& program, const std::vector<modules::File>& files, bool debug,
                          std::optional<char> safety_class) {
-    auto module = mir::lower(program, debug, safety_class);
-    if (files.size() > 1) for (const auto& file : files) module.sources.push_back(file.path);
-    return module;
+    try {
+        auto module = mir::lower(program, debug, safety_class);
+        if (files.size() > 1) for (const auto& file : files) module.sources.push_back(file.path);
+        return module;
+    } catch (mir::VerificationFailure& failure) {
+        if (failure.sources.empty()) {
+            failure.sources.reserve(files.size());
+            for (const auto& file : files) failure.sources.push_back(file.path);
+        }
+        throw;
+    }
 }
 
 void check_replay_sources(const replay::Recording& r, const std::vector<modules::File>& files) {

@@ -4,6 +4,7 @@
 #include "cli_subcommands.hpp"
 #include "editor_text.hpp"
 #include "mir.hpp"
+#include "mir_verify.hpp"
 #include "modules.hpp"
 #include "project.hpp"
 
@@ -1118,6 +1119,7 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
                     if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
                 }
                 module->entry = current_mir_index; // 최상위 비중립 함수의 MIR 인덱스를 유지한다.
+                module->result_main = detail::is_main_result(analysis.signatures.at(&fn).result);
             }
             const auto t0 = std::chrono::steady_clock::now();
             exercise(test, analysis, module ? &*module : nullptr, sel, driver, input, files);
@@ -1345,6 +1347,13 @@ Report run_tests_core(const Options& opts, const char* driver, bool emit_stdout)
         }
         std::vector<modules::File> files;
         try { run_file(target, opts, input, driver, report, matched, files); }
+        catch (mir::VerificationFailure& failure) {
+            if (failure.sources.empty()) {
+                for (const auto& f : files) failure.sources.push_back(f.path);
+                if (failure.sources.empty()) failure.sources.push_back(target.entry);
+            }
+            throw;
+        }
         catch (const Diagnostic& d) {
             report.errors.emplace_back(modules::path_of(files, d, target.entry), d);
             report.exit_code = std::max(1, report.exit_code);

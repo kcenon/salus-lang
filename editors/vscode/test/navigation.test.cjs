@@ -400,9 +400,9 @@ test("named LSP inspection retries only the old compiler's exact argument refusa
   const source = "module live; import ward.never; fn local() { let answer = 42; }";
   const at = { position: { line: 0, character: source.indexOf("answer") } };
   await ls.open(source);
-  assert.equal((await ls.ask("hover", at)).contents.value, "let answer: f64");
+  assert.equal((await ls.ask("hover", at)).contents.value, "let answer: i32");
   assert.equal(fs.readFileSync(log, "utf8"), "3\n2\n");
-  assert.equal((await ls.ask("hover", at)).contents.value, "let answer: f64");
+  assert.equal((await ls.ask("hover", at)).contents.value, "let answer: i32");
   assert.equal(fs.readFileSync(log, "utf8"), "3\n2\n2\n");
   install("salus: PRIVATE-SENTINEL runtime failure");
   assert.equal(await ls.ask("hover", at), null);

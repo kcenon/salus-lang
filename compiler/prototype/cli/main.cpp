@@ -14,6 +14,7 @@
 //   3  설정된 한계에서 검사하지 않은 분기가 남은 채 스케줄 탐색이 멈춤
 
 #include "mir.hpp"
+#include "mir_verify.hpp"
 #include "analysis.hpp"
 #include "cli_file.hpp"
 #include "cli_lsp.hpp"
@@ -881,6 +882,10 @@ int compile(const std::string& path, const std::string& source, const Command& c
     } catch (const salus::Diagnostic& diagnostic) {
         std::cout.flush(); // 런타임 오류 전에 출력된 내용은 오류보다 앞에 남는다.
         report(salus::modules::path_of(files, diagnostic, path), diagnostic);
+    } catch (const salus::mir::VerificationFailure& failure) {
+        std::cout.flush();
+        const auto& resolved = (failure.error.pos.file < files.size()) ? files[failure.error.pos.file].path : path;
+        std::cerr << salus::mir::format_verification_failure(failure, resolved) << '\n';
     } catch (const std::exception& error) {
         std::cout.flush();
         std::cerr << "salus: internal error: " << error.what() << '\n';
@@ -1008,18 +1013,24 @@ int project_command(const std::string& path, const char* driver, bool verify,
     }
 
     std::optional<salus::mir::Module> entry_mir;
-    if (binary_path || project.runtime_backend == "kcenon") {
-        try {
-            auto mod = salus::mir::lower(entry_program, entry_analysis, false, false, std::nullopt);
-            if (entry_files.size() > 1) {
-                for (const auto& file : entry_files) mod.sources.push_back(file.path);
-            }
-            entry_mir = std::move(mod);
-        } catch (const salus::Diagnostic&) {
-            entry_mir.reset();
-        } catch (const std::exception&) {
-            entry_mir.reset();
+    try {
+        auto mod = salus::mir::lower(entry_program, entry_analysis, false, false, std::nullopt);
+        if (entry_files.size() > 1) {
+            for (const auto& file : entry_files) mod.sources.push_back(file.path);
         }
+        entry_mir = std::move(mod);
+    } catch (const salus::Diagnostic& diagnostic) {
+        report(salus::modules::path_of(entry_files, diagnostic, project.entry), diagnostic);
+        return exit_diagnosed;
+    } catch (salus::mir::VerificationFailure& failure) {
+        if (failure.sources.empty()) {
+            for (const auto& file : entry_files) failure.sources.push_back(file.path);
+            if (failure.sources.empty()) failure.sources.push_back(project.entry);
+        }
+        throw;
+    } catch (const std::exception& error) {
+        std::cerr << "salus: " << error.what() << '\n';
+        return exit_usage;
     }
 
     std::error_code norm_ec;
@@ -2203,6 +2214,10 @@ int main(int argc, char** argv) try {
 } catch (const salus::project::LoadError& error) {
     report(error.file, error.diagnostic);
     return error.status;
+} catch (const salus::mir::VerificationFailure& failure) {
+    std::cout.flush();
+    std::cerr << salus::mir::format_verification_failure(failure) << '\n';
+    return exit_diagnosed;
 } catch (const std::exception& error) {
     std::cerr << "salus: " << error.what() << '\n';
     return exit_usage;

@@ -1272,17 +1272,19 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
         }
         bin_size = bin_bytes->size();
         bin_digest = salus::replay::source_digest(*bin_bytes);
-        if (req.entry_mir) {
-            backend_opts.kcenon_adapters = resolved_adapters;
-            try {
-                prov = cli_sub::collect_provenance_report(
-                    req.manifest_path, req.manifest.entry, req.entry_files, *req.entry_mir, *bin_bytes,
-                    backend_opts, "", req.driver, req.verify_reproducible, true, false, entry_display);
-                out.reproducible = prov->reproducible;
-            } catch (const std::exception& e) {
-                error_out = std::string("failed to collect provenance for verification report: ") + e.what();
-                return false;
-            }
+        if (!req.entry_mir) {
+            error_out = "missing lowered MIR for verification report provenance";
+            return false;
+        }
+        backend_opts.kcenon_adapters = resolved_adapters;
+        try {
+            prov = cli_sub::collect_provenance_report(
+                req.manifest_path, req.manifest.entry, req.entry_files, *req.entry_mir, *bin_bytes,
+                backend_opts, "", req.driver, req.verify_reproducible, true, false, entry_display);
+            out.reproducible = prov->reproducible;
+        } catch (const std::exception& e) {
+            error_out = std::string("failed to collect provenance for verification report: ") + e.what();
+            return false;
         }
     }
 

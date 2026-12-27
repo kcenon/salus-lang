@@ -31,6 +31,7 @@
 #include "units.hpp"
 // reload_interface.hpp의 Function 선언은 AST 형식을 가리킨다.
 #include "mir.hpp"
+#include "mir_breakpoints.hpp"
 #include "mir_verify.hpp"
 #include "../fuzz/valid_programs.hpp"
 
@@ -4400,6 +4401,192 @@ void test_mir_verify() {
         table.check("mutation/single-instruction-harness",
                     "Deterministic single mutations catch V1/V2/V3/V4/V5 while ignoring +/- and int constant flips",
                     "true", got);
+    }
+
+    const auto entry_rule_of = [](auto&& fn) -> std::string {
+        try {
+            fn();
+            return "OK";
+        } catch (const VerificationFailure& failure) {
+            return failure.error.rule;
+        }
+    };
+
+    const Module unit_mod = lower(salus::parse(
+        "module u_entry_u;\n"
+        "fn helper(x: i32) { io::println(\"BAD\"); }\n"
+        "fn main() {}\n"));
+    const Module i32_mod = lower(salus::parse(
+        "module u_entry_i;\n"
+        "fn main() -> i32 { 0 }\n"));
+    const Module res_mod = lower(salus::parse(
+        "module u_entry_r;\n"
+        "struct S { x: i32; }\n"
+        "fn s_fn() -> S { S { x: 1 } }\n"
+        "fn main() -> Result<void> { Result::Ok(()) }\n"));
+
+    // 11. mir::run rejects invalid entry index, parameterized entry, and result_main mismatches before execution.
+    {
+        std::ostringstream out, audit;
+        const auto run_check = [&](Module m) {
+            return entry_rule_of([&] { (void)salus::mir::run(m, out, audit, nullptr, {}); });
+        };
+        Module m1 = unit_mod;
+        m1.entry = m1.functions.size();
+        Module m2 = unit_mod;
+        m2.entry = none;
+        Module m3 = unit_mod;
+        m3.entry = 0; // helper(x: i32)
+        Module m4 = unit_mod;
+        m4.result_main = true;
+        Module m5 = i32_mod;
+        m5.result_main = true;
+        Module m6 = res_mod;
+        m6.result_main = false;
+        Module m7 = res_mod;
+        m7.entry = 0; // s_fn() -> S
+        m7.result_main = true;
+
+        const std::string got = run_check(m1) + "|" + run_check(m2) + "|" + run_check(m3) + "|" +
+                                run_check(m4) + "|" + run_check(m5) + "|" + run_check(m6) + "|" +
+                                run_check(m7) + "|out=" + (out.str().empty() ? "empty" : out.str());
+        table.check("entry/mir-run-reject",
+                    "mir::run rejects out-of-range entry, param entry, and result_main mismatches prior to execution",
+                    "V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|out=empty", got);
+    }
+
+    // 12. mir::emit_llvm rejects the same entry/result_main violations before emitting IR.
+    {
+        std::ostringstream ir;
+        const auto emit_check = [&](Module m) {
+            return entry_rule_of([&] {
+                salus::mir::emit_llvm(m, "entry_test.sal", ir, false, salus::RunOptions{}, false);
+            });
+        };
+        Module m1 = unit_mod;
+        m1.entry = m1.functions.size();
+        Module m2 = unit_mod;
+        m2.entry = none;
+        Module m3 = unit_mod;
+        m3.entry = 0;
+        Module m4 = unit_mod;
+        m4.result_main = true;
+        Module m5 = i32_mod;
+        m5.result_main = true;
+        Module m6 = res_mod;
+        m6.result_main = false;
+        Module m7 = res_mod;
+        m7.entry = 0;
+        m7.result_main = true;
+
+        const std::string got = emit_check(m1) + "|" + emit_check(m2) + "|" + emit_check(m3) + "|" +
+                                emit_check(m4) + "|" + emit_check(m5) + "|" + emit_check(m6) + "|" +
+                                emit_check(m7) + "|ir=" + (ir.str().empty() ? "empty" : "nonempty");
+        table.check("entry/emit-llvm-reject",
+                    "emit_llvm rejects invalid entry index, param entry, and result_main mismatches prior to IR emission",
+                    "V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|ir=empty", got);
+    }
+
+    // 13. Breakpoint condition entry validation and live Machine::test_condition rejection.
+    {
+        const Module cond_mod = lower(salus::parse(
+            "module u_cond;\n"
+            "fn pred(x: i32) -> bool { io::println(\"COND\"); x > 0 }\n"
+            "fn ret_i32(x: i32) -> i32 { x }\n"
+            "fn main() {}\n"));
+        Module good_pred = cond_mod;
+        good_pred.entry = 0;
+        Module bad_oor = good_pred;
+        bad_oor.entry = bad_oor.functions.size();
+        Module bad_res_main = good_pred;
+        bad_res_main.result_main = true;
+        Module bad_non_bool = cond_mod;
+        bad_non_bool.entry = 1; // ret_i32
+
+        const auto cond_rule = [](const Module& m, std::size_t argc) -> std::string {
+            const auto err = verify_condition_entry(m, argc);
+            return err ? err->rule : "OK";
+        };
+
+        struct ProbeDebugger final : salus::mir::Debugger {
+            const DebugPredicate& pred;
+            explicit ProbeDebugger(const DebugPredicate& p) : pred(p) {}
+            std::uint64_t task_started() override { return 1; }
+            void task_finished(std::uint64_t) noexcept override {}
+            void site(const DebugSite&, const DebugStack&, const DebugEvaluate& evaluate) override {
+                (void)evaluate(pred);
+            }
+            void panic(const DebugSite&, const char*, bool, const DebugStack&) override {}
+            void data_change(const DebugSite&, std::int32_t, std::int32_t, std::int32_t, const DebugStack&) override {}
+        };
+
+        const Module dbg_prog = lower(salus::parse(
+            "module u_dbg_site;\n"
+            "fn main() {\n"
+            "    let x: i32 = 7;\n"
+            "    io::println(x);\n"
+            "}\n"), true);
+        std::ostringstream dbg_out, dbg_audit;
+        const auto run_pred = [&](DebugPredicate p) {
+            return entry_rule_of([&] {
+                ProbeDebugger dbg(p);
+                (void)salus::mir::run(dbg_prog, dbg_out, dbg_audit, nullptr, {}, &dbg);
+            });
+        };
+        const std::string got = cond_rule(good_pred, 1) + "|" + cond_rule(bad_oor, 1) + "|" +
+                                cond_rule(bad_res_main, 1) + "|" + cond_rule(good_pred, 2) + "|" +
+                                cond_rule(bad_non_bool, 1) + "|" +
+                                run_pred(DebugPredicate{good_pred, {0, 0}}) + "|" +
+                                run_pred(DebugPredicate{bad_non_bool, {0}}) + "|out=" +
+                                (dbg_out.str().empty() ? "empty" : dbg_out.str());
+        table.check("entry/condition-reject",
+                    "verify_condition_entry and Machine::test_condition reject invalid breakpoint predicates",
+                    "OK|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|out=empty", got);
+    }
+
+    // 14. emit_repl_llvm / verify_repl_entry rejects malformed REPL modules and cells.
+    {
+        Module empty_mod{};
+        Module res_cell = i32_mod;
+        res_cell.result_main = true;
+        Module oor_mod = i32_mod;
+        oor_mod.entry = oor_mod.functions.size();
+        Module f64_entry = lower(salus::parse(
+            "module u_repl_f64;\n"
+            "fn f() -> f64 { 1.0 }\n"
+            "fn main() {}\n"));
+        f64_entry.entry = 0;
+
+        std::ostringstream ir;
+        const auto repl_check = [&](const Module& m, bool cell) {
+            return entry_rule_of([&] { salus::mir::emit_repl_llvm(m, ir, false, cell); });
+        };
+        const std::string got = repl_check(empty_mod, true) + "|" + repl_check(res_cell, true) + "|" +
+                                repl_check(oor_mod, false) + "|" + repl_check(f64_entry, false) + "|ir=" +
+                                (ir.str().empty() ? "empty" : "nonempty");
+        table.check("entry/repl-reject",
+                    "emit_repl_llvm rejects empty cell modules, result_main cells, and bad REPL entries",
+                    "V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|ir=empty", got);
+    }
+
+    // 15. ICE formatting includes rule, function, pc, source location, and message.
+    {
+        const VerificationFailure f{
+            VerificationError{"V1", 0, "main", 3, Position{12, 5, 0}, "Jump target out of range"},
+            {"demo.sal"},
+        };
+        const std::string msg1 = format_verification_failure(f);
+        const VerificationFailure f_no_pc{
+            VerificationError{"V_ENTRY", 1, "helper", none, Position{2, 1, 0}, "entry function must not take parameters"},
+            {"demo.sal"},
+        };
+        const std::string msg2 = format_verification_failure(f_no_pc, "override.sal");
+        const std::string want =
+            "salus: internal compiler error: MIR verification failed [V1] in fn 'main' (pc 3) at demo.sal:12:5: Jump target out of range|"
+            "salus: internal compiler error: MIR verification failed [V_ENTRY] in fn 'helper' at override.sal:2:1: entry function must not take parameters";
+        table.check("ice/format",
+                    "format_verification_failure emits single-line ICE with rule, function, and location",
+                    want, msg1 + "|" + msg2);
     }
 }
 
