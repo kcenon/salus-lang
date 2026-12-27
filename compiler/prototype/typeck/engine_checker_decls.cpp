@@ -165,7 +165,7 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
             check_effects(&checked);
             for (const auto* category : {&checked.output, &checked.input, &checked.tasks, &checked.live_io, &checked.cell_writes, &checked.ffi})
                 for (const Function* fn : *category)
-                    if (!fn->local && !fn->parameter_default)
+                    if ((!fn->local || fn->name.starts_with('~')) && !fn->parameter_default)
                         analysis_.effectful_functions.emplace(fn->pos.file, fn->name);
         }
         if (effects) {

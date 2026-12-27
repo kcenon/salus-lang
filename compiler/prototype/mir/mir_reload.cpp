@@ -48,7 +48,8 @@ CodeRevision::CodeRevision(const Module& module, std::unique_ptr<Module> storage
     : owned(std::move(storage)), code(module), id(number), hash(std::move(digest)), rules(code) {
     for (const auto text : texts) columns.emplace_back(text);
     for (Index i = 0; i < code.functions.size(); ++i)
-        if (!code.functions[i].block_local)
+        if (!code.functions[i].block_local ||
+            (code.functions[i].method_specialization && code.functions[i].name.starts_with('~')))
             functions.emplace(std::pair{code.functions[i].pos.file, code.functions[i].name}, i);
     for (const auto& function : program.functions)
         if (function.is_async) asynchronous.emplace(function.pos.file, function.name);
