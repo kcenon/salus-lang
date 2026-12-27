@@ -76,8 +76,8 @@ salus check --library units.sal         # Check a library module without main()
 ## Choosing an Execution Mode
 
 ```sh
-salus run app.sal                       # AST interpreter
-salus run --engine mir app.sal          # MIR interpreter
+salus run app.sal                       # MIR interpreter (default)
+salus run --engine ast app.sal          # AST interpreter
 salus run --input data.txt app.sal      # Read from file instead of stdin
 salus run --trace-tasks app.sal         # Log task schedule events to stderr
 salus run --trace-result app.sal        # Log main() return value to stderr
@@ -91,7 +91,7 @@ You can override the compiler used for native builds with the `SALUS_CLANGXX` en
 Mark a zero-argument function with `#[test]` to define a test. Both synchronous and asynchronous functions are supported. Returning normally passes; panicking on an assertion or contract fails. A file containing only tests does not need a `main` function.
 
 ```sh
-salus test examples/logic.sal                                   # Run on AST
+salus test examples/logic.sal                                   # Run on MIR (default)
 salus test --engines=both examples/logic.sal                    # Cross-check AST, MIR, and native
 salus test --list examples/logic.sal                            # List test names and locations
 salus test --filter zero_groups_skip_division examples/logic.sal

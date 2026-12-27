@@ -1470,7 +1470,7 @@ class EngineParity(unittest.TestCase):
         return src, exe
 
     def execute(self, engine, src, exe, order=None, stdin=b"", merged=False, native_env=None):
-        argv = {"ast": [BINARY, "run"], "mir": [BINARY, "run", "--engine", "mir"], "native": [exe]}[engine]
+        argv = {"ast": [BINARY, "run", "--engine", "ast"], "mir": [BINARY, "run", "--engine", "mir"], "native": [exe]}[engine]
         argv = argv + (["--schedule", order] if order else []) + ([] if engine == "native" else [src])
         return self.call(argv, stdin, merged, env=(native_env if engine == "native" else None))
 

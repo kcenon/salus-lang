@@ -76,8 +76,8 @@ salus check --library units.sal         # main이 없는 모듈을 검사한다
 ## 실행 방식 고르기
 
 ```sh
-salus run app.sal                       # AST 인터프리터
-salus run --engine mir app.sal          # MIR 인터프리터
+salus run app.sal                       # MIR 인터프리터 (기본값)
+salus run --engine ast app.sal          # AST 인터프리터
 salus run --input data.txt app.sal      # 표준 입력 대신 파일을 읽힌다
 salus run --trace-tasks app.sal         # 태스크 스케줄 이벤트를 표준 오류에 쓴다
 salus run --trace-result app.sal        # main의 반환값을 표준 오류에 쓴다
@@ -91,7 +91,7 @@ salus build -o app app.sal && ./app
 테스트는 인자가 없는 함수에 `#[test]` 어트리뷰트를 붙여 작성합니다. 동기·비동기 함수 모두 지원합니다. 정상 반환하면 통과하고, `assert`나 계약 위반으로 패닉이 발생하면 실패합니다. 테스트만 포함된 파일에는 `main` 함수가 없어도 됩니다.
 
 ```sh
-salus test examples/logic.sal                                   # AST에서 실행
+salus test examples/logic.sal                                   # MIR에서 실행 (기본값)
 salus test --engines=both examples/logic.sal                    # AST·MIR·네이티브 대조
 salus test --list examples/logic.sal                            # 이름과 위치만 본다
 salus test --filter zero_groups_skip_division examples/logic.sal

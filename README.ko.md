@@ -92,7 +92,7 @@ $ salus build --release
 | 툴체인 계층 | 주요 명령 · 구성 요소 | 아키텍처 역할 |
 |---|---|---|
 | **정적 검증 계층** | `salus check`, `salus fmt`, `salus lsp`, `salus trace` | 소유권·NLL borrow, UCUM 단위, `Point3<Lps/Ras>`, `Phi<T>`, 요구사항·`[CL-*]` 추적 검증 |
-| **3-엔진 실행 구조** | `salus run` (AST), `--engine mir` (MIR VM), `salus build` (LLVM) | 빠른 편집·DAP 디버깅/리플레이·보안 강화 AOT 빌드 전반에서 동일한 정적·런타임 의미론 보장 |
+| **3-엔진 실행 구조** | `salus run` (MIR VM), `--engine ast` (AST), `salus build` (LLVM) | 빠른 편집·DAP 디버깅/리플레이·보안 강화 AOT 빌드 전반에서 동일한 정적·런타임 의미론 보장 |
 | **런타임 경계** | `stdlib/salus/` (24개 모듈), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | 예외 없는 flat C ABI(`9`종 헤더)를 통한 TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, 감사 로그, 암호 연산 |
 
 ## 3. 언어 차원의 의료 안전장치 5가지

@@ -120,7 +120,7 @@ Supported units (31 curated atoms + unitless `1`): `ug` (`mcg`), `mg`, `g`, `kg`
 | Goal | Command |
 |---|---|
 | Type-check only | `salus check app.sal` · `--max-errors 50` · `--library` (module without `main`) |
-| Run | `salus run app.sal` · `--engine mir` · `--input file` |
+| Run | `salus run app.sal` · `--engine ast` · `--input file` |
 | Build executable | `salus build -o app app.sal` |
 | Test | `salus test app.sal` · `--engines=both` · `--filter name` · `--verifies ID` |
 | Requirements traceability | `salus trace app.sal` · `--requirements ids.txt` · `--impact commit..commit` |

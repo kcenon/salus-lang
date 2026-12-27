@@ -1534,7 +1534,7 @@ fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
                  "unknown, incomplete or repeated option '--debug-sources'"),
                 (["--explore-schedules", "--fingerprint", "--debug-sources"],
                  "unknown, incomplete or repeated option '--debug-sources'"),
-                (["--explore-schedules", "--fingerprint", "--debug-sources", "1", "--trace-mir"],
+                (["--engine", "ast", "--explore-schedules", "--fingerprint", "--debug-sources", "1", "--trace-mir"],
                  "--trace-mir requires a MIR backend")):
             with self.subTest(args=args):
                 refused = invoke("run", *args, self.source)
@@ -1843,7 +1843,7 @@ fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
         self.assertEqual(legacy.returncode, 0)
         self.assertEqual(subprocess.run([parent / "solo"], capture_output=True, text=True, timeout=10).stderr,
                          single.stderr)
-        self.assertEqual(invoke("run", "--trace-mir", app).returncode, 2)  # AST 실행기는 이전과 같이 거부한다.
+        self.assertEqual(invoke("run", "--engine", "ast", "--trace-mir", app).returncode, 2)  # AST 실행기는 이전과 같이 거부한다.
 
     # 줄바꿈·탭이 든 디렉터리와, 파일 시스템이 허용하면 UTF-8이 아닌 이름도 한 줄의 유효한 JSON으로 쓴다.
     @unittest.skipUnless(os.name == "posix", "POSIX directory names")
@@ -9499,7 +9499,7 @@ async fn main() {
         mir_record, ast_record = root / "mir.salrec", root / "ast.salrec"
         first = self.recorded("run", "--record", mir_record, "--engine", "mir", "--trace-mir", "--input", fixture, app)
         self.assertEqual((first.returncode, first.stdout, first.stderr), (0, baseline.stdout, baseline.stderr))
-        self.assertEqual(self.recorded("run", "--record", ast_record, "--input", fixture, app).returncode, 0)
+        self.assertEqual(self.recorded("run", "--engine", "ast", "--record", ast_record, "--input", fixture, app).returncode, 0)
         for record, engine in ((mir_record, []), (ast_record, ["--engine", "mir"])):
             again = self.recorded("replay", record, *engine, "--trace-mir", "--input", fixture)
             self.assertEqual((again.returncode, again.stdout, again.stderr), (0, baseline.stdout, baseline.stderr))
@@ -9637,7 +9637,7 @@ async fn main() {
         # --info는 소스·입력 없이도 같은 메타데이터만 보여 준다. 경로와 모듈 이름은 없다.
         shutil.rmtree(app.parent)
         info = self.recorded("replay", actual, "--info", state=state)
-        self.assertEqual(json.loads(info.stdout), {"version": 2, "engine": "ast", "input": "embedded", "events": 1,
+        self.assertEqual(json.loads(info.stdout), {"version": 2, "engine": "mir", "input": "embedded", "events": 1,
                                                    "sources": 4, "debugger": False})
 
     # ----- 저장한 v2 기록의 읽기 전용 디버거 재생(replay --debug) -----------------------------------------

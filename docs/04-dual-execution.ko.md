@@ -6,14 +6,14 @@
 
 ## 4.1 전체 구조
 
-현재 프로토타입에서 `salus run`은 AST 참조 실행 엔진을, `salus run --engine mir`는 MIR 인터프리터를 선택합니다. `salus build -o`는 LLVM을 거쳐 네이티브 실행 파일을 생성합니다. 세 명령 모두 `.salproj`의 `entry`를 사용할 수 있으며, `salus verify`는 지정된 범위의 테스트별 출력·감사·반환값 또는 패닉을 3개 실행 엔진에서 대조합니다. 아래 구조도는 제품 단계의 디버그·배포 모드를 설명합니다. [프로젝트 사용법](usage.ko.md#salproj로-프로그램과-검증-자료-공유하기) · [G2가 고정한 관측 지점](prereg/g2-coverage.ko.md)
+현재 프로토타입에서 `salus run`은 기본적으로 MIR 인터프리터를, `salus run --engine ast`는 AST 참조 실행 엔진을 선택합니다. `salus build -o`는 LLVM을 거쳐 네이티브 실행 파일을 생성합니다. 세 명령 모두 `.salproj`의 `entry`를 사용할 수 있으며, `salus verify`는 지정된 범위의 테스트별 출력·감사·반환값 또는 패닉을 3개 실행 엔진에서 대조합니다. 아래 구조도는 제품 단계의 디버그·배포 모드를 설명합니다. [프로젝트 사용법](usage.ko.md#salproj로-프로그램과-검증-자료-공유하기) · [G2가 고정한 관측 지점](prereg/g2-coverage.ko.md)
 
 ![이중 실행 파이프라인 및 교차 검증](images/diagrams/dual-execution-pipeline.ko.svg)
 
 | 단계 · 실행 모드 | 주요 구성 요소 | 검증 및 런타임 역할 |
 |---|---|---|
 | 공통 프론트엔드 | 렉서 → 파서 → 의미 분석(소유권·NLL borrow·단위·LPS/RAS·PHI) → HIR → 검증된 MIR | 두 실행 엔진이 동일한 정적 검증 의미론에서 출발하도록 보장 [CL-62] |
-| 인터프리터 모드 | `salus run`, `salus run --engine mir`, `salus repl`, `salus debug`, `salus replay` | DAP 중단점, 함수 본문 핫 리로드, `--explore-schedules`, `constexpr fn`, 혼합 실행 FFI |
+| 인터프리터 모드 | `salus run`, `salus run --engine ast`, `salus repl`, `salus debug`, `salus replay` | DAP 중단점, 함수 본문 핫 리로드, `--explore-schedules`, `constexpr fn`, 혼합 실행 FFI |
 | 네이티브 컴파일 모드 | `salus build --release` (MIR 최적화 → LLVM IR → 기계어 + `libsalus_rt.a`) | 디버그 정보·트레이스 훅 미생성 [CL-01], PIE/ASLR/CFI 보안 강화(hardening), CPU 워커 풀, 릴리스 서명 |
 | 교차 검증·재생 루프 | `salus test --engines=both`, `--record` / `replay`, M1 UCUM·HU 오라클 | AST·MIR·네이티브 간 출력, 감사 기록, 종료 코드, 패닉 위치의 완전 일치 검증 |
 
@@ -30,7 +30,7 @@
 
 구조체의 소멸자 본문도 MIR 함수로 변환(lowering)합니다. 정상 종료에서는 두 실행 엔진이 MIR의 해제 명령을 실행합니다. 패닉이 발생하면 인터프리터는 호출 프레임을 거슬러 올라가며 살아 있는 소유자들을 해제하고, 네이티브 코드는 같은 소유 슬롯을 정리하는 LLVM 예외 처리 블록을 거쳐 최초 진단을 보고합니다. [가드 실행과 추적](usage.ko.md#구조체의-소유권과-해제-순서-확인하기)
 
-비동기 함수의 호출 스택과 자식 태스크가 받은 인자도 대기 지점을 넘어 유지됩니다. MIR 실행 엔진은 자식마다 새 MIR 프레임을 만들고, LLVM 빌드는 자식의 인자 타입에 맞는 진입 함수를 생성합니다. 두 실행 엔진과 기본 AST 실행 엔진은 동일한 협력형 스케줄러의 준비 큐와 채널 FIFO를 사용합니다. 프로토타입은 실행을 시작한 MIR·네이티브 태스크마다 호스트 스레드 하나에 스택을 보존합니다. 스케줄러가 선택한 태스크 하나만 Salus 코드를 실행하며, 채널과 원자적 셀의 저장소는 프로그램이 종료될 때 회수합니다. [채널의 두 수신 경로 실측](prereg/g2-coverage.ko.md#같은-실행-파일에서-채널의-두-수신-경로-대조)
+비동기 함수의 호출 스택과 자식 태스크가 받은 인자도 대기 지점을 넘어 유지됩니다. MIR 실행 엔진은 자식마다 새 MIR 프레임을 만들고, LLVM 빌드는 자식의 인자 타입에 맞는 진입 함수를 생성합니다. 두 실행 엔진과 AST 참조 실행 엔진은 동일한 협력형 스케줄러의 준비 큐와 채널 FIFO를 사용합니다. 프로토타입은 실행을 시작한 MIR·네이티브 태스크마다 호스트 스레드 하나에 스택을 보존합니다. 스케줄러가 선택한 태스크 하나만 Salus 코드를 실행하며, 채널과 원자적 셀의 저장소는 프로그램이 종료될 때 회수합니다. [채널의 두 수신 경로 실측](prereg/g2-coverage.ko.md#같은-실행-파일에서-채널의-두-수신-경로-대조)
 
 기한이 지나면 스케줄러는 태스크가 대기 중인 연산을 깨웁니다. 두 백엔드는 MIR에 기록된 취소 경로를 따라 해당 범위의 소유 값을 정상 해제합니다. 기한을 설정한 범위는 자식의 해제가 끝나면 `false`를 반환하고, 더 바깥 범위에 속한 취소는 호출자에게 전달됩니다. 해제 중 assertion이 실패하면 그 실패가 최초 패닉이 됩니다. [CL-39] `AtomicI32`의 읽기·쓰기는 같은 스케줄러에서 C++의 `memory_order_seq_cst`로 실행합니다. [취소와 원자 연산 실측](prereg/g2-coverage.ko.md#가상-시간과-원자-연산까지-포함한-16건-실측)
 
@@ -66,7 +66,7 @@ AST·MIR과 네이티브 참조 모드는 CPU job을 하나씩 실행합니다. 
 
 ### 4.4.2 혼합 실행(mixed mode)
 
-> **시제품 기능 경계 (Pre-Alpha)**: 아래 v1 혼합 실행 목표와 달리, 현재 시제품의 AST 및 MIR 인터프리터는 동적 `extern "C"` 디스패치를 수행하지 않습니다. `salus run`(AST 또는 `--engine mir`)에서 `extern "C"` 함수를 호출하면 인자를 평가한 뒤 `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` 진단과 함께 fail-closed 종료합니다. FFI 기반 `stdlib/salus/` 모듈 8종(`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`)은 `salus build`를 사용해야 하며, 나머지 16종(순수 9종 + `crypto`·`json`·`tui` 포함 내장·`LiveIo` 7종)은 전체 24개 표준 라이브러리 모듈 중 3개 실행 엔진 모두에서 동일하게 실행됩니다.
+> **시제품 기능 경계 (Pre-Alpha)**: 아래 v1 혼합 실행 목표와 달리, 현재 시제품의 AST 및 MIR 인터프리터는 동적 `extern "C"` 디스패치를 수행하지 않습니다. `salus run`(MIR 또는 `--engine ast`)에서 `extern "C"` 함수를 호출하면 인자를 평가한 뒤 `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` 진단과 함께 fail-closed 종료합니다. FFI 기반 `stdlib/salus/` 모듈 8종(`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`)은 `salus build`를 사용해야 하며, 나머지 16종(순수 9종 + `crypto`·`json`·`tui` 포함 내장·`LiveIo` 7종)은 전체 24개 표준 라이브러리 모듈 중 3개 실행 엔진 모두에서 동일하게 실행됩니다.
 
 - 표준 라이브러리 중 무거운 부분은 미리 컴파일한 네이티브 모듈로 배포합니다. 코덱, 암호, `med.render`, 선형대수가 여기에 해당하며, 인터프리터는 FFI로 이들을 호출합니다.
 - 덕분에 인터프리터에서도 볼륨 렌더링과 JPEG 2000 디코딩은 네이티브 속도로 동작합니다. 느린 구간은 **지금 수정하고 있는 사용자 코드**뿐입니다.

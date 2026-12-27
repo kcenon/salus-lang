@@ -98,7 +98,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 
 ### E_MIR — MIR lowering 미지원 구문
 
-`check`와 AST 실행은 통과하지만 `run --engine mir`, `build`, `debug`가 해당 구문을 아직 MIR lowering하지 못하는 경우입니다. AST 인터프리터(`salus run`)를 사용하거나, 지적된 위치의 구문을 지원하는 형태로 수정해야 합니다.
+`check`와 AST 실행은 통과하지만 `run`, `build`, `debug`가 해당 구문을 아직 MIR lowering하지 못하는 경우입니다. AST 인터프리터(`salus run --engine ast`)를 사용하거나, 지적된 위치의 구문을 지원하는 형태로 수정해야 합니다.
 
 ### E_PROFILE — 안전 등급 프로파일 규칙 위반
 

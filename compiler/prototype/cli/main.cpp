@@ -145,14 +145,14 @@ constexpr std::string_view usage_text =
     "         default indent is 4 spaces; --indent-width accepts 1 to 16\n"
     "  repl   open a checked interactive session; type :help to list commands\n"
     "         --engine native compiles a scalar module graph on macOS/Linux; :reload replaces function bodies between calls\n"
-    "  test   run #[test] functions (default ast); both compares AST, MIR and native outcomes\n"
+    "  test   run #[test] functions (default mir); both compares AST, MIR and native outcomes\n"
     "         list or filter tests by name and verification ID; default path is the current directory\n"
     "         --project FILE.salproj runs only the given entry or checks source/directory with the project's module root\n"
     "  trace  check static implementation and test links, optionally against a requirements list\n"
     "         --impact compares committed Salus functions and lists linked IDs and tests to rerun\n"
     "  run    verify FILE, then execute its main function\n"
-    "         ast (default) supports the whole prototype. mir supports string interpolation, RAS/LPS geometry,\n"
-    "         channels, virtual timeouts and SeqCst atomics\n"
+    "         mir (default) executes checked MIR (the same engine used by debug and replay); ast selects the AST\n"
+    "         interpreter; native builds and runs a temporary executable via LLVM\n"
     "         --schedule receiver-first (default), sender-first, deadline-first, store-first or load-first\n"
     "         --explore-schedules searches task choices and prints a JSON report (exit 3 on a bound)\n"
     "         --max-schedules N (default 256) and --schedule-depth N (default 8) bound this search\n"
@@ -1969,7 +1969,7 @@ int main(int argc, char** argv) try {
                 }
             }
         }
-        settings.action = command == "run"     ? Action::RunAst
+        settings.action = command == "run"     ? Action::RunMir
                           : command == "build" ? Action::Build
                           : command == "debug" ? Action::Debug
                                                : Action::EmitLlvm;

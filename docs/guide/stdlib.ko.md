@@ -58,7 +58,7 @@ Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모
 
 | 구분 | 모듈 수 | 대상 모듈 | AST / MIR 인터프리터 동작 |
 |---|---|---|---|
-| **3-엔진 지원 (순수 Salus + 내장 런타임·`LiveIo`)** | **16종** | **순수 Salus (9종)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `math`, `path`, `strings`, `workflow`<br>**내장 런타임 / `LiveIo` (7종)**: `cli`, `crypto`, `env`, `fs`, `json`, `net`, `tui` | AST(`salus run`), MIR VM(`salus run --engine mir`), LLVM 네이티브(`salus build`)에서 모두 동일하게 실행됩니다. `salus.crypto`와 `salus.json` 내장 훅은 컴파일러·네이티브 런타임(`Monocypher`·`SHA-256`, 단일 패스 네이티브 JSON 파서)에서 직접 동작합니다. |
+| **3-엔진 지원 (순수 Salus + 내장 런타임·`LiveIo`)** | **16종** | **순수 Salus (9종)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `math`, `path`, `strings`, `workflow`<br>**내장 런타임 / `LiveIo` (7종)**: `cli`, `crypto`, `env`, `fs`, `json`, `net`, `tui` | MIR VM(`salus run`), AST(`salus run --engine ast`), LLVM 네이티브(`salus build`)에서 모두 동일하게 실행됩니다. `salus.crypto`와 `salus.json` 내장 훅은 컴파일러·네이티브 런타임(`Monocypher`·`SHA-256`, 단일 패스 네이티브 JSON 파서)에서 직접 동작합니다. |
 | **네이티브 FFI (`extern "C"`) 기반** | **8종** | `audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls` | `salus build`(독립 C99 shim 또는 `--backend kcenon`)가 필요합니다. AST/MIR 인터프리터에서 `extern "C"` 함수를 호출하면 인자를 평가한 뒤 `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` 진단으로 fail-closed 종료합니다. 단 `framing`(`mllp_wrap_str`/`mllp_unwrap_str`)과 `http`(`parse_body_framed`/`parse_header`/`format_response`)의 순수 Salus 헬퍼는 3개 엔진에서 모두 동작합니다. |
 
 ## 더 읽을거리
