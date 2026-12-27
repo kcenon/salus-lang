@@ -14,9 +14,20 @@
 namespace salus::mir {
 namespace {
 
-VerificationError make_error(std::string rule, Index fn_idx, const std::string& fn_name, Index pc,
-                             Position pos, std::string msg) {
-    return VerificationError{std::move(rule), fn_idx, fn_name, pc, pos, std::move(msg)};
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((noinline))
+#endif
+VerificationError make_error(std::string_view rule, Index fn_idx, const std::string& fn_name, Index pc,
+                             Position pos, std::string_view msg) {
+    return VerificationError{std::string(rule), fn_idx, fn_name, pc, pos, std::string(msg)};
+}
+
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((noinline))
+#endif
+std::optional<VerificationError> fail_rule(const char* rule, Index fn_idx, const std::string& fn_name, Index pc,
+                                           Position pos, const char* msg) {
+    return make_error(rule, fn_idx, fn_name, pc, pos, msg);
 }
 
 bool valid_type_shape(const Module& m, Type t) noexcept {
@@ -222,14 +233,14 @@ std::optional<VerificationError> verify_fn_v1_v2_v5(const Module& m, Index fi, c
                           "function body does not end with a terminator instruction");
     }
 
-    auto v1 = [&](Index pc, const Instruction& inst, std::string msg) {
-        return make_error("V1", fi, fn.name, pc, inst.pos, std::move(msg));
+    const auto v1 = [&](Index pc, const Instruction& inst, const char* msg) {
+        return fail_rule("V1", fi, fn.name, pc, inst.pos, msg);
     };
-    auto v2 = [&](Index pc, const Instruction& inst, std::string msg) {
-        return make_error("V2", fi, fn.name, pc, inst.pos, std::move(msg));
+    const auto v2 = [&](Index pc, const Instruction& inst, const char* msg) {
+        return fail_rule("V2", fi, fn.name, pc, inst.pos, msg);
     };
-    auto v5 = [&](Index pc, const Instruction& inst, std::string msg) {
-        return make_error("V5", fi, fn.name, pc, inst.pos, std::move(msg));
+    const auto v5 = [&](Index pc, const Instruction& inst, const char* msg) {
+        return fail_rule("V5", fi, fn.name, pc, inst.pos, msg);
     };
 
     for (Index pc = 0; pc < fn.code.size(); ++pc) {
