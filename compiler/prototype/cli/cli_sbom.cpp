@@ -1798,15 +1798,34 @@ int coverage_matrix_command(int argc, char** argv) {
             return salus::mir::none;
         };
 
+        const auto pos_le = [](const salus::Position& a, const salus::Position& b) {
+            return a.line < b.line || (a.line == b.line && a.column <= b.column);
+        };
         std::vector<std::size_t> fn_branches(program.functions.size(), 0);
-        for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
-            const salus::mir::Index mi = mir_index_of(program.functions[fi]);
-            if (mi == salus::mir::none) continue;
+        std::size_t total_decisions = 0;
+        for (const auto& mfn : mod.functions) {
             std::size_t branches = 0;
-            for (const auto& ins : mod.functions[mi].code) {
+            for (const auto& ins : mfn.code) {
                 if (ins.op == salus::mir::Op::Branch) ++branches;
             }
-            fn_branches[fi] = branches;
+            total_decisions += branches;
+            if (branches == 0) continue;
+            std::optional<std::size_t> owner;
+            for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
+                const auto& fn = program.functions[fi];
+                if (fn.pos.file != mfn.pos.file) continue;
+                if (!mfn.block_local && fn.pos.line == mfn.pos.line && fn.pos.column == mfn.pos.column &&
+                    (mfn.name == fn.name || mfn.method_specialization)) {
+                    owner = fi;
+                    break;
+                }
+                if (mfn.block_local && pos_le(fn.pos, mfn.pos)) {
+                    if (!owner || pos_le(program.functions[*owner].pos, fn.pos)) {
+                        owner = fi;
+                    }
+                }
+            }
+            if (owner) fn_branches[*owner] += branches;
         }
 
         std::set<std::string> verified_ids;
@@ -1834,12 +1853,10 @@ int coverage_matrix_command(int argc, char** argv) {
         mod.entry = orig_entry;
         mod.result_main = orig_result_main;
 
-        std::size_t total_decisions = 0;
         std::cout << "{\"schema\":\"salus.coverage_matrix.v1\",\"functions\":[";
         for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
             const auto& fn = program.functions[fi];
             const std::size_t decisions = fn_branches[fi];
-            total_decisions += decisions;
             if (fi) std::cout << ',';
             std::cout << "{\"name\":" << json_escape(fn.name)
                       << ",\"is_test\":" << (fn.is_test ? "true" : "false");

@@ -119,16 +119,12 @@ fn extract_order_control_id(raw_hl7: str) -> str {
     match hl7::parse(raw_hl7) {
         Err(_) => "INVALID_HL7",
         Ok(msg) => {
-            match msg.patient_id_phi() {
-                None => return "MISSING_MRN",
-                Some(mrn) => {
-                    let mrn_raw: str = mrn.reveal("qual-kit-mrn-check");
-                    if text::byte_len(mrn_raw) == 0 {
-                        return "MISSING_MRN";
-                    }
-                    msg.control_id()
-                },
+            let mrn: Phi<str> = msg.patient_id_phi().unwrap_or(Phi::new(""));
+            let mrn_raw: str = mrn.reveal("qual-kit-mrn-check");
+            if text::byte_len(mrn_raw) == 0 {
+                return "MISSING_MRN";
             }
+            msg.control_id()
         },
     }
 }
