@@ -384,7 +384,7 @@ STAGE_INPUTS = {
     "g3b-reconcile-hu": (
         "tools/quarantine_cli.py",
         "tools/g3b_reconcile_walkthrough.py",
-        "compiler/prototype/cli/cli_sbom.cpp",
+        "compiler/prototype/cli/cli_evidence.cpp",
         "docs/safety-manual.md",
         "docs/prereg/g3b-decision-package.md",
         "docs/prereg/g3b-med-ops-formative.md",
