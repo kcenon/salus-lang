@@ -2895,6 +2895,8 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
     }
     const Type expected = !field && !indexed && e.text == "=" ? check_name(target, scope, false, nullptr, false) :
                                                                 check_expr(target, scope);
+    if (!field && !indexed && !binding)
+        fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
     if (!field && !indexed && !binding->is_mutable)
         fail(target.pos, "E_TYPE", "cannot assign to immutable binding `" + target.text + "`; declare it with `var`");
     if (in_contract_ && predicate_outer_->find(root.text) == binding)

@@ -1,4 +1,5 @@
 #include "mir.hpp"
+#include "mir_verify.hpp"
 #include "arc_storage.hpp"
 #include "vector_retain.hpp"
 #include "mir_reload.hpp"
@@ -1313,15 +1314,6 @@ private:
 
     // -- 소유권: 이동과 비우기 -------------------------------------
 
-    bool move_only(const Frame& frame, Index index) const {
-        return frame.image->owns(frame.function->slots.at(index));
-    }
-
-    static bool is_owner_slot(const Frame& frame, Index index) {
-        const auto& owners = frame.function->owners;
-        return std::find(owners.begin(), owners.end(), index) != owners.end();
-    }
-
     // 슬롯에서 값을 이동하고 슬롯을 비워 둔다.
     static Value take(Frame& frame, Index index) {
         if (index >= frame.slots.size()) {
@@ -1330,12 +1322,13 @@ private:
         return std::exchange(frame.slots[index], Value{});
     }
 
-    // 이동 전용 값은 이동하고, 그 밖의 값은 복사한다.
-    Value transfer(Frame& frame, Index index) {
-        if (move_only(frame, index)) {
-            return take(frame, index);
+    // 이동 전용 값은 공유 소유권 이전 표에 따라 이동하거나 빌린다.
+    Value operand(Frame& frame, const Instruction& inst, std::size_t arg_index,
+                  const Function* indirect_callee = nullptr) {
+        if (salus::mir::arg_transfers_ownership(*frame.image, *frame.function, inst, arg_index, indirect_callee)) {
+            return take(frame, inst.args.at(arg_index));
         }
-        return slot(frame, index);
+        return slot(frame, inst.args.at(arg_index));
     }
 
     // 각 정리 단계를 순서대로 한 번씩 실행한다. 기존 되감기 밖에서 처음 발생한
@@ -2194,7 +2187,7 @@ private:
         object->created = inst.pos;
         object->children.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
-            object->children.push_back(transfer(frame, inst.args[i]));
+            object->children.push_back(operand(frame, inst, i));
         }
         store(frame, inst.dst, std::move(object));
     }
@@ -2264,14 +2257,14 @@ private:
             fail("bounds", inst.pos, "array index out of bounds");
         }
         if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
-            Value value = transfer(frame, inst.args.at(2));
+            Value value = operand(frame, inst, 2);
             hit("mir.bind", inst.pos);
             drop_value(std::exchange((*object)->children.at(static_cast<std::size_t>(index)), std::move(value)));
             return;
         }
         const auto& src = as<ArrayHandle>(receiver);
         const auto length = static_cast<std::size_t>(shape.length);
-        Value value = transfer(frame, inst.args.at(2));
+        Value value = operand(frame, inst, 2);
         hit("mir.bind", inst.pos);
         if (inst.dst == inst.args[0] && src.use_count() == 1 && src->elements.size() == length) {
             src->elements.at(static_cast<std::size_t>(index)) = std::move(value);
@@ -2405,8 +2398,7 @@ void Machine::step() {
     case Op::Copy:
     case Op::Bind:
         if (inst.op == Op::Bind) hit("mir.bind", inst.pos);
-        store(frame, inst.dst,
-              is_owner_slot(frame, inst.dst) ? transfer(frame, inst.args.at(0)) : slot(frame, inst.args.at(0)));
+        store(frame, inst.dst, operand(frame, inst, 0));
         break;
     case Op::Unary:
         store(frame, inst.dst, unary(inst, arg(frame, inst, 0)));
@@ -2587,7 +2579,7 @@ void Machine::step() {
             hit("panic.index", inst.pos);
             fail("index", inst.pos, "slice index out of bounds");
         }
-        Value val = transfer(frame, inst.args.at(2));
+        Value val = operand(frame, inst, 2);
         hit("mir.bind", inst.pos);
         const std::size_t pos_idx = static_cast<std::size_t>(s.offset) + static_cast<std::size_t>(idx);
         if (s.object) {
@@ -2602,7 +2594,8 @@ void Machine::step() {
         make_struct(frame, inst);
         break;
     case Op::ArcWrap: case Op::ArcClone: {
-        const auto& input = as<ObjectHandle>(arg(frame, inst, 0));
+        Value input_val = operand(frame, inst, 0);
+        const auto& input = as<ObjectHandle>(input_val);
         auto handle = std::make_shared<Object>();
         handle->origin = frame.image;
         handle->retained = frame.retained;
@@ -2610,7 +2603,6 @@ void Machine::step() {
         handle->created = inst.pos;
         if (inst.op == Op::ArcWrap) {
             handle->arc = std::make_shared<ArcStorage<ObjectHandle>>(input);
-            frame.slots.at(inst.args.front()) = Value{};
         } else {
             handle->arc = input->arc;
             handle->arc->retain();
@@ -2657,7 +2649,9 @@ void Machine::step() {
         // 확장이 성공하기 전에는 원래 프레임의 원소를 비우지 않는다.
         try { entries.push_back(arg(frame, inst, 1)); }
         catch (const std::bad_alloc&) { growth_failed(); }
-        if (frame.image->owns(frame.function->slots.at(inst.args[1]))) take(frame, inst.args[1]);
+        if (salus::mir::arg_transfers_ownership(*frame.image, *frame.function, inst, 1)) {
+            take(frame, inst.args[1]);
+        }
         break;
     }
     case Op::VecSet: {
@@ -2669,7 +2663,7 @@ void Machine::step() {
             hit("panic.index", inst.pos);
             fail("index", inst.pos, std::string(vector_index_error));
         }
-        Value value = transfer(frame, inst.args.at(2));
+        Value value = operand(frame, inst, 2);
         hit("mir.bind", inst.pos);
         drop_value(std::exchange(entries[static_cast<std::size_t>(index)], std::move(value)));
         break;
@@ -2713,14 +2707,14 @@ void Machine::step() {
         break;
     case Op::StoreField: {
         Object& object = struct_operand(frame, inst);
-        Value value = transfer(frame, inst.args.at(1));
+        Value value = operand(frame, inst, 1);
         hit("mir.bind", inst.pos);
         drop_value(std::exchange(object.children[inst.target], std::move(value)));
         break;
     }
     case Op::Drop:
         // 각 슬롯의 값을 해제하기 직전에 그 슬롯을 비운다.
-        cleanup(inst.args.size(), [&](std::size_t i) { drop_value(take(frame, inst.args[i])); });
+        cleanup(inst.args.size(), [&](std::size_t i) { drop_value(operand(frame, inst, i)); });
         break;
     case Op::ChannelNew: {
         if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
@@ -2770,13 +2764,13 @@ void Machine::step() {
         break;
     case Op::CellWrite: {
         Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
-        Value next = transfer(frame, inst.args.at(1));
+        Value next = operand(frame, inst, 1);
         drop_value(std::exchange(*cell, std::move(next)));
         break;
     }
     case Op::CellSwap: {
         Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
-        Value next = transfer(frame, inst.args.at(1));
+        Value next = operand(frame, inst, 1);
         Value old = std::exchange(*cell, std::move(next));
         store(frame, inst.dst, std::move(old));
         break;
@@ -2882,7 +2876,7 @@ void Machine::step() {
         const Type target_t = frame.function->slots.at(inst.args.front());
         if (target_t.kind == Type::Struct) {
             ObjectHandle dst = as<ObjectHandle>(arg(frame, inst, 0));
-            Value next = transfer(frame, inst.args.at(1));
+            Value next = operand(frame, inst, 1);
             hit("mir.bind", inst.pos);
             ObjectHandle src = std::exchange(std::get<ObjectHandle>(next), nullptr);
             if (dst && src) {
@@ -2897,7 +2891,7 @@ void Machine::step() {
             }
         } else {
             Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
-            Value next = transfer(frame, inst.args.at(1));
+            Value next = operand(frame, inst, 1);
             hit("mir.bind", inst.pos);
             drop_value(std::exchange(*cell, std::move(next)));
         }
@@ -2908,7 +2902,7 @@ void Machine::step() {
         break;
     }
     case Op::MutexNew: {
-        Value payload = transfer(frame, inst.args.at(0));
+        Value payload = operand(frame, inst, 0);
         auto state = std::make_shared<salus::MutexState<Value>>();
         state->payload = std::move(payload);
         auto handle = std::make_shared<Object>();
@@ -2921,7 +2915,7 @@ void Machine::step() {
         break;
     }
     case Op::RwLockNew: {
-        Value payload = transfer(frame, inst.args.at(0));
+        Value payload = operand(frame, inst, 0);
         auto state = std::make_shared<salus::RwLockState<Value>>();
         state->payload = std::move(payload);
         auto handle = std::make_shared<Object>();
@@ -2971,7 +2965,7 @@ void Machine::step() {
         const Type err_type = res_shape.variants.at(1).at(1);
         const bool is_into = inst.op == Op::MutexIntoInner || inst.op == Op::RwLockIntoInner;
         Value consumed_lock;
-        if (is_into) consumed_lock = take(frame, inst.args.at(0));
+        if (is_into) consumed_lock = operand(frame, inst, 0);
         const ObjectHandle& lock_obj =
             is_into ? as<ObjectHandle>(consumed_lock) : as<ObjectHandle>(arg(frame, inst, 0));
         salus::LockStatus st = salus::LockStatus::Ok;
@@ -3046,14 +3040,14 @@ void Machine::step() {
     case Op::GuardSet: {
         const auto& guard = as<ObjectHandle>(arg(frame, inst, 0));
         auto* res = static_cast<VmGuardResource*>(guard->sync_resource.get());
-        Value next = transfer(frame, inst.args.at(1));
+        Value next = operand(frame, inst, 1);
         drop_value(res->swap_payload(std::move(next)));
         break;
     }
     case Op::GuardReplace: {
         const auto& guard = as<ObjectHandle>(arg(frame, inst, 0));
         auto* res = static_cast<VmGuardResource*>(guard->sync_resource.get());
-        Value next = transfer(frame, inst.args.at(1));
+        Value next = operand(frame, inst, 1);
         store(frame, inst.dst, res->swap_payload(std::move(next)));
         break;
     }
@@ -3111,7 +3105,7 @@ void Machine::step() {
         const Index fail_idx = inst.secondary_target;
         const Index dst = inst.dst;
         std::vector<Value> child_args;
-        for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(transfer(frame, inst.args[i]));
+        for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(operand(frame, inst, i));
         struct SuperviseArgsGuard {
             Machine& vm;
             std::vector<Value>& args;
@@ -3205,11 +3199,8 @@ void Machine::step() {
         frame.pc = next;
         push_frame(*frame.image, inst.target, inst.dst, inst.local_closure_call ? frame.retained : nullptr);
         Frame& callee_frame = frames_.back();
-        const bool has_owners = !callee.owners.empty();
         for (std::size_t i = 0; i < inst.args.size(); ++i) {
-            const bool transfer_owner =
-                has_owners && std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
-            callee_frame.slots[i] = transfer_owner ? transfer(frame, inst.args[i]) : slot(frame, inst.args[i]);
+            callee_frame.slots[i] = operand(frame, inst, i);
         }
         return;
     }
@@ -3233,11 +3224,8 @@ void Machine::step() {
         push_frame(callee_image, fn_ref.function, inst.dst, fn_ref.retained);
         Frame& caller_frame = frames_[frames_.size() - 2];
         Frame& callee_frame = frames_.back();
-        const bool has_owners = !callee.owners.empty();
         for (std::size_t i = 0; i < callee.parameters; ++i) {
-            const bool transfer_owner =
-                has_owners && std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
-            callee_frame.slots[i] = transfer_owner ? transfer(caller_frame, inst.args[1 + i]) : slot(caller_frame, inst.args[1 + i]);
+            callee_frame.slots[i] = operand(caller_frame, inst, 1 + i, &callee);
         }
         return;
     }
@@ -3518,8 +3506,7 @@ void Machine::step() {
         // 취소된 호출은 빈 결과를 담는다. 호출자는 그 슬롯을 읽기 전에 토큰을
         // 검사한다. 정상적인 소유 결과는 호출자에게 이전된다.
         if (inst.op == Op::Return) hit("mir.return", inst.pos);
-        Value value = inst.args.empty() ? Value{}
-            : (frame.function->result_borrowed ? slot(frame, inst.args[0]) : transfer(frame, inst.args[0]));
+        Value value = inst.args.empty() ? Value{} : operand(frame, inst, 0);
         const Index result_slot = frame.result_slot;
         pop_frame(); // `frame`을 무효화한다.
         if (frames_.empty()) {
@@ -3635,7 +3622,7 @@ coop::Routine<int> Machine::run_frames_async(std::size_t base) {
             switch (inst.op) {
             case Op::Send: {
                 const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
-                Value payload = transfer(frame, inst.args.at(1));
+                Value payload = operand(frame, inst, 1);
                 auto boxed = std::make_shared<Value>(std::move(payload));
                 try {
                     co_await session_->scheduler.send_payload(session_->channels.at(channel), {0, boxed}, inst.pos);
@@ -3767,7 +3754,7 @@ coop::Routine<int> Machine::run_frames_async(std::size_t base) {
                 std::vector<Value> captured;
                 captured.reserve(callee.parameters);
                 for (std::size_t i = 1; i <= callee.parameters; ++i) {
-                    captured.push_back(transfer(frame, inst.args[i]));
+                    captured.push_back(operand(frame, inst, i));
                 }
                 auto lease = debugger_ && debugger_->live
                     ? debugger_->live->retain_async(callee.pos.file, callee.name)
@@ -3834,7 +3821,7 @@ coop::Routine<int> Machine::run_frames_async(std::size_t base) {
                 const Index fail_idx = inst.secondary_target;
                 const Index dst = inst.dst;
                 std::vector<Value> child_args;
-                for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(transfer(frame, inst.args[i]));
+                for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(operand(frame, inst, i));
                 struct SuperviseArgsGuard {
                     Machine& vm;
                     std::vector<Value>& args;

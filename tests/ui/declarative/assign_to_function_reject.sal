@@ -1,0 +1,7 @@
+module assign_fn_reject;
+
+fn main() -> i32 {
+    var s: i32 = 0;
+    main = s + 1; // expect-error: E_TYPE
+    s
+}

@@ -115,6 +115,7 @@ salus_add_compiler_layer(salus_typeck_obj
 salus_add_compiler_layer(salus_mir_obj
   mir/mir_lower.cpp
   mir/mir_vm.cpp
+  mir/mir_verify.cpp
   mir/mir_breakpoints.cpp
   mir/reload_interface.cpp
   mir/mir_reload.cpp

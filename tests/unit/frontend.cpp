@@ -31,6 +31,7 @@
 #include "units.hpp"
 // reload_interface.hpp의 Function 선언은 AST 형식을 가리킨다.
 #include "mir.hpp"
+#include "mir_verify.hpp"
 #include "../fuzz/valid_programs.hpp"
 
 #include <algorithm>
@@ -3849,6 +3850,559 @@ void test_local_int_float_inference() {
     }
 }
 
+void test_mir_verify() {
+    Table table("mir_verify", "compiler/prototype/mir/{mir_verify.hpp,mir_verify.cpp}");
+    using namespace salus::mir;
+
+    const auto mk_instr = [](Op op, Index dst = none, std::vector<Index> args = {},
+                             Index target = 0, std::int64_t integer = 0, std::string text = {}) {
+        Instruction ins{};
+        ins.op = op;
+        ins.dst = dst;
+        ins.args = std::move(args);
+        ins.target = target;
+        ins.integer = integer;
+        ins.text = std::move(text);
+        return ins;
+    };
+    const auto mk_ref = [](Module& m, Type elem, bool is_mut) {
+        RefShape r{};
+        r.element = elem;
+        r.is_mut = is_mut;
+        const Index id = m.refs.size();
+        m.refs.push_back(r);
+        return Type{Type::Ref, id};
+    };
+    const auto mk_slice = [](Module& m, Type elem, bool is_mut) {
+        SliceShape s{};
+        s.element = elem;
+        s.is_mut = is_mut;
+        const Index id = m.slices.size();
+        m.slices.push_back(s);
+        return Type{Type::Slice, id};
+    };
+    const auto mk_array = [](Module& m, Type elem, std::int64_t length) {
+        ArrayShape a{};
+        a.element = elem;
+        a.length = length;
+        const Index id = m.arrays.size();
+        m.arrays.push_back(a);
+        return Type{Type::Array, id};
+    };
+    const auto mk_owned_struct = [](Module& m, std::vector<Type> fields = {Type::I32},
+                                    std::optional<Type> vec_elem = std::nullopt) {
+        StructShape st{};
+        st.fields = std::move(fields);
+        if (vec_elem) {
+            st.vector_element = *vec_elem;
+            st.fields.clear();
+        } else {
+            st.is_arc = true;
+        }
+        const Index id = m.structures.size();
+        m.structures.push_back(std::move(st));
+        return Type{Type::Struct, id};
+    };
+    const auto single_fn_module = [](Function fn) {
+        Module m{};
+        m.entry = 0;
+        m.functions.push_back(std::move(fn));
+        return m;
+    };
+    const auto rule_of = [](const Module& m) -> std::string {
+        const auto err = verify(m);
+        return err ? err->rule : std::string("OK");
+    };
+
+    // 1. V1 structural checks: slot bounds, jump bounds, missing terminator, Call arity, MakeStruct variant/fields.
+    {
+        Function bad_slot{};
+        bad_slot.name = "bad_slot";
+        bad_slot.slots = {Type::I32};
+        bad_slot.code = {mk_instr(Op::Copy, 0, {99}), mk_instr(Op::Return)};
+
+        Function bad_jump{};
+        bad_jump.name = "bad_jump";
+        bad_jump.code = {mk_instr(Op::Jump, none, {}, 5)};
+
+        Function no_term{};
+        no_term.name = "no_term";
+        no_term.slots = {Type::I32};
+        no_term.code = {mk_instr(Op::Integer, 0)};
+
+        Module call_m{};
+        Function callee{};
+        callee.name = "callee";
+        callee.parameters = 1;
+        callee.slots = {Type::I32};
+        callee.code = {mk_instr(Op::Return)};
+        Function bad_call{};
+        bad_call.name = "bad_call";
+        bad_call.code = {mk_instr(Op::Call, none, {}, 1), mk_instr(Op::Return)};
+        call_m.entry = 0;
+        call_m.functions = {std::move(bad_call), std::move(callee)};
+
+        Module variant_m{};
+        StructShape enum_sh{};
+        enum_sh.variants = {{Type::I32}, {}};
+        variant_m.structures.push_back(enum_sh);
+        Function bad_enum{};
+        bad_enum.name = "bad_enum";
+        bad_enum.slots = {Type{Type::Struct, 0}, Type::I32};
+        bad_enum.code = {mk_instr(Op::MakeStruct, 0, {}, 0, 2), mk_instr(Op::Return)};
+        variant_m.entry = 0;
+        variant_m.functions.push_back(std::move(bad_enum));
+
+        const std::string got =
+            rule_of(single_fn_module(bad_slot)) + "|" + rule_of(single_fn_module(bad_jump)) + "|" +
+            rule_of(single_fn_module(no_term)) + "|" + rule_of(call_m) + "|" + rule_of(variant_m);
+        table.check("v1/structural-rejections",
+                    "V1 rejects out-of-range slot, bad jump target, missing terminator, Call arity, and bad variant tag",
+                    "V1|V1|V1|V1|V1", got);
+    }
+
+    // 2. V2 type checks: Branch, Binary, Scale, DurationFromSeconds, FloatMin, IntUnitConvert, Ref strengthening.
+    {
+        Function br{};
+        br.name = "br";
+        br.slots = {Type::I32};
+        br.code = {mk_instr(Op::Integer, 0),
+                   [&] { auto i = mk_instr(Op::Branch, none, {0}, 1); i.otherwise = 2; return i; }(),
+                   mk_instr(Op::Return), mk_instr(Op::Return)};
+
+        Function bin{};
+        bin.name = "bin";
+        bin.slots = {Type::I32, Type::F64, Type::I32};
+        bin.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Float, 1),
+                    mk_instr(Op::Binary, 2, {0, 1}, 0, 0, "+"), mk_instr(Op::Return)};
+
+        Function scale{};
+        scale.name = "scale";
+        scale.slots = {Type::I32, Type::I32};
+        scale.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Scale, 1, {0}), mk_instr(Op::Return)};
+
+        Function dur_bad{};
+        dur_bad.name = "dur_bad";
+        dur_bad.slots = {Type::F64, Type::F64};
+        dur_bad.code = {mk_instr(Op::Float, 0), mk_instr(Op::DurationFromSeconds, 1, {0}), mk_instr(Op::Return)};
+
+        Function fmin_bad_arity{};
+        fmin_bad_arity.name = "fmin_arity";
+        fmin_bad_arity.slots = {Type::F64, Type::F64};
+        fmin_bad_arity.code = {mk_instr(Op::Float, 0), mk_instr(Op::FloatMin, 1, {0}), mk_instr(Op::Return)};
+
+        Function fmin_bad_type{};
+        fmin_bad_type.name = "fmin_type";
+        fmin_bad_type.slots = {Type::I32, Type::F64, Type::F64};
+        fmin_bad_type.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Float, 1),
+                              mk_instr(Op::FloatMin, 2, {0, 1}), mk_instr(Op::Return)};
+
+        Function fmin_ok{};
+        fmin_ok.name = "fmin_ok";
+        fmin_ok.slots = {Type::F64, Type::F64, Type::F64};
+        fmin_ok.code = {mk_instr(Op::Float, 0), mk_instr(Op::Float, 1),
+                        mk_instr(Op::FloatMin, 2, {0, 1}), mk_instr(Op::Return)};
+
+        Function iuc_ok{};
+        iuc_ok.name = "iuc_ok";
+        iuc_ok.slots = {Type::I32, Type::I32, Type::Bool, Type::I32};
+        iuc_ok.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Integer, 1),
+                       mk_instr(Op::IntUnitConvertOk, 2, {0, 1}),
+                       mk_instr(Op::IntUnitConvertValue, 3, {0, 1}), mk_instr(Op::Return)};
+
+        Function iuc_bad_mode{};
+        iuc_bad_mode.name = "iuc_bad";
+        iuc_bad_mode.slots = {Type::I32, Type::F64, Type::Bool};
+        iuc_bad_mode.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Float, 1),
+                             mk_instr(Op::IntUnitConvertOk, 2, {0, 1}), mk_instr(Op::Return)};
+
+        Function parse_f32_ok{};
+        parse_f32_ok.name = "parse_f32_ok";
+        parse_f32_ok.slots = {Type::Text, Type::F32};
+        parse_f32_ok.code = {mk_instr(Op::String, 0), mk_instr(Op::TextParseIntValue, 1, {0}, 0, 5),
+                             mk_instr(Op::Return)};
+
+        Function parse_f32_bad{};
+        parse_f32_bad.name = "parse_f32_bad";
+        parse_f32_bad.slots = {Type::Text, Type::I32};
+        parse_f32_bad.code = {mk_instr(Op::String, 0), mk_instr(Op::TextParseIntValue, 1, {0}, 0, 5),
+                              mk_instr(Op::Return)};
+
+        Function widen_char_ok{};
+        widen_char_ok.name = "widen_char_ok";
+        widen_char_ok.slots = {Type::U8, Type::Char, Type::U32};
+        widen_char_ok.code = {mk_instr(Op::Integer, 0), mk_instr(Op::WidenUnsigned, 1, {0}),
+                              mk_instr(Op::WidenUnsigned, 2, {1}), mk_instr(Op::Return)};
+
+        Function widen_bad{};
+        widen_bad.name = "widen_bad";
+        widen_bad.slots = {Type::I32, Type::U8};
+        widen_bad.code = {mk_instr(Op::Integer, 0), mk_instr(Op::WidenUnsigned, 1, {0}), mk_instr(Op::Return)};
+
+        Module ref_str_m{};
+        const Type sh = mk_ref(ref_str_m, Type::I32, false);
+        const Type mu = mk_ref(ref_str_m, Type::I32, true);
+        Function ref_bad{};
+        ref_bad.name = "ref_bad";
+        ref_bad.parameters = 1;
+        ref_bad.slots = {sh, mu};
+        ref_bad.code = {mk_instr(Op::Copy, 1, {0}), mk_instr(Op::Return)};
+        ref_str_m.entry = 0;
+        ref_str_m.functions.push_back(std::move(ref_bad));
+
+        const std::string got =
+            rule_of(single_fn_module(br)) + "|" + rule_of(single_fn_module(bin)) + "|" +
+            rule_of(single_fn_module(scale)) + "|" + rule_of(single_fn_module(dur_bad)) + "|" +
+            rule_of(single_fn_module(fmin_bad_arity)) + "|" + rule_of(single_fn_module(fmin_bad_type)) + "|" +
+            rule_of(single_fn_module(fmin_ok)) + "|" + rule_of(single_fn_module(iuc_ok)) + "|" +
+            rule_of(single_fn_module(iuc_bad_mode)) + "|" + rule_of(single_fn_module(parse_f32_ok)) + "|" +
+            rule_of(single_fn_module(parse_f32_bad)) + "|" + rule_of(single_fn_module(widen_char_ok)) + "|" +
+            rule_of(single_fn_module(widen_bad)) + "|" + rule_of(ref_str_m);
+        table.check("v2/op-type-checks",
+                    "V2 rejects Branch/Binary/Scale/DurationFromSeconds/FloatMin/IntUnitConvert/TextParse/Widen/Ref errors and accepts valid forms",
+                    "V2|V2|V2|V2|V1|V2|OK|OK|V2|OK|V2|OK|V2|V2", got);
+    }
+
+    // 3. V2 positive: &mut [T] -> &[T] and &mut T -> &T weakening accepted.
+    {
+        Module m{};
+        const Type mu_sl = mk_slice(m, Type::I32, true);
+        const Type sh_sl = mk_slice(m, Type::I32, false);
+        const Type mu_r = mk_ref(m, Type::I32, true);
+        const Type sh_r = mk_ref(m, Type::I32, false);
+        Function fn{};
+        fn.name = "weaken";
+        fn.parameters = 2;
+        fn.slots = {mu_sl, mu_r, sh_sl, sh_r};
+        fn.code = {mk_instr(Op::Copy, 2, {0}), mk_instr(Op::Copy, 3, {1}), mk_instr(Op::Return)};
+        m.entry = 0;
+        m.functions.push_back(std::move(fn));
+        table.check("v2/mut-to-shared-weakening",
+                    "V2 accepts weakening &mut [T] -> &[T] and &mut T -> &T",
+                    "OK", rule_of(m));
+    }
+
+    // 4. V3 uninitialized slot read rejected.
+    {
+        Function fn{};
+        fn.name = "uninit";
+        fn.parameters = 1;
+        fn.slots = {Type::Bool, Type::I32, Type::I32};
+        auto br = mk_instr(Op::Branch, none, {0}, 1);
+        br.otherwise = 3;
+        fn.code = {
+            br,
+            mk_instr(Op::Integer, 1),
+            mk_instr(Op::Jump, none, {}, 3),
+            mk_instr(Op::Copy, 2, {1}),
+            mk_instr(Op::Return),
+        };
+        table.check("v3/uninit-read-rejected",
+                    "V3 rejects reading a slot initialized on only one incoming path",
+                    "V3", rule_of(single_fn_module(fn)));
+    }
+
+    // 5. V3 positive edge cases: 0-slot loop{}, Drop of conditionally initialized owner, 0..1 loop move.
+    {
+        Function empty_loop{};
+        empty_loop.name = "empty_loop";
+        empty_loop.code = {mk_instr(Op::Jump, none, {}, 0)};
+
+        Module cond_drop_m{};
+        const Type st = mk_owned_struct(cond_drop_m);
+        Function cond_drop{};
+        cond_drop.name = "cond_drop";
+        cond_drop.parameters = 2;
+        cond_drop.slots = {Type::Bool, Type::I32, st};
+        cond_drop.owners = {2};
+        auto br = mk_instr(Op::Branch, none, {0}, 1);
+        br.otherwise = 3;
+        cond_drop.code = {
+            br,
+            mk_instr(Op::MakeStruct, 2, {1}),
+            mk_instr(Op::Jump, none, {}, 3),
+            mk_instr(Op::Drop, none, {2}),
+            mk_instr(Op::Return),
+        };
+        cond_drop_m.entry = 0;
+        cond_drop_m.functions.push_back(std::move(cond_drop));
+
+        const auto p_once = salus::parse(
+            "module u_once_move;\n"
+            "struct Item { x: String; ~Item() { trace::audit(self.x); } }\n"
+            "fn consume(v: Item) {}\n"
+            "fn main() {\n"
+            "    let a = Item { x: String::from(\"ok\") };\n"
+            "    for i in 0..1 { consume(a); }\n"
+            "}\n");
+        const Module once_m = lower(p_once);
+
+        const std::string got = rule_of(single_fn_module(empty_loop)) + "|" + rule_of(cond_drop_m) + "|" +
+                                rule_of(once_m);
+        table.check("v3/edge-cases-accepted",
+                    "V3 handles 0-slot loop{}, Drop of conditionally uninit slot, and single-iter 0..1 move",
+                    "OK|OK|OK", got);
+    }
+
+    // 6. V4 live owner at Return and CancelReturn rejected.
+    {
+        Module m_ret{};
+        const Type st = mk_owned_struct(m_ret);
+        Function f_ret{};
+        f_ret.name = "leak_ret";
+        f_ret.parameters = 1;
+        f_ret.slots = {Type::I32, st};
+        f_ret.owners = {1};
+        f_ret.code = {mk_instr(Op::MakeStruct, 1, {0}), mk_instr(Op::Return)};
+        m_ret.entry = 0;
+        m_ret.functions.push_back(std::move(f_ret));
+
+        Module m_cancel = m_ret;
+        m_cancel.functions[0].name = "leak_cancel";
+        m_cancel.functions[0].code.back() = mk_instr(Op::CancelReturn);
+
+        table.check("v4/live-owner-at-return-rejected",
+                    "V4 rejects returning or cancelling while an owning slot holds a live value",
+                    "V4|V4", rule_of(m_ret) + "|" + rule_of(m_cancel));
+    }
+
+    // 7. V4 positive ownership transfers via CopyToOwner, Call, Return, RepeatArray(len=1 vs 0), StoreField, VecPush.
+    {
+        Module m{};
+        const Type elem = mk_owned_struct(m);
+        const Type vec_t = mk_owned_struct(m, {}, elem);
+        const Type outer = mk_owned_struct(m, {elem});
+        const Type arr1 = mk_array(m, elem, 1);
+        const Type arr0 = mk_array(m, elem, 0);
+
+        Function sink{};
+        sink.name = "sink";
+        sink.parameters = 1;
+        sink.slots = {elem};
+        sink.owners = {0};
+        sink.code = {mk_instr(Op::Drop, none, {0}), mk_instr(Op::Return)};
+
+        Function make_ret{};
+        make_ret.name = "make_ret";
+        make_ret.slots = {Type::I32, elem};
+        make_ret.owners = {1};
+        make_ret.result = elem;
+        make_ret.code = {mk_instr(Op::Integer, 0), mk_instr(Op::MakeStruct, 1, {0}),
+                         mk_instr(Op::Return, none, {1})};
+
+        Function caller{};
+        caller.name = "caller";
+        caller.slots = {
+            Type::I32, elem, elem, outer, arr1, elem, arr0, vec_t, elem
+        };
+        caller.owners = {1, 2, 3, 4, 5, 6, 7, 8};
+        caller.code = {
+            mk_instr(Op::Integer, 0),
+            mk_instr(Op::MakeStruct, 1, {0}),
+            mk_instr(Op::Copy, 2, {1}),                  // CopyToOwner transfers 1 -> 2
+            mk_instr(Op::Call, none, {2}, 0),            // Call transfers 2 into sink's owner param
+            mk_instr(Op::Call, 1, {}, 1),                // Call receives returned owner
+            mk_instr(Op::MakeStruct, 3, {1}),            // MakeStruct consumes 1
+            mk_instr(Op::Drop, none, {3}),
+            mk_instr(Op::MakeStruct, 1, {0}),
+            mk_instr(Op::RepeatArray, 4, {1}),           // RepeatArray len 1 transfers 1 -> 4
+            mk_instr(Op::Drop, none, {4}),
+            mk_instr(Op::MakeStruct, 5, {0}),
+            mk_instr(Op::RepeatArray, 6, {5}),           // RepeatArray len 0 does not transfer 5
+            mk_instr(Op::Drop, none, {5}),               // so 5 still needs Drop
+            mk_instr(Op::Drop, none, {6}),
+            mk_instr(Op::MakeStruct, 1, {0}),
+            mk_instr(Op::MakeStruct, 3, {1}),
+            mk_instr(Op::MakeStruct, 8, {0}),
+            mk_instr(Op::StoreField, none, {3, 8}),      // StoreField transfers 8 -> 3
+            mk_instr(Op::Drop, none, {3}),
+            mk_instr(Op::MakeStruct, 7, {}),
+            mk_instr(Op::MakeStruct, 8, {0}),
+            mk_instr(Op::VecPush, none, {7, 8}),         // VecPush transfers 8 -> 7
+            mk_instr(Op::Drop, none, {7}),
+            mk_instr(Op::Return),
+        };
+        m.entry = 2;
+        m.functions = {std::move(sink), std::move(make_ret), std::move(caller)};
+        table.check("v4/ownership-transfers-accepted",
+                    "V4 accepts CopyToOwner, Call, Return, RepeatArray(len=1 vs 0), StoreField, and VecPush",
+                    "OK", rule_of(m));
+    }
+
+    // 8. V5 Drop targeting unregistered slot rejected.
+    {
+        Module m{};
+        const Type st = mk_owned_struct(m);
+        Function f_owned{};
+        f_owned.name = "unreg_owned";
+        f_owned.slots = {Type::I32, st};
+        f_owned.code = {mk_instr(Op::Integer, 0), mk_instr(Op::MakeStruct, 1, {0}),
+                        mk_instr(Op::Drop, none, {1}), mk_instr(Op::Return)};
+
+        Function f_scalar{};
+        f_scalar.name = "unreg_scalar";
+        f_scalar.slots = {Type::I32};
+        f_scalar.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Drop, none, {0}), mk_instr(Op::Return)};
+
+        table.check("v5/unregistered-drop-rejected",
+                    "V5 rejects Op::Drop targeting a slot not in Function::owners",
+                    "V5|V5", rule_of([&] {
+                        Module c = m;
+                        c.entry = 0;
+                        c.functions.push_back(std::move(f_owned));
+                        return c;
+                    }()) + "|" + rule_of(single_fn_module(f_scalar)));
+    }
+
+    // 9. All 4 real lowering paths (default, debug, retain_destructors, repl_cell) verify clean.
+    {
+        const std::string got = attempt([&] {
+            const auto prog = salus::parse(
+                "module u_four_paths;\n"
+                "struct Res { tag: i32; ~Res() { trace::audit(\"drop\"); } }\n"
+                "fn bump(r: &mut i32) -> i32 { *r += 1; *r }\n"
+                "fn main() {\n"
+                "    let r = Res { tag: 1 };\n"
+                "    var xs = Vec::<i32>::new();\n"
+                "    xs.push(4);\n"
+                "    var x: i32 = 2;\n"
+                "    let y = bump(&mut x);\n"
+                "    let _m = 1.0.min(2.0);\n"
+                "    let _d = Duration::from_secs_f64(1.5, round: Nearest);\n"
+                "    let _s = 100.0[mg] as f64[g];\n"
+                "    let m1: i32[mg] = 1000[mg];\n"
+                "    let m2: i32[mg] = 1500[mg];\n"
+                "    let _c = m1.checked_convert::<i32[g]>();\n"
+                "    let _rc = m2.round_convert::<i32[g]>(RoundingMode::HalfEven);\n"
+                "    io::println(r.tag + xs[0] + y);\n"
+                "}\n");
+            salus::detail::Effects effects;
+            const auto analysis = salus::detail::analyze(prog, true, nullptr, &effects);
+            const Module m_def = lower(prog, false);
+            const Module m_dbg = lower(prog, true);
+            const Module m_ret = lower(prog, analysis, true, true);
+
+            salus::Statement repl_stmt = salus::parse_repl_cell("1 + 2");
+            repl_stmt.kind = salus::Statement::Kind::Tail;
+            salus::Function repl_cell{};
+            repl_cell.pos = repl_cell.result.pos = repl_stmt.pos;
+            repl_cell.name = "<repl>";
+            repl_cell.body.push_back(std::move(repl_stmt));
+            salus::detail::CellBindings staged;
+            const auto repl_analysis = salus::detail::analyze_repl_cell(prog, effects, repl_cell, staged);
+            const Module m_repl = lower_repl_cell(repl_cell, repl_analysis);
+
+            return rule_of(m_def) + "|" + rule_of(m_dbg) + "|" +
+                   rule_of(m_ret) + "|" + rule_of(m_repl);
+        });
+        table.check("lower/four-paths-zero-violations",
+                    "default, debug, retain_destructors, and repl_cell lowerings all pass mir::verify",
+                    "OK|OK|OK|OK", got);
+    }
+
+    // 10. Deterministic single-instruction mutation harness over lowered MIR modules.
+    {
+        const std::string got = attempt([&] {
+            const std::vector<std::string> corpus_sources = {
+                "module mut_owner;\n"
+                "struct Own { v: i32; ~Own() { trace::audit(\"o\"); } }\n"
+                "fn main() { let o = Own { v: 1 }; io::println(o.v); }\n",
+                "module mut_ctrl;\n"
+                "fn step(n: i32) -> i32 { if n > 0 { n + 1 } else { n + 2 } }\n"
+                "fn main() { var s: i32 = 0; for i in 0..3 { s = s + step(i); } io::println(s); }\n",
+                "module mut_ops;\n"
+                "struct Boxed { label: String; ~Boxed() { trace::audit(self.label); } }\n"
+                "fn main() {\n"
+                "    let b = Boxed { label: String::from(\"x\") };\n"
+                "    let _d = Duration::from_secs_f64(2.0, round: Nearest);\n"
+                "    let _m = 3.0.min(4.0);\n"
+                "    let a: i32 = 10;\n"
+                "    let c: i32 = a + 20;\n"
+                "    io::println(f\"{b.label} {c}\");\n"
+                "}\n",
+            };
+            std::size_t drop_total = 0, drop_v4 = 0;
+            std::size_t owner_total = 0, owner_v5 = 0;
+            std::size_t jump_total = 0, jump_v1 = 0;
+            std::size_t type_total = 0, type_v2 = 0;
+            std::size_t uninit_total = 0, uninit_v3 = 0;
+            std::size_t comp_total = 0, comp_caught = 0;
+
+            for (const std::string& src : corpus_sources) {
+                const Module base = lower(salus::parse(src));
+                for (Index fi = 0; fi < base.functions.size(); ++fi) {
+                    const Function& fn = base.functions[fi];
+                    for (Index pc = 0; pc < fn.code.size(); ++pc) {
+                        const Instruction& ins = fn.code[pc];
+                        if (ins.op == Op::Drop) {
+                            for (Index target_slot : ins.args) {
+                                ++owner_total;
+                                Module m = base;
+                                auto& owners = m.functions[fi].owners;
+                                owners.erase(std::remove(owners.begin(), owners.end(), target_slot), owners.end());
+                                if (rule_of(m) == "V5") ++owner_v5;
+                            }
+                            if (fn.name == "main") {
+                                ++drop_total;
+                                Module m = base;
+                                m.functions[fi].code[pc] = mk_instr(Op::Site, none, {}, none);
+                                if (rule_of(m) == "V4") ++drop_v4;
+                            }
+                        } else if (ins.op == Op::Jump) {
+                            ++jump_total;
+                            Module m = base;
+                            m.functions[fi].code[pc].target = m.functions[fi].code.size();
+                            if (rule_of(m) == "V1") ++jump_v1;
+                        } else if (ins.op == Op::Binary && !ins.args.empty()) {
+                            if (ins.text == "+") {
+                                ++comp_total;
+                                Module m = base;
+                                m.functions[fi].code[pc].text = "-";
+                                if (verify(m)) ++comp_caught;
+                            }
+                            if (fn.slots[ins.args[0]] == Type::I32) {
+                                ++type_total;
+                                Module mt = base;
+                                mt.functions[fi].slots[ins.args[0]] = Type::F32;
+                                if (rule_of(mt) == "V2") ++type_v2;
+
+                                ++uninit_total;
+                                Module mu = base;
+                                const Index fresh = mu.functions[fi].slots.size();
+                                mu.functions[fi].slots.push_back(Type::I32);
+                                mu.functions[fi].code[pc].args[0] = fresh;
+                                if (rule_of(mu) == "V3") ++uninit_v3;
+                            }
+                        } else if (ins.op == Op::Integer && fn.slots[ins.dst] == Type::I32) {
+                            ++comp_total;
+                            Module m = base;
+                            m.functions[fi].code[pc].integer += 1;
+                            if (verify(m)) ++comp_caught;
+                        }
+                    }
+                }
+            }
+            const bool mut_ok =
+                drop_v4 >= 2 && drop_total >= drop_v4 &&
+                owner_total > 0 && owner_v5 == owner_total &&
+                jump_total > 0 && jump_v1 == jump_total &&
+                type_total > 0 && type_v2 == type_total &&
+                uninit_total > 0 && uninit_v3 == uninit_total &&
+                comp_total > 0 && comp_caught == 0;
+            if (mut_ok) return std::string("true");
+            return "drop=" + std::to_string(drop_v4) + "/" + std::to_string(drop_total) +
+                   " owner=" + std::to_string(owner_v5) + "/" + std::to_string(owner_total) +
+                   " jump=" + std::to_string(jump_v1) + "/" + std::to_string(jump_total) +
+                   " type=" + std::to_string(type_v2) + "/" + std::to_string(type_total) +
+                   " uninit=" + std::to_string(uninit_v3) + "/" + std::to_string(uninit_total) +
+                   " comp=" + std::to_string(comp_caught) + "/" + std::to_string(comp_total);
+        });
+        table.check("mutation/single-instruction-harness",
+                    "Deterministic single mutations catch V1/V2/V3/V4/V5 while ignoring +/- and int constant flips",
+                    "true", got);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3886,6 +4440,7 @@ int main() {
     test_type_id_core();
     test_struct_meta_and_spec_cache();
     test_local_int_float_inference();
+    test_mir_verify();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }
