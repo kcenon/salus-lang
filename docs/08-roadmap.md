@@ -494,7 +494,7 @@ Language-independent assets (conformance corpora, fuzzing seeds, dictionary gene
 
 ### Testing the Implementation Itself
 
-The [2026-12-15 review](../review/quality/quality-d41e7d1.md) records the initial historical baseline measurements, while subsequent snapshots (`review/quality/quality-bd0cb19.md` and [Repository Analysis (`b87359f`)](analysis-b87359f.md)) capture later remediation runs. Earlier baseline counts below refer to their original revisions.
+The [2026-12-15 review](../review/quality/quality-d41e7d1.md) records the initial historical baseline measurements, while subsequent snapshots (`review/quality/quality-d7163dc.md`, `review/quality/quality-bd0cb19.md`, and [Repository Analysis (`b87359f`)](analysis-b87359f.md)) capture later remediation runs. Earlier baseline counts below refer to their original revisions.
 
 This subsection covers project-side testing of the Salus implementation and tools (prototype compiler, three executors, `tools/`, VS Code extension), distinct from the testing features Salus provides to users (`#[test]`, `salus test`/`verify`, coverage in 07 7.6). As of 2026-11-27, existing tooling comprises unit tests, test-file registration checks in `verify.py --full`, Tier-1 coverage (`tools/coverage.py`), source mutation testing (`tools/mutate.py`), acceptance scenarios for hazard controls (`tools/acceptance.py`), and quality metric collection (`tools/quality.py`). Bundle scopes, measurement definitions, and baseline slots live in [Toolchain Quality Metrics Preregistration](prereg/toolchain-quality.md), and each paragraph below is updated with measured figures upon bundle completion.
 
