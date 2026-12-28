@@ -18,6 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 ORACLES = ("async_enum_box_branch", "async_enum_moved_batch", "async_enum_owned_cleanup")
 
 
+def git(*args: str) -> str:
+    # Use the checkout owner's Git settings. Only the tested programs get a
+    # temporary HOME, so an existing checkout trust decision is preserved.
+    return subprocess.check_output(["git", "-C", ROOT, *args], text=True, timeout=30).strip()
+
+
 def install(build: Path, work: Path, env: dict) -> Path:
     """Exercise the release installer in a private prefix with the CLI distribution."""
     package = work / "package"
@@ -77,8 +83,8 @@ def replay(role: str, build: Path, work: Path) -> dict:
     runtime = (work / "prefix/lib/salus" if role == "user" else build) / "libsalus_rt.a"
     return {
         "schema": "salus.gateway_reproduction.v1", "role": role,
-        "source_commit": run("git", "-C", ROOT, "rev-parse", "HEAD").strip(),
-        "tracked_changes": bool(run("git", "-C", ROOT, "status", "--porcelain", "-uno")),
+        "source_commit": git("rev-parse", "HEAD"),
+        "tracked_changes": bool(git("status", "--porcelain", "-uno")),
         "platform": f"{platform.system()}-{platform.machine()}", "version": version,
         "compiler_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
@@ -94,16 +100,21 @@ def main() -> None:
     parser.add_argument("--build-dir", type=Path, default=ROOT / "compiler/prototype/build")
     parser.add_argument("--compare-user", type=Path, help="require a matching user run on this revision")
     args = parser.parse_args()
+    commit = git("rev-parse", "HEAD")
     if args.compare_user:
         other = json.loads(args.compare_user.read_text())
         if args.role != "maintainer" or other.get("role") != "user":
             parser.error("compare a maintainer run with a user report")
+        if other.get("source_commit") != commit:
+            parser.error("reports differ in source_commit")
     with tempfile.TemporaryDirectory(prefix="salus-reproduce-") as tmp:
         report = replay(args.role, args.build_dir.resolve(), Path(tmp))
+    if report["source_commit"] != commit:
+        parser.error("checkout changed during verification")
     if args.compare_user:
         if report["tracked_changes"] or other.get("tracked_changes") is not False:
             parser.error("use clean checkouts to compare results")
-        for key in ("schema", "source_commit", "version", "verified_ids", "cases", "regulatory_scope"):
+        for key in ("schema", "version", "verified_ids", "cases", "regulatory_scope"):
             if report[key] != other.get(key):
                 parser.error(f"reports differ in {key}")
         report["user_results_match"] = True
