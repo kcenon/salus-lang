@@ -1,0 +1,30 @@
+// engines: mir, native
+// expect-stdout: 17
+// expect-stdout: 43
+// expect-stdout: 3
+module async_enum_box_branch;
+
+// Each branch moves the same box once. Resume before inspecting the tag.
+// Left uses 2 * 7 + 3, right uses 7 * 7 - 6. Three suspensions in total.
+enum Route {
+    Left(Box<i32>),
+    Right(Box<i32>),
+}
+
+async fn route(left: bool, payload: Box<i32>) -> i32 {
+    let item = if left { Route::Left(payload) } else { Route::Right(payload) };
+    time::sleep_until(time::now() + 1).await;
+    match item {
+        Route::Left(n) => *n * 2 + 3,
+        Route::Right(n) => {
+            time::sleep_until(time::now() + 1).await;
+            *n * 7 - 6
+        },
+    }
+}
+
+async fn main() {
+    io::println(route(true, Box::new(7)).await);
+    io::println(route(false, Box::new(7)).await);
+    io::println(time::now());
+}

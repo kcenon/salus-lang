@@ -23,3 +23,27 @@ compiler/prototype/build/salus verify examples/hospital_gateway/hospital_gateway
 compiler/prototype/build/salus build -o /tmp/gw_srv examples/hospital_gateway/gateway_server.sal
 compiler/prototype/build/salus build -o /tmp/gw_cli examples/hospital_gateway/gateway_client.sal
 ```
+
+## Reproduce a candidate from two clean checkouts
+
+Use the same commit on each machine. Install Git, a C++20 compiler, Clang, GNU Make, Python 3, and the OpenSSL and SQLite development headers. Work from the repository root with synthetic data only.
+
+1. The user builds the CLI, runs the release installer in a temporary prefix, and saves the result. The script runs a copy of this example outside the checkout with a fresh cache.
+2. The maintainer builds independently, receives the user's JSON, and compares the commit, version, requirement coverage, cases, and engines. The maintainer also runs the imaging recovery tests. Keep each original report alongside the operator's own observations.
+
+```sh
+# User
+make -C compiler/prototype -j2 all
+python3 -IB tools/reproduce_gateway.py --role user > /tmp/gateway-user.json
+
+# Maintainer, with the user's report at the indicated path
+make -C compiler/prototype -j2 all
+python3 -IB tools/reproduce_gateway.py --role maintainer \
+    --compare-user /tmp/gateway-user.json > /tmp/gateway-maintainer.json
+```
+
+Check for `user_results_match: true` and `imaging_recovery: passed` in the maintainer report. Both runs check seven requirement and risk-control IDs, the three gateway cases, and three asynchronous ownership cases with hand-derived results on MIR and native. Binary hashes are recorded per host. The Linux dual-build workflow also requires byte-identical binaries and publishes both reports in `reproducible-build-provenance`.
+
+The separate [imaging fixture](../../tests/prototype/support/imaging_recovery.sal) receives one synthetic CT over loopback C-STORE. It retains the quarantine file, checks archive bytes, and registers an ImagingStudy with a local HTTP test peer. The [recovery tests](../../tests/prototype/test_rt_db_crash_recovery.py) interrupt the receiver before delivery, after durable publication and after acknowledgement, then stop the worker across WAL, archive and registration boundaries. They check exclusive startup, rollback, repeated restart, duplicate delivery, lost responses and conflicting records. The test peer preserves the submitted JSON verbatim. Multi-instance studies, sustained outages and the full `med.workflow` guarantee remain outside this test.
+
+CI rehearses both roles. Only independent people can supply external review observations. These reports record zero independent reviewers and confer no clinical approval.

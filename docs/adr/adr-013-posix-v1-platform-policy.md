@@ -47,7 +47,7 @@ Adopt **Option B (Explicit POSIX-Only v0.x/v1 Platform Boundary)**:
    - Engineers on Windows hosts run Salus inside **WSL2** or the official Linux **Docker / Dev Container** images (`linux/amd64`, `linux/arm64`).
 4. **Explicit Per-Platform CI Scope Matrix (No Overclaimed Parity)**:
    - `ubuntu-24.04` (`Linux-x86_64`): primary full gate (`safety-pr`, `test_cli.py`, `safety-pr-sanitizers` with LSan `detect_leaks=1`, TSan/MSan/quality, `prototype-lint`, G3/G3b workflows, `vscode-vsix` with `editor.cjs`).
-   - `macos-latest` (`Darwin-arm64`): runs `safety-pr`, `test_perf_guarantees.py`, `test_cli.py`, 5-shim C99 ASan/UBSan (`ASAN_OPTIONS=detect_leaks=0`), `macos-arm64-target-approval.yml`, and `kcenon-live-link`; omits compiler ASan (`detect_leaks=1`), TSan, MSan, `prototype-quality`, and VSIX PR runs.
+   - `macos-latest` (`Darwin-arm64`) runs smoke, target approval, `safety-pr`, `test_perf_guarantees.py`, CLI, five C99 shims under ASan/UBSan (`detect_leaks=0`) and native REPL checks in one `macos-arm64-target-approval.yml` job on PRs targeting `main`. Matching paths also run `kcenon-live-link` and release packaging. Branch pushes and schedules request no hosted Mac. Manual dispatch and `v*` tag releases remain available.
    - `ubuntu-24.04-arm` (`Linux-aarch64`): runs the 4-suite `linux-arm64-target-approval.yml`, `docker-multiarch.yml`, and `release-multiplatform.yml`; does not run `safety-pr`, `test_cli.py`, compiler sanitizers, or VSIX PR workflows.
 
 ## Consequences

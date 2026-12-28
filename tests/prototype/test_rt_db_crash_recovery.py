@@ -3,12 +3,18 @@
 real SIGKILL crash recovery without duplicate external effects (CL-29), and
 guarded kcenon::database adapter syntax.
 """
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 import os
+import select
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -726,6 +732,222 @@ export fn main() -> i32 {
             run_tx = subprocess.run([str(sal_bin), str(tmpdir / "tx.db")], capture_output=True, text=True, timeout=15)
             self.assertEqual(run_tx.returncode, 0, f"rc={run_tx.returncode} stderr={run_tx.stderr}")
             self.assertIn("DB_RAII_TX_OK", run_tx.stdout)
+
+
+class ImagingRecovery(unittest.TestCase):
+    """One synthetic CT, native C-STORE and WAL, independent loopback FHIR peer."""
+
+    SOP = "2.25.251823734814795433188356063467571808540"
+    STUDY = "2.25.251823734814795433188356063467571808541"
+
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory(prefix="salus-imaging-")
+        cls.addClassCleanup(scratch.cleanup)
+        cls.bin_dir = Path(scratch.name)
+        for src in ("examples/dicom/ct_fixture", "examples/dicom/pacs_scu",
+                    "tests/prototype/support/imaging_recovery"):
+            subprocess.run([BINARY, "build", "--release", "-o", cls.bin_dir / Path(src).name,
+                            src + ".sal"], cwd=ROOT, check=True, timeout=120)
+        cls.ct = cls.bin_dir / "fixture.dcm"
+        result = subprocess.run([cls.bin_dir / "ct_fixture"], text=True, capture_output=True,
+                                input=f"{cls.ct}\nexplicit\n", check=True, timeout=10)
+        if result.stdout != "fixture written\n":
+            raise AssertionError(result)
+        # Use the instrumented receiver only for the publication/acknowledgement gap.
+        obj = cls.bin_dir / "pacs_bridge_shim.o"
+        support = Path(__file__).resolve().parent / "support"
+        subprocess.run([find_cc() or "cc", "-std=c99", "-I", ROOT / "stdlib/salus", "-c",
+                        support / "pacs_before_ack.c", "-o", obj], check=True, timeout=30)
+        subprocess.run([BINARY, "build", "--release", "--link-arg", obj, "-o",
+                        cls.bin_dir / "before_ack", support / "imaging_recovery.sal"],
+                       cwd=ROOT, check=True, timeout=120)
+
+    def setUp(self):
+        class Peer(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, body=b""):
+                self.send_response(status)
+                self.send_header("Content-Type", "application/fhir+json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                body = self.server.resources.get(self.path)
+                self.reply(404 if body is None else 200, body or b"")
+
+            def do_PUT(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                self.server.writes.append(self.path)
+                if self.path in self.server.resources:
+                    self.reply(409)
+                    return
+                self.server.resources[self.path] = body
+                if not self.server.lose_reply:
+                    self.reply(201)
+
+        self.peer = HTTPServer(("127.0.0.1", 0), Peer)
+        self.addCleanup(self.peer.server_close)
+        self.peer.lose_reply = False
+        self.peer.resources = {}
+        self.peer.writes = []
+        thread = threading.Thread(target=self.peer.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.peer.shutdown)
+        self.resource = f"/ImagingStudy/{self.STUDY}"
+
+    def new_case(self, phase):
+        self.work = self.bin_dir / phase
+        self.original = self.work / "quarantine" / f"{self.SOP}.dcm"
+        self.archive = self.work / "archive" / self.original.name
+        self.original.parent.mkdir(parents=True)
+        self.archive.parent.mkdir()
+        self.peer.resources.clear()
+        self.peer.writes.clear()
+
+    def worker(self, phase="-", receive=False):
+        exe = "before_ack" if phase == "published" else "imaging_recovery"
+        return [self.bin_dir / exe, self.work, str(self.peer.server_port),
+                phase, "receive" if receive else "recover"]
+
+    def recover(self, result=0):
+        run = subprocess.run(self.worker(), input="", text=True, capture_output=True,
+                             timeout=15, check=True)
+        self.assertEqual((run.stdout, run.stderr), (f"result {result}\n", ""))
+
+    def next_line(self, proc):
+        self.assertTrue(select.select([proc.stdout], [], [], 10)[0], "worker stalled")
+        line = proc.stdout.readline()
+        self.assertTrue(line, "worker exited before checkpoint")
+        return line.strip()
+
+    def interrupt(self, phase):
+        with subprocess.Popen(self.worker(phase, receive=True), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as proc:
+            try:
+                ready = self.next_line(proc)
+                self.assertRegex(ready, r"^ready [1-9][0-9]*$")
+                if phase != "listening":
+                    sent = subprocess.run([self.bin_dir / "pacs_scu", "store-tcp", ready.split()[1],
+                                           "SCU", "SALUS", self.ct, "0"], capture_output=True,
+                                          text=True, check=True, timeout=15)
+                    if phase == "published":
+                        self.assertEqual(proc.wait(timeout=5), -signal.SIGKILL)
+                        self.assertIn("pacs-scu-err store", sent.stdout)
+                        return
+                    self.assertIn("status=0 modality=CT pixel_len=8 ", sent.stdout)
+                    self.assertEqual(self.original.read_bytes()[-8:], self.ct.read_bytes()[-8:])
+                    proc.stdin.write("continue\n")
+                    proc.stdin.flush()
+                    self.assertEqual(self.next_line(proc), phase)
+                if phase == "pending":
+                    self.recover(result=2)  # The first worker still holds the exclusive lock.
+            finally:
+                proc.kill()
+                proc.wait(timeout=5)
+            self.assertEqual(proc.returncode, -signal.SIGKILL)
+
+    def rows(self):
+        with closing(sqlite3.connect(self.work / "jobs.db")) as db:
+            return (db.execute("SELECT idempotency_key, state, payload FROM workflow_journal").fetchall(),
+                    db.execute("SELECT k, v FROM kv_journal").fetchall())
+
+    def assert_completed(self):
+        self.assertEqual(self.archive.read_bytes(), self.original.read_bytes())
+        self.assertEqual(self.peer.writes, [self.resource])
+        raw = self.peer.resources[self.resource]
+        self.assertEqual(json.loads(raw), {
+            "resourceType": "ImagingStudy", "id": self.STUDY, "status": "available",
+            "identifier": [{"system": "urn:dicom:uid", "value": f"urn:oid:{self.STUDY}"}],
+            "subject": {"reference": "Patient/fixture"},
+            "series": [{
+                "uid": "2.25.251823734814795433188356063467571808542",
+                "modality": {"code": "CT"},
+                "instance": [{"uid": self.SOP, "sopClass": {
+                    "system": "urn:ietf:rfc:3986", "code": "urn:oid:1.2.840.10008.5.1.4.1.1.2",
+                }}],
+            }],
+        })
+        self.assertEqual(self.rows(), ([(self.SOP, 2, raw.decode())], [(self.SOP, self.STUDY)]))
+
+    def test_imaging_recovery_at_each_boundary(self):
+        for phase in ("listening", "acknowledged", "uncommitted", "pending",
+                      "archived", "registered", "completing", "done"):
+            with self.subTest(phase=phase):
+                self.new_case(phase)
+                self.interrupt(phase)
+                if phase == "listening":
+                    self.assertFalse(self.original.exists())
+                    self.assertEqual(self.rows(), ([], []))
+                    self.interrupt("acknowledged")  # Retry delivery to a fresh receiver.
+                receipt = self.original.read_bytes()
+                jobs, links = self.rows()
+                if phase in ("listening", "acknowledged", "uncommitted"):
+                    self.assertEqual(jobs, [])
+                else:
+                    self.assertEqual([(key, state) for key, state, _ in jobs],
+                                     [(self.SOP, 2 if phase == "done" else 1)])
+                self.assertEqual(links, [(self.SOP, self.STUDY)] if phase == "done" else [])
+                registered = phase in ("registered", "completing", "done")
+                self.assertEqual(self.peer.writes, [self.resource] if registered else [])
+                self.assertEqual(self.archive.exists(), registered or phase == "archived")
+                self.recover()
+                self.assert_completed()
+                self.recover()
+                self.assert_completed()
+                self.assertEqual(self.original.read_bytes(), receipt)
+
+    def test_imaging_publication_before_ack_allows_sender_retry(self):
+        self.new_case("published")
+        self.interrupt("published")
+        receipt = self.original.read_bytes()
+        self.assertEqual(self.rows(), ([], []))
+        self.interrupt("acknowledged")
+        self.assertEqual(self.original.read_bytes(), receipt)
+        self.recover()
+        self.assert_completed()
+
+    def test_imaging_lost_response_does_not_repeat_remote_write(self):
+        self.new_case("response-loss")
+        self.interrupt("archived")
+        self.peer.lose_reply = True
+        self.recover(result=19)
+        self.assertEqual(self.rows()[0][0][1], 1)
+        self.peer.lose_reply = False
+        self.recover()
+        self.assert_completed()
+
+    def test_imaging_wrong_patient_stays_in_quarantine(self):
+        self.new_case("different-patient")
+        source = self.ct.read_bytes()
+        self.assertEqual(source.count(b"SALUS_SYNTHETIC"), 1)
+        self.ct = self.work / "other.dcm"
+        self.ct.write_bytes(source.replace(b"SALUS_SYNTHETIC", b"OTHER_SYNTHETIC"))
+        self.interrupt("acknowledged")
+        self.recover(result=12)
+        self.assertTrue(self.original.exists())
+        self.assertFalse(self.archive.exists())
+        self.assertEqual(self.rows(), ([], []))
+        self.assertEqual(self.peer.writes, [])
+
+    def test_imaging_conflicts_leave_work_pending(self):
+        self.new_case("conflicts")
+        self.interrupt("pending")
+        original = self.original.read_bytes()
+        conflict = original[:-1] + bytes([original[-1] ^ 1])
+        self.archive.write_bytes(conflict)
+        self.recover(result=16)
+        self.assertEqual(self.archive.read_bytes(), conflict)
+        self.assertEqual(self.original.read_bytes(), original)
+        self.archive.unlink()
+        self.peer.resources[self.resource] = b'{"subject":{"reference":"Patient/other"}}'
+        self.recover(result=19)
+        jobs, links = self.rows()
+        self.assertEqual((jobs[0][1], links, self.peer.writes), (1, [], []))
 
 
 if __name__ == "__main__":

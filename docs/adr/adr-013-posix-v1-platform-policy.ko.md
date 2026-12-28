@@ -47,7 +47,7 @@
    - Windows 환경 사용자는 **WSL2** 또는 공식 Linux **Docker / Dev Container** 이미지(`linux/amd64`, `linux/arm64`)를 사용합니다.
 4. **플랫폼별 CI 검증 범위 명시 (동등성 과장 배제)**:
    - `ubuntu-24.04` (`Linux-x86_64`): 1차 전체 게이트(`safety-pr`, `test_cli.py`, `safety-pr-sanitizers` + `detect_leaks=1`, TSan/MSan/`prototype-quality`, `prototype-lint`, G3/G3b 워크플로, `vscode-vsix` + `editor.cjs`).
-   - `macos-latest` (`Darwin-arm64`): `safety-pr`, `test_perf_guarantees.py`, `test_cli.py`, 5종 C99 shim ASan/UBSan(`ASAN_OPTIONS=detect_leaks=0`), `macos-arm64-target-approval.yml`, `kcenon-live-link`를 실행하며, 컴파일러 ASan(`detect_leaks=1`), TSan, MSan, `prototype-quality`, PR VSIX 시험은 실행하지 않습니다.
+   - `macos-latest` (`Darwin-arm64`)에서는 `main` 대상 PR에 한해 `macos-arm64-target-approval.yml`의 한 작업에서 기본 빌드 검사, 타깃 승인, `safety-pr`, `test_perf_guarantees.py`, CLI, 5종 C99 shim ASan/UBSan(`detect_leaks=0`), 네이티브 REPL 검사를 실행합니다. 관련 경로가 변경되면 `kcenon-live-link`와 릴리스 패키지 검사도 실행합니다. 브랜치 푸시와 정기 실행은 macOS 러너를 요청하지 않습니다. 수동 실행과 `v*` 태그 릴리스는 유지합니다.
    - `ubuntu-24.04-arm` (`Linux-aarch64`): 4종 `linux-arm64-target-approval.yml`, `docker-multiarch.yml`, `release-multiplatform.yml`을 실행하며, `safety-pr`, `test_cli.py`, 컴파일러 새니타이저, PR VSIX 시험은 실행하지 않습니다.
 
 ## 결과

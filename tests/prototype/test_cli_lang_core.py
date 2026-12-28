@@ -42,6 +42,18 @@ from cli_test_harness import (  # noqa: E402
 
 class PrototypeCLILangCore(PrototypeCLIBase):
 
+    def test_nested_numeric_wrappers_survive_inference_cleanup(self):
+        # The outer tuple references an ephemeral tuple and an Option. Their
+        # lifetime must not depend on the order in which cache entries iterate.
+        self.write("""module nested;
+fn main() {
+    let choice = (Some(41), false);
+    let sample = (([0x25, 0b10], true), choice);
+    io::println(sample.0.0[1]);
+    io::println(sample.1.0 ?? 0);
+}""")
+        self.assert_engines((0, "2\n41\n", ""))
+
     def test_terminal_can_quit_at_deadlock_or_disable_panic_before_cleanup(self):
         self.write(GUARDS + """
 async fn parked(ch: Channel<i32>) { let g = make("cleanup"); ch.recv().await; }

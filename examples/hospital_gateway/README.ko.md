@@ -23,3 +23,27 @@ compiler/prototype/build/salus verify examples/hospital_gateway/hospital_gateway
 compiler/prototype/build/salus build -o /tmp/gw_srv examples/hospital_gateway/gateway_server.sal
 compiler/prototype/build/salus build -o /tmp/gw_cli examples/hospital_gateway/gateway_client.sal
 ```
+
+## 별도 작업 사본 두 곳에서 후보 버전 재현하기
+
+두 환경에서 같은 커밋을 사용합니다. Git, C++20 컴파일러, Clang, GNU Make, Python 3, OpenSSL과 SQLite 개발 헤더를 준비합니다. 저장소 루트에서 합성 데이터만 사용합니다.
+
+1. 사용자는 CLI를 빌드하고 임시 경로에 릴리스 설치 스크립트로 설치한 뒤 결과를 저장합니다. 재현 도구는 저장소 밖에 예제를 복사하고 새 캐시로 실행합니다.
+2. 유지관리자는 별도로 빌드한 다음 사용자가 전달한 JSON과 커밋, 버전, 요구사항 검증 범위, 시험 항목, 실행 엔진을 비교합니다. 영상 복구 시험도 실행합니다. 각자 관찰한 내용과 보고서 원본을 함께 보관합니다.
+
+```sh
+# 사용자
+make -C compiler/prototype -j2 all
+python3 -IB tools/reproduce_gateway.py --role user > /tmp/gateway-user.json
+
+# 유지관리자. 사용자 보고서를 아래 경로에 둡니다.
+make -C compiler/prototype -j2 all
+python3 -IB tools/reproduce_gateway.py --role maintainer \
+    --compare-user /tmp/gateway-user.json > /tmp/gateway-maintainer.json
+```
+
+유지관리자 보고서에서 `user_results_match: true`와 `imaging_recovery: passed`를 확인합니다. 양쪽 모두 요구사항과 위험 통제 ID 7개, 게이트웨이 시험 3건, 정답을 직접 계산한 비동기 소유권 시험 3건을 MIR과 네이티브에서 검증합니다. 바이너리 해시는 환경별로 기록합니다. Linux 이중 빌드 워크플로는 빌드 결과를 바이트 단위로 대조하고 두 보고서를 `reproducible-build-provenance`에 보관합니다.
+
+별도의 [영상 시험 프로그램](../../tests/prototype/support/imaging_recovery.sal)은 루프백 C-STORE로 합성 CT 한 건을 받습니다. 격리 원본을 보존하고 본 보관소의 바이트를 대조한 뒤 로컬 HTTP 시험 서버에 ImagingStudy를 등록합니다. [복구 시험](../../tests/prototype/test_rt_db_crash_recovery.py)은 전송 전, 디스크 저장 직후, 성공 응답 후에 수신기를 종료합니다. 이어서 WAL 기록, 본 보관, 등록 단계별로 작업자를 종료합니다. 중복 기동 거부, 롤백, 반복 재시작, 재전송, 응답 유실, 기록 충돌을 확인합니다. 시험 서버는 요청한 JSON을 그대로 보존합니다. 여러 영상이 속한 검사, 장기 장애, 전체 `med.workflow` 보장은 이 시험 범위에서 제외합니다.
+
+CI는 두 역할의 절차를 자동으로 실행합니다. 외부 검토 의견은 독립적인 참여자가 직접 남겨야 합니다. 보고서에 기록하는 독립 검토자 수는 0명이며 임상 승인 효력은 없습니다.
