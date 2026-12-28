@@ -356,7 +356,9 @@ class ShimCoverage(unittest.TestCase):
                   "seconds": 0.5, "failures": [], "errors": [], "excluded": []}
         def fake_run_suite(suite, binary, **kwargs):
             prof_pattern = kwargs["env"]["LLVM_PROFILE_FILE"]
-            Path(prof_pattern.replace("%4m", "0001")).write_bytes(b"fake")
+            self.assertIn("%p", prof_pattern)
+            self.assertNotIn("%4m", prof_pattern)
+            Path(prof_pattern.replace("%p", "0001")).write_bytes(b"fake")
             return dict(passed)
         fake_export = export(entry(str(coverage.PROTO / "frontend.cpp"), (4, 8), (2, 4)))
         fake_shims = {
@@ -426,7 +428,9 @@ class ShimCoverage(unittest.TestCase):
                   "seconds": 0.5, "failures": [], "errors": [], "excluded": []}
         def fake_run_suite(suite, binary, **kwargs):
             prof_pattern = kwargs["env"]["LLVM_PROFILE_FILE"]
-            Path(prof_pattern.replace("%4m", "0001")).write_bytes(b"fake")
+            self.assertIn("%p", prof_pattern)
+            self.assertNotIn("%4m", prof_pattern)
+            Path(prof_pattern.replace("%p", "0001")).write_bytes(b"fake")
             return dict(passed)
         fake_export = export(entry(str(coverage.PROTO / "frontend.cpp"), (4, 8), (2, 4)))
         fake_shims = {
@@ -481,6 +485,27 @@ class ShimCoverage(unittest.TestCase):
                     ],
                 )
         self.assertEqual([p.name for p in objs], ["cov-rt-native_runtime.o"])
+
+    def test_export_uses_input_files_manifest_for_large_raw_sets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            raws = [work / f"p-{i}.profraw" for i in range(70)]
+            seen = []
+
+            def fake_run(cmd, **kwargs):
+                seen.append(cmd)
+                if "export" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout='{"data": []}', stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(coverage.subprocess, "run", side_effect=fake_run):
+                data, warnings = coverage.export("llvm-profdata", "llvm-cov", raws, work / "salus", work, "big")
+            self.assertEqual(data, {"data": []})
+            self.assertEqual(warnings, [])
+            merge_cmd = seen[0]
+            self.assertTrue(any(arg.startswith("--input-files=") for arg in merge_cmd), merge_cmd)
+            manifest = work / "big.proflist"
+            self.assertEqual(len(manifest.read_text(encoding="utf-8").splitlines()), 70)
 
 
 if __name__ == "__main__":

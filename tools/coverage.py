@@ -500,8 +500,14 @@ def cov_runtime_objects(build_dir, sources, rt_sources):
 
 def export(llvm_profdata, llvm_cov, raws, binary, work, name, extra_objects=()):
     profdata = work / f"{name}.profdata"
-    merged = subprocess.run([llvm_profdata, "merge", "-sparse", "-o", str(profdata), *map(str, raws)],
-                            capture_output=True, text=True)
+    raw_strs = [str(p) for p in raws]
+    if len(raw_strs) > 64 and all("," not in s and "\n" not in s for s in raw_strs):
+        list_file = work / f"{name}.proflist"
+        list_file.write_text("\n".join(raw_strs) + "\n", encoding="utf-8")
+        merge_cmd = [llvm_profdata, "merge", "-sparse", "-o", str(profdata), f"--input-files={list_file}"]
+    else:
+        merge_cmd = [llvm_profdata, "merge", "-sparse", "-o", str(profdata), *raw_strs]
+    merged = subprocess.run(merge_cmd, capture_output=True, text=True)
     if merged.returncode != 0:
         raise Infra(f"llvm-profdata merge 실패({name}):\n{merged.stderr[-3000:]}")
     cov_argv = [llvm_cov, "export", "-summary-only", f"-instr-profile={profdata}", str(binary)]
@@ -679,11 +685,15 @@ def measure(args):
         if before:
             report["warnings"].append("측정 전부터 저장소에 .profraw가 있었다(합산하지 않음): " + ", ".join(sorted(before)))
         per_suite = {}
+        suite_profdatas = []
         for name in names:
             suite = suite_runner.SUITES[name]
             raw_dir = work / "raw" / name
             raw_dir.mkdir(parents=True)
-            env = dict(os.environ, LLVM_PROFILE_FILE=str(raw_dir / "p-%4m.profraw"), SALUS_RT_COVERAGE="1")
+            # Use per-process %p profiles instead of %4m online merging: compiled native
+            # binaries link different subsets of libsalus_rt_cov.a and collide on %m
+            # module signatures under LLVM 18, emitting profile-merge errors to stderr.
+            env = dict(os.environ, LLVM_PROFILE_FILE=str(raw_dir / "p-%p.profraw"), SALUS_RT_COVERAGE="1")
             if suite.build_env:
                 env["CXXFLAGS"] = COVERAGE_FLAGS
             progress(f"{name} 실행 중")
@@ -708,9 +718,12 @@ def measure(args):
             data, warnings = export(llvm_profdata, llvm_cov, raws, binary, work, name, extra_objects=rt_objects)
             per_suite[name] = file_counts(data, PROTO)
             report["warnings"] += [f"{name}: {w}" for w in warnings]
+            suite_profdatas.append(work / f"{name}.profdata")
+            if not args.keep_profiles:
+                shutil.rmtree(raw_dir, ignore_errors=True)
         if report["status"] == "passed":
-            raws = sorted((work / "raw").rglob("*.profraw"))
-            data, warnings = export(llvm_profdata, llvm_cov, raws, binary, work, "merged", extra_objects=rt_objects)
+            data, warnings = export(llvm_profdata, llvm_cov, suite_profdatas, binary, work, "merged",
+                                    extra_objects=rt_objects)
             report["warnings"] += [f"merged: {w}" for w in warnings]
             files, totals, not_measured = summarize(file_counts(data, PROTO), per_suite, source_files(),
                                                     sources, rt_sources)
@@ -719,7 +732,7 @@ def measure(args):
                 suite["coverage"] = suite_totals(per_suite[suite["suite"]], set(NOT_MEASURED))
             if getattr(args, "with_shims", False):
                 progress("C99 stdlib 심 계측 빌드·실행 중")
-                shim_res = measure_shims(llvm_profdata, llvm_cov, work=work, extra_raws=raws)
+                shim_res = measure_shims(llvm_profdata, llvm_cov, work=work, extra_raws=suite_profdatas)
                 report["shims"] = shim_res
                 report["warnings"] += [f"shims: {w}" for w in shim_res.get("warnings") or []]
                 if shim_res["status"] != "passed":
