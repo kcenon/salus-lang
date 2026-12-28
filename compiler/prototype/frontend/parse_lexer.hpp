@@ -10,29 +10,29 @@
 
 namespace salus::parse_detail {
 constexpr const char* kSyntaxCode = "E_SYNTAX";
-[[noreturn]] void syntax_error(Position pos, std::string message) {
+[[noreturn]] inline void syntax_error(Position pos, std::string message) {
     throw Diagnostic{pos, kSyntaxCode, std::move(message)};
 }
 
-bool is_digit(char c) { return c >= '0' && c <= '9'; }
+inline bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
-bool is_ident_start(char c) {
+inline bool is_ident_start(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 
-bool is_ident_char(char c) { return is_ident_start(c) || is_digit(c); }
+inline bool is_ident_char(char c) { return is_ident_start(c) || is_digit(c); }
 
-bool is_hex_digit(char c) {
+inline bool is_hex_digit(char c) {
     return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
-int hex_value(char c) {
+inline int hex_value(char c) {
     if (is_digit(c)) return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
     return c - 'A' + 10;
 }
 
-void append_utf8(std::string& out, std::uint32_t cp) {
+inline void append_utf8(std::string& out, std::uint32_t cp) {
     if (cp < 0x80) {
         out += static_cast<char>(cp);
     } else if (cp < 0x800) {
@@ -52,12 +52,12 @@ void append_utf8(std::string& out, std::uint32_t cp) {
 
 // 현재 지원하는 키워드와 향후 문법을 위해 예약한 키워드를 함께 검사한다.
 // 어느 쪽이든 프로그램의 식별자로 쓸 수 없다.
-bool is_reserved(std::string_view word) {
+inline bool is_reserved(std::string_view word) {
     return salus::is_reserved_keyword(word);
 }
 
 // 프로토타입의 이후 단계를 위해 예약된 기본 타입 철자이다.
-bool is_unsupported_primitive(std::string_view word) {
+inline bool is_unsupported_primitive(std::string_view word) {
     return salus::is_unsupported_primitive_name(word);
 }
 
@@ -555,7 +555,7 @@ private:
 struct Stop {};          // 검사 모드가 끝났다: 한도에 도달했거나 나머지를 렉싱할 수 없다.
 struct ItemBoundary {};  // 깨진 문장이 다음 선언까지 이어졌다('}'가 빠졌다).
 
-std::string describe(const Token& token) {
+inline std::string describe(const Token& token) {
     switch (token.kind) {
         case Tok::End: return "end of input";
         case Tok::Ident:

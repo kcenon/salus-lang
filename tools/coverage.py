@@ -40,8 +40,18 @@ DEFAULT_SUITES = (
     "unit", "golden", "diagnostics", "cli-contract", "declarative-sal-runner",
     "examples", "claims", "g2-engines", "g2-parity",
 )
-SLOW_SUITES = ("cli",)
-SUITE_TIMEOUT = {"cli": 3600}
+SLOW_SUITES = (
+    "cli",
+    "cli-modules-fmt",
+    "cli-repl",
+    "cli-repl-native",
+    "cli-debug-reload",
+    "cli-record-interrupted",
+    "cli-lang-core",
+    "cli-record-revision",
+    "cli-record-resume",
+)
+SUITE_TIMEOUT = {name: 3600 for name in SLOW_SUITES}
 DEFAULT_TIMEOUT = 1800
 SCHEMA = 1
 # 도구를 PATH·xcrun에서 찾지 못했을 때 볼 경로다(macOS 명령줄 도구, Xcode, 리눅스 배포판의 llvm 패키지).

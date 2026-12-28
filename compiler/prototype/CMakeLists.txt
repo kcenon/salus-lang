@@ -93,6 +93,7 @@ endfunction()
 
 salus_add_compiler_layer(salus_frontend_obj
   frontend/parse.cpp
+  frontend/parse_expr.cpp
   frontend/project.cpp
   frontend/modules.cpp
   frontend/format.cpp
@@ -104,17 +105,25 @@ salus_add_compiler_layer(salus_frontend_obj
 
 salus_add_compiler_layer(salus_typeck_obj
   typeck/ownership.cpp
+  typeck/ownership_liveness.cpp
   typeck/engine_types.cpp
   typeck/engine_interpreter.cpp
   typeck/engine_checker_decls.cpp
+  typeck/engine_checker_generics.cpp
+  typeck/engine_checker_concepts.cpp
+  typeck/engine_checker_safety.cpp
   typeck/engine_checker_expr.cpp
+  typeck/engine_checker_match.cpp
   typeck/engine_checker_calls.cpp
+  typeck/engine_checker_builtins.cpp
   typeck/engine.cpp
 )
 
 salus_add_compiler_layer(salus_mir_obj
   mir/mir_lower.cpp
+  mir/mir_lower_expr.cpp
   mir/mir_vm.cpp
+  mir/mir_vm_ops.cpp
   mir/mir_verify.cpp
   mir/mir_breakpoints.cpp
   mir/reload_interface.cpp
@@ -129,6 +138,10 @@ salus_add_compiler_layer(salus_mir_obj
 
 salus_add_compiler_layer(salus_codegen_obj
   codegen/mir_llvm_support.cpp
+  codegen/mir_llvm_layout.cpp
+  codegen/mir_llvm_expr.cpp
+  codegen/mir_llvm_coro.cpp
+  codegen/mir_llvm_ffi.cpp
   codegen/mir_llvm.cpp
   codegen/native_build.cpp
 )
@@ -149,10 +162,13 @@ salus_add_compiler_layer(salus_cli_obj
   cli/cli_test.cpp
   cli/cli_trace.cpp
   cli/cli_impact.cpp
-  cli/cli_lsp.cpp
+  cli/lsp_protocol.cpp
+  cli/lsp_index.cpp
+  cli/lsp_handlers.cpp
   cli/cli_pkg.cpp
   cli/cli_report.cpp
   cli/cli_sbom.cpp
+  cli/cli_evidence.cpp
   cli/git_history.cpp
   cli/repl.cpp
 )

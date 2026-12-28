@@ -166,8 +166,20 @@ jobs:
       - name: Run registry-driven safety-pr regression profile (tools/verify.py)
         run: SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile safety-pr
 
-      - name: Run full PrototypeCLI regression suite (test_cli.py)
-        run: python3 -IB tests/prototype/test_cli.py
+      - name: Run full PrototypeCLI regression suite (test_cli*.py)
+        run: |
+          for s in \
+            tests/prototype/test_cli.py \
+            tests/prototype/test_cli_modules_fmt.py \
+            tests/prototype/test_cli_repl.py \
+            tests/prototype/test_cli_repl_native.py \
+            tests/prototype/test_cli_debug_reload.py \
+            tests/prototype/test_cli_record_interrupted.py \
+            tests/prototype/test_cli_lang_core.py \
+            tests/prototype/test_cli_record_revision.py \
+            tests/prototype/test_cli_record_resume.py; do
+            python3 -IB "$s"
+          done
 
       - name: Verify stage selection, prerequisites and compiler binding
         run: |
@@ -313,5 +325,17 @@ jobs:
           ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
             "${RUNNER_TEMP}/shim_san_harness" "$SAN_TMP"
 
-      - name: Run full PrototypeCLI regression suite (test_cli.py)
-        run: python3 -IB tests/prototype/test_cli.py
+      - name: Run full PrototypeCLI regression suite (test_cli*.py)
+        run: |
+          for s in \
+            tests/prototype/test_cli.py \
+            tests/prototype/test_cli_modules_fmt.py \
+            tests/prototype/test_cli_repl.py \
+            tests/prototype/test_cli_repl_native.py \
+            tests/prototype/test_cli_debug_reload.py \
+            tests/prototype/test_cli_record_interrupted.py \
+            tests/prototype/test_cli_lang_core.py \
+            tests/prototype/test_cli_record_revision.py \
+            tests/prototype/test_cli_record_resume.py; do
+            python3 -IB "$s"
+          done

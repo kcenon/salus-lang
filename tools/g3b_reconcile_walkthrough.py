@@ -198,12 +198,12 @@ def _verify_batch_task() -> dict[str, Any]:
 
 def _verify_residual_risk_handoff() -> bool:
     manual = (ROOT / "docs" / "safety-manual.md").read_text(encoding="utf-8")
-    cli_sbom = (ROOT / "compiler" / "prototype" / "cli" / "cli_sbom.cpp").read_text(encoding="utf-8")
+    cli_evidence = (ROOT / "compiler" / "prototype" / "cli" / "cli_evidence.cpp").read_text(encoding="utf-8")
     return (
         "not measured" in manual.lower()
         and "usability/handoff.json" in manual
-        and "--usability-handoff" in cli_sbom
-        and "usability/handoff.json" in cli_sbom
+        and "--usability-handoff" in cli_evidence
+        and "usability/handoff.json" in cli_evidence
     )
 
 

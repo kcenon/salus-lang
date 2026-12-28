@@ -2,9 +2,9 @@
 
 > **Language**: **English** | [한국어](adr-017-execution-engine-consolidation.ko.md)
 
-- **Status**: Accepted (Amended in [#611](https://github.com/kcenon/salus-lang/issues/611) — Bounded Option B2: AST interpreter frozen at the post-`#590` feature set with **no scheduled removal**; removal deferred to a separate evidence-based decision in [#593](https://github.com/kcenon/salus-lang/issues/593))
-- **Date**: 2026-12-27 (initial feasibility audit); amended 2026-12-28 ([#611](https://github.com/kcenon/salus-lang/issues/611))
-- **Baseline**: Initial audit `develop @ cc6e047f`; amended at `develop @ 8bfbbea4` (after `#590`, `#606`, `#609`, `#610`, and `#607`)
+- **Status**: Accepted (Amended in [#611](https://github.com/kcenon/salus-lang/issues/611) — Bounded Option B2: AST interpreter frozen at the post-`#590` feature set; Phase 4 [#593](https://github.com/kcenon/salus-lang/issues/593) review **Verdict: Keep Frozen**)
+- **Date**: 2026-12-27 (initial feasibility audit); amended 2026-12-28 ([#611](https://github.com/kcenon/salus-lang/issues/611)); Phase 4 verdict recorded 2026-12-28 ([#593](https://github.com/kcenon/salus-lang/issues/593))
+- **Baseline**: Initial audit `develop @ cc6e047f`; amended at `develop @ 8bfbbea4`; Phase 4 `#593` evaluation at `develop @ d8cfa678` (after `#611`, `#608`, `#591`, and `#592`)
 - **Tracking**: [#585](https://github.com/kcenon/salus-lang/issues/585), [#590](https://github.com/kcenon/salus-lang/issues/590), [#591](https://github.com/kcenon/salus-lang/issues/591), [#592](https://github.com/kcenon/salus-lang/issues/592), [#593](https://github.com/kcenon/salus-lang/issues/593), [#606](https://github.com/kcenon/salus-lang/issues/606), [#607](https://github.com/kcenon/salus-lang/issues/607), [#609](https://github.com/kcenon/salus-lang/issues/609), [#610](https://github.com/kcenon/salus-lang/issues/610), [#611](https://github.com/kcenon/salus-lang/issues/611)
 - **Numbering Note**: Early planning notes referenced ADR-016; ADR-016 was already allocated on 2026-12-21 to stackless coroutine runtime standardization ([#524](https://github.com/kcenon/salus-lang/issues/524)), so this decision record is assigned **ADR-017**.
 
@@ -107,6 +107,23 @@ Every `mir_lower.cpp` defect discovered uniquely by comparing AST execution agai
 | Date | Commit / PR | Period & `mir_lower.cpp` Churn Covered | Defect Summary | Caught Only by AST Comparison? |
 |---|---|---|---|---|
 | 2026-12-28 | Baseline (`8bfbbea4`, `#611`) | Ledger initialized at AST freeze baseline | No post-freeze entries yet; append each lowering defect found uniquely by AST comparison during `#591`–`#593` | Baseline |
+| 2026-12-28 | Phase 4 audit (`8bfbbea4..d8cfa678`, `#608`, `#591`, `#592`) | 3 commits touching `mir_lower.cpp` (`6f52a2fb`, `dbefbb7f`, `d8cfa678`): `+669 / -189` LOC (`858` changed lines); `engine_interpreter.cpp` `+280 / -0` LOC (`4,422 -> 4,702`) strictly for `E_AST` freeze gates | `0` AST-only lowering defects observed on the frozen feature subset across `#608`, `#591`, and `#592` | None (0 defects) |
+
+### 4.4 Phase 4 (`#593`) Removal-Criteria Evaluation and Keep-Frozen Verdict
+
+At `develop @ d8cfa678` (after completing `#611`, `#608`, `#591`, and `#592`), all four mandatory removal criteria in Section 4.2 were evaluated against the repository state:
+
+| # | Mandatory Criterion (Section 4.2) | Status at `d8cfa678` | Evidence |
+|---|---|---|---|
+| 1 | Independent external oracle covering user-defined enums, `async` code, and cross-branch/loop ownership moves | **Not met** | `tests/fuzz/differential/mir_vs_llvm_fuzz.cc` and `tests/fuzz/differential/test_three_engine_fuzz.py` remain bounded single-template harnesses without user-defined enums, `async`, or branch/loop move synthesis |
+| 2 | Held-out program detection results measured on programs outside oracle construction/tuning | **Not met** | No qualifying external oracle exists yet, so held-out detection measurements cannot be produced |
+| 3 | AST-only lowering defect ledger with period and `mir_lower.cpp` churn | **Recorded** | `8bfbbea4..d8cfa678` covered 3 `mir_lower.cpp` commits (`+669 / -189` LOC) with `0` AST-only lowering defects on the frozen subset; insufficient alone while Criteria 1, 2, and 4 remain unmet |
+| 4 | Working MIR-based `salus repl` (`MirReplSession`, Gate 2) plus replay support for existing AST `.salrec` recordings | **Not met** | Default `salus repl` continues to run the frozen subset on `ReplInterpreter` with pre-commit `E_AST` rollback; `MirReplSession` (`600–900` LOC estimate) has not been built |
+
+**Phase 4 (`#593`) Verdict — Keep Frozen**: Because Criteria 1, 2, and 4 are not met (per `#593`, if any single criterion is missing, the interpreter stays frozen), `compiler/prototype/typeck/engine_interpreter.cpp` (`4,702` LOC) remains **frozen** with no deletion scheduled.
+
+- `CL-62` already reflects MIR VM as the default engine for `salus run` and `salus test` (`#610`), while `--engines=both`, `salus verify`, and default `salus repl` continue using the frozen AST engine on the pre-freeze subset.
+- `tools/check_boundary.py` (`TCB_SOURCE_LINE_EXEMPTIONS`) records an explicit exemption for frozen `compiler/prototype/typeck/engine_interpreter.cpp` from the `#593` `2,500`-LOC monolith ceiling so no mechanical churn is introduced into frozen code.
 
 ## 5. Consequences and Known Limits
 
