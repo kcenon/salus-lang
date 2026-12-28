@@ -737,61 +737,12 @@ Expr Parser::parse_range() {
     return range;
 }
 
-Expr Parser::parse_disjunction() {
-    Expr left = parse_conjunction();
-    while (is_punct("||")) {
-        const Position pos = cur_.pos;
-        advance();
-        Expr right = parse_conjunction();
-        left = make_binary("||", pos, std::move(left), std::move(right));
-    }
-    return left;
-}
-
-Expr Parser::parse_conjunction() {
-    Expr left = parse_comparison();
-    while (is_punct("&&")) {
-        const Position pos = cur_.pos;
-        advance();
-        Expr right = parse_comparison();
-        left = make_binary("&&", pos, std::move(left), std::move(right));
-    }
-    return left;
-}
-
 Expr Parser::make_node(Expr::Kind kind, Position pos, std::string text) {
     return Expr{kind, pos, std::move(text), {}, {}, 1, {}, {}, {}};
 }
 
 bool Parser::is_comparison_op() const {
     return cur_.kind == Tok::Punct && is_comparison(cur_.text) && !is_shift_assign_op();
-}
-
-Expr Parser::parse_comparison() {
-    Expr left = parse_coalesce();
-    if (!is_comparison_op()) return left;
-    std::string op = cur_.text;
-    const Position pos = cur_.pos;
-    advance();
-    Expr right = parse_coalesce();
-    left = make_binary(std::move(op), pos, std::move(left), std::move(right));
-    if (is_comparison_op()) {
-        syntax_error(cur_.pos, "comparison operators cannot be chained; add parentheses, "
-                               "e.g. (a < b) == c");
-    }
-    return left;
-}
-
-Expr Parser::parse_coalesce() {
-    Expr left = parse_bitor();
-    if (!is_punct("??")) return left;
-    DepthGuard guard(*this, cur_.pos);
-    Expr coalesce = make_node(Expr::Kind::Coalesce, cur_.pos, {});
-    advance();
-    coalesce.args.push_back(std::move(left));
-    coalesce.args.push_back(parse_coalesce());
-    seal(coalesce);
-    return coalesce;
 }
 
 bool Parser::is_shift_op(std::string_view ch) const {
@@ -801,51 +752,55 @@ bool Parser::is_shift_op(std::string_view ch) const {
     return next.kind == Tok::Punct && next.text == ch && !next.spaced;
 }
 
-Expr Parser::parse_bitor() {
-    Expr left = parse_bitxor();
-    while (is_punct("|")) {
-        const Position pos = cur_.pos;
-        mark(formatting::Role::BinaryBit);
-        advance();
-        Expr right = parse_bitxor();
-        left = make_binary("|", pos, std::move(left), std::move(right));
-    }
-    return left;
+int Parser::binary_operator_prec() const {
+    if (is_punct("*") || is_punct("/") || is_punct("%")) return 10;
+    if (is_punct("+") || is_punct("-")) return 9;
+    if (is_shift_op("<") || is_shift_op(">")) return 8;
+    if (is_punct("&")) return 7;
+    if (is_punct("^")) return 6;
+    if (is_punct("|")) return 5;
+    if (is_punct("??")) return 4;
+    if (is_comparison_op()) return 3;
+    if (is_punct("&&")) return 2;
+    if (is_punct("||")) return 1;
+    return 0;
 }
 
-Expr Parser::parse_bitxor() {
-    Expr left = parse_bitand();
-    while (is_punct("^")) {
-        const Position pos = cur_.pos;
-        advance();
-        Expr right = parse_bitand();
-        left = make_binary("^", pos, std::move(left), std::move(right));
-    }
-    return left;
-}
+Expr Parser::parse_disjunction() { return parse_binary(1); }
 
-Expr Parser::parse_bitand() {
-    Expr left = parse_shift();
-    while (is_punct("&")) {
+Expr Parser::parse_binary(int min_prec) {
+    Expr left = parse_cast();
+    for (;;) {
+        const int prec = binary_operator_prec();
+        if (prec < min_prec) break;
         const Position pos = cur_.pos;
-        mark(formatting::Role::BinaryBit);
-        advance();
-        Expr right = parse_shift();
-        left = make_binary("&", pos, std::move(left), std::move(right));
-    }
-    return left;
-}
-
-Expr Parser::parse_shift() {
-    Expr left = parse_additive();
-    while (is_shift_op("<") || is_shift_op(">")) {
-        std::string op = is_punct("<") ? "<<" : ">>";
-        const Position pos = cur_.pos;
-        mark(formatting::Role::ShiftFirst);
-        advance();
-        advance();
-        Expr right = parse_additive();
+        if (prec == 4) {
+            DepthGuard guard(*this, pos);
+            Expr coalesce = make_node(Expr::Kind::Coalesce, pos, {});
+            advance();
+            coalesce.args.push_back(std::move(left));
+            coalesce.args.push_back(parse_binary(4));
+            seal(coalesce);
+            left = std::move(coalesce);
+            continue;
+        }
+        std::string op;
+        if (prec == 8) {
+            op = is_punct("<") ? "<<" : ">>";
+            mark(formatting::Role::ShiftFirst);
+            advance();
+            advance();
+        } else {
+            op = cur_.text;
+            if (prec == 5 || prec == 7) mark(formatting::Role::BinaryBit);
+            advance();
+        }
+        Expr right = parse_binary(prec + 1);
         left = make_binary(std::move(op), pos, std::move(left), std::move(right));
+        if (prec == 3 && is_comparison_op()) {
+            syntax_error(cur_.pos, "comparison operators cannot be chained; add parentheses, "
+                                   "e.g. (a < b) == c");
+        }
     }
     return left;
 }
@@ -1298,30 +1253,6 @@ Expr Parser::make_binary(std::string op, Position pos, Expr left, Expr right) {
     expr.args.push_back(std::move(right));
     seal(expr);
     return expr;
-}
-
-Expr Parser::parse_additive() {
-    Expr left = parse_multiplicative();
-    while (is_punct("+") || is_punct("-")) {
-        std::string op = cur_.text;
-        const Position pos = cur_.pos;
-        advance();
-        Expr right = parse_multiplicative();
-        left = make_binary(std::move(op), pos, std::move(left), std::move(right));
-    }
-    return left;
-}
-
-Expr Parser::parse_multiplicative() {
-    Expr left = parse_cast();
-    while (is_punct("*") || is_punct("/") || is_punct("%")) {
-        std::string op = cur_.text;
-        const Position pos = cur_.pos;
-        advance();
-        Expr right = parse_cast();
-        left = make_binary(std::move(op), pos, std::move(left), std::move(right));
-    }
-    return left;
 }
 
 Expr Parser::parse_cast() {

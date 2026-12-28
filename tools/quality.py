@@ -39,6 +39,13 @@ import suite_runner  # noqa: E402
 ANOMALIES = "docs/anomalies.md"
 CLAIMS = "spec/claims.md"
 COVERAGE_GLOB = "review/quality/coverage-*.json"
+REQUIRED_C99_SHIM_FAMILIES = (
+    ("framing_shim", ("stdlib/salus/framing_shim.c",)),
+    ("sqlite_shim", ("stdlib/salus/sqlite_shim.c",)),
+    ("observability_shim", ("stdlib/salus/observability_shim.c", "stdlib/salus/obs_")),
+    ("pacs_bridge_shim", ("stdlib/salus/pacs_bridge_shim.c", "stdlib/salus/pacs_")),
+    ("tls_http_shim", ("stdlib/salus/tls_http_shim.c", "stdlib/salus/tls_http_")),
+)
 MUTATION_DIR = "review/mutation"
 EQUIVALENT = "review/mutation/equivalent.json"
 SALUS = "compiler/prototype/build/salus"
@@ -351,9 +358,16 @@ def coverage_metric_from_data(mid, title, rel, data, git, head):
                             source)
     state, detail = source_state(data["commit"], head, git)
     files = [{"file": f["file"], "lines": ratio(f["lines"]), "branches": ratio(f["branches"])} for f in data["files"]]
+    not_measured_items = data.get("not_measured") or []
+    not_measured_paths = [item["file"] for item in not_measured_items
+                          if isinstance(item, dict) and isinstance(item.get("file"), str)]
+    shims = data.get("shims")
+    shims_status = shims.get("status") if isinstance(shims, dict) else None
     value = {"suites": data["suites_run"], "lines": ratio(data["totals"]["lines"]),
              "branches": ratio(data["totals"]["branches"]), "files": files,
-             "not_measured_files": len(data.get("not_measured") or []),
+             "not_measured_files": len(not_measured_items),
+             "not_measured_paths": not_measured_paths,
+             "shims_status": shims_status,
              "excluded_tests": len(data.get("excluded_tests") or [])}
     return metric(mid, title, state, value, {**source, **detail})
 
@@ -1028,8 +1042,24 @@ def baseline_problems(result):
     return problems
 
 
+def parse_file_threshold(spec, flag):
+    """FILE=PCT 인수를 (파일 이름, 임계값)으로 읽는다."""
+    target, sep, raw = spec.partition("=")
+    target = target.strip()
+    if not sep or not target or not raw.strip():
+        raise QualityError(f"{flag}: FILE=PCT 형식이어야 한다: {spec!r}")
+    try:
+        pct = float(raw.strip())
+    except ValueError:
+        raise QualityError(f"{flag}: 0에서 100 사이의 숫자여야 한다: {spec!r}") from None
+    if not math.isfinite(pct) or pct < 0.0 or pct > 100.0:
+        raise QualityError(f"{flag}: 0에서 100 사이의 숫자여야 한다: {spec!r}")
+    return target, pct
+
+
 def gate_problems(result, *, commands, verify_requested,
-                  coverage_requested=False, min_line_coverage=None, min_branch_coverage=None):
+                  coverage_requested=False, min_line_coverage=None, min_branch_coverage=None,
+                  require_full_tcb=False, min_file_lines=(), min_file_branches=()):
     """이번에 시킨 검사만 판정한다. 과거 측정치에 임계값을 적용하지 않는다."""
     problems = []
     metrics = {m["id"]: m for m in result["metrics"]}
@@ -1088,6 +1118,34 @@ def gate_problems(result, *, commands, verify_requested,
                     branches["count"] <= 0 or branches["percent"] is None or branches["percent"] < min_branch_coverage
                 ):
                     problems.append(f"coverage_gate: branch coverage {branches['percent']}% < {min_branch_coverage}%")
+            if require_full_tcb:
+                omitted_sources = [p for p in (cov.get("not_measured_paths") or [])
+                                   if p.endswith(".cpp") or p.endswith(".c")]
+                if omitted_sources:
+                    problems.append("coverage_gate: unmeasured TCB sources: " + ", ".join(omitted_sources))
+                if cov.get("shims_status") != "passed":
+                    problems.append(f"coverage_gate: C99 shims not measured (shims_status={cov.get('shims_status')})")
+                else:
+                    measured_files = [row["file"] for row in cov["files"] if row["lines"]["count"] > 0]
+                    for family, prefixes in REQUIRED_C99_SHIM_FAMILIES:
+                        if not any(f.startswith(prefixes) for f in measured_files):
+                            problems.append(f"coverage_gate: missing C99 shim family {family}")
+            for kind, thresholds in (("lines", min_file_lines), ("branches", min_file_branches)):
+                label = "line" if kind == "lines" else "branch"
+                for target, min_pct in thresholds:
+                    matches = [row for row in cov["files"]
+                               if row["file"] == target or Path(row["file"]).name == target]
+                    if not matches:
+                        problems.append(f"coverage_gate: missing file {target}")
+                    elif len(matches) > 1:
+                        problems.append(f"coverage_gate: ambiguous file {target}")
+                    else:
+                        row = matches[0]
+                        part = row[kind]
+                        if part["count"] <= 0 or part["percent"] is None or part["percent"] < min_pct:
+                            problems.append(
+                                f"coverage_gate: {row['file']} {label} coverage {part['percent']}% < {min_pct}%"
+                            )
     return problems
 
 
@@ -1110,6 +1168,12 @@ def main(argv=None):
                     help="--gate에서 --coverage-json의 최소 줄 커버리지(%%)를 검사한다")
     ap.add_argument("--min-branch-coverage", type=float, metavar="PCT",
                     help="--gate에서 --coverage-json의 최소 분기 커버리지(%%)를 검사한다")
+    ap.add_argument("--require-full-tcb", action="store_true",
+                    help="--gate에서 --coverage-json에 누락된 .cpp/.c 소스가 0건이고 5개 C99 심이 모두 포함되었는지 검사한다")
+    ap.add_argument("--min-file-line", action="append", default=[], metavar="FILE=PCT",
+                    help="--gate에서 지정한 파일의 최소 줄 커버리지(%%)를 검사한다(반복 가능)")
+    ap.add_argument("--min-file-branch", action="append", default=[], metavar="FILE=PCT",
+                    help="--gate에서 지정한 파일의 최소 분기 커버리지(%%)를 검사한다(반복 가능)")
     ap.add_argument("--compare", metavar="이전.json", help="이전 결과와 비교해 오른 값·내린 값·상태 변화를 보여 준다")
     ap.add_argument("--no-commands", action="store_true",
                     help="doccheck, 수용 시나리오, 시험 파일 등록 검사를 실행하지 않는다(그 지표는 측정 없음)")
@@ -1127,12 +1191,16 @@ def main(argv=None):
     outputs = [Path(p) for p in (None if args.json == "-" else args.json, args.markdown) if p]
     inputs = [Path(p) for p in (args.verify_json, args.coverage_json, args.compare) if p]
     try:
-        if (args.min_line_coverage is not None or args.min_branch_coverage is not None) and not args.coverage_json:
-            raise QualityError("--min-line-coverage·--min-branch-coverage는 --coverage-json과 함께 써야 한다")
+        if (args.min_line_coverage is not None or args.min_branch_coverage is not None
+                or args.require_full_tcb or args.min_file_line or args.min_file_branch) and not args.coverage_json:
+            raise QualityError("--min-line-coverage·--min-branch-coverage·--require-full-tcb·"
+                               "--min-file-line·--min-file-branch는 --coverage-json과 함께 써야 한다")
         for flag, val in (("--min-line-coverage", args.min_line_coverage),
                           ("--min-branch-coverage", args.min_branch_coverage)):
             if val is not None and (not math.isfinite(val) or val < 0.0 or val > 100.0):
                 raise QualityError(f"{flag}: 0에서 100 사이의 숫자여야 한다")
+        min_file_lines = [parse_file_threshold(spec, "--min-file-line") for spec in args.min_file_line]
+        min_file_branches = [parse_file_threshold(spec, "--min-file-branch") for spec in args.min_file_branch]
         check_output_paths(inputs, outputs)
         result = collect(args, today=args.date)
         if args.save_baseline:
@@ -1157,6 +1225,9 @@ def main(argv=None):
             coverage_requested=args.coverage_json is not None,
             min_line_coverage=args.min_line_coverage,
             min_branch_coverage=args.min_branch_coverage,
+            require_full_tcb=args.require_full_tcb,
+            min_file_lines=min_file_lines,
+            min_file_branches=min_file_branches,
         )
     if args.save_baseline and not failing:
         problems = baseline_problems(result)

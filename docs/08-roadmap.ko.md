@@ -495,7 +495,7 @@ P2에서는 공개 JPEG-LS 무손실 프레임으로 Salus와 원본 typed 풀�
 
 ### 처리계 자체의 시험
 
-[2026-12-15 점검 보고서](../review/quality/quality-d41e7d1.ko.md)는 초기 기준선 측정을 기록하며, 후속 스냅샷(`review/quality/quality-bd0cb19.ko.md` 및 [저장소 종합 분석 (`b87359f`)](analysis-b87359f.ko.md))에 이후 개선 실행 결과가 수록되어 있습니다. 아래의 과거 기준선 수치는 각 측정 당시 버전을 기준으로 한다.
+[2026-12-15 점검 보고서](../review/quality/quality-d41e7d1.ko.md)는 초기 기준선 측정을 기록하며, 후속 스냅샷(`review/quality/quality-d7163dc.ko.md`, `review/quality/quality-bd0cb19.ko.md`, [저장소 종합 분석 (`b87359f`)](analysis-b87359f.ko.md))에 이후 개선 실행 결과가 수록되어 있습니다. 아래의 과거 기준선 수치는 각 측정 당시 버전을 기준으로 한다.
 
 이 소절은 Salus 컴파일러와 도구(시제품 컴파일러, 세 실행기, `tools/`, VS Code 확장)를 만드는 프로젝트 쪽의 시험이다. Salus가 사용자에게 주는 시험 기능(`#[test]`, `salus test`·`verify`, 07 7.6의 커버리지)과는 따로 적는다. 2026-11-27 현재 도구가 있는 것은 단위 시험, `verify.py --full`의 시험 파일 등록 검사, 층 1 커버리지(`tools/coverage.py`), 소스 변이 시험(`tools/mutate.py`), 위해 통제의 수용 시나리오(`tools/acceptance.py`), 품질 지표 수집(`tools/quality.py`)이다. 묶음의 범위, 측정 정의, 기준선 칸은 [컴파일러 품질 지표 사전 등록](prereg/toolchain-quality.ko.md)에 두고, 묶음을 마칠 때 이 소절의 해당 문단을 실측으로 고친다.
 

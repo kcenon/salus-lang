@@ -389,28 +389,18 @@ private:
 
     Expr parse_disjunction();
 
-    // '&&'는 비교식보다 낮은 우선순위로 왼쪽 결합 트리를 만든다.
-    Expr parse_conjunction();
-
     // 자식이 없는 노드(높이 1)를 만든다.
     static Expr make_node(Expr::Kind kind, Position pos, std::string text);
 
     bool is_comparison_op() const;
 
-    // 비교는 병합보다 느슨하게 결합하며 비결합적이다.
-    Expr parse_comparison();
-
-    Expr parse_coalesce();
-
     bool is_shift_op(std::string_view ch) const;
 
-    Expr parse_bitor();
+    int binary_operator_prec() const;
 
-    Expr parse_bitxor();
-
-    Expr parse_bitand();
-
-    Expr parse_shift();
+    // '||'부터 '*', '/', '%'까지 이항 연산자를 단일 우선순위 상승 루프로 구문 분석한다.
+    // 비교는 비결합적이며 '??'는 오른쪽 결합으로 중첩 한도를 적용한다.
+    Expr parse_binary(int min_prec);
 
     // `{ statements }`를 중괄호 위치에 놓인 Block 식으로 구문 분석한다.
     Expr parse_block_expr(std::string_view what);
@@ -472,10 +462,6 @@ private:
     static void seal(Expr& expr);
 
     static Expr make_binary(std::string op, Position pos, Expr left, Expr right);
-
-    Expr parse_additive();
-
-    Expr parse_multiplicative();
 
     Expr parse_cast();
 

@@ -82,6 +82,17 @@ SUITES = {suite.name: suite for suite in (
     Suite("u32-bitwise", "tests/prototype/test_u32_and_bitwise.py"),
     Suite("opus55-soundness", "tests/prototype/test_opus55_compiler_soundness.py", arg="env"),
     Suite("release-security", "tests/prototype/test_release_security.py"),
+    Suite("build-autolink", "tests/prototype/test_build_autolink.py"),
+    Suite("filesystem-io", "tests/prototype/test_filesystem_io.py"),
+    Suite("process-env-time-io", "tests/prototype/test_process_env_time_io.py"),
+    Suite("ergonomics-text-dx", "tests/prototype/test_ergonomics_text_dx.py"),
+    Suite("general-net-and-stdlib", "tests/prototype/test_general_net_and_stdlib.py"),
+    Suite("map-and-json", "tests/prototype/test_map_and_json.py"),
+    Suite("stdlib-crypto-and-doc", "tests/prototype/test_stdlib_crypto_and_doc.py"),
+    Suite("phase2c-box-vec-ptr-json", "tests/prototype/test_phase2c_box_vec_ptr_json.py", arg="env"),
+    Suite("phase3-secret-phi-dogfooding", "tests/prototype/test_phase3_secret_phi_dogfooding.py", arg="env"),
+    Suite("stdlib-tui", "tests/prototype/test_stdlib_tui.py"),
+    Suite("phase4-tcb-coverage", "tests/prototype/test_phase4_tcb_coverage.py"),
     # UCUM 오라클과 시제품의 환산 대조다. 실행 파일 경로를 받지 않으므로 커버리지 측정에는 쓰지 못한다.
     Suite("m1-units", "tests/m1/test_unit_oracle.py", arg="none"),
 )}

@@ -205,6 +205,17 @@ class OutsideRepository(unittest.TestCase):
                 found = coverage.outside_repository(root, "build-coverage")
         self.assertEqual(found, ["compiler/prototype/build/", "examples/.claude/"])
 
+    def test_worktree_git_file_is_ignored(self):
+        if not shutil.which("git"):
+            self.fail("git이 필요하다")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.txt").write_text("x")
+            (root / ".git").write_text("gitdir: /somewhere/else\n")
+            with mock.patch.object(coverage, "git", return_value="a.txt\0"):
+                found = coverage.outside_repository(root, "build-coverage")
+        self.assertEqual(found, [])
+
 
 class Runner(unittest.TestCase):
     def setUp(self):
@@ -345,7 +356,9 @@ class ShimCoverage(unittest.TestCase):
                   "seconds": 0.5, "failures": [], "errors": [], "excluded": []}
         def fake_run_suite(suite, binary, **kwargs):
             prof_pattern = kwargs["env"]["LLVM_PROFILE_FILE"]
-            Path(prof_pattern.replace("%4m", "0001")).write_bytes(b"fake")
+            self.assertIn("%p", prof_pattern)
+            self.assertNotIn("%4m", prof_pattern)
+            Path(prof_pattern.replace("%p", "0001")).write_bytes(b"fake")
             return dict(passed)
         fake_export = export(entry(str(coverage.PROTO / "frontend.cpp"), (4, 8), (2, 4)))
         fake_shims = {
@@ -380,6 +393,119 @@ class ShimCoverage(unittest.TestCase):
                 m_shims.assert_called_once()
             self.assertNotIn("shims", json.loads(out_default.read_text(encoding="utf-8")))
             self.assertIn("shims", json.loads(out_with.read_text(encoding="utf-8")))
+
+    def test_shim_file_counts_includes_split_stdlib_c_units_and_skips_empty_wrappers(self):
+        root = Path("/repo")
+        data = export(
+            entry("/repo/stdlib/salus/pacs_bridge_shim.c", (0, 0), (0, 0)),
+            entry("/repo/stdlib/salus/pacs_part10.c", (15, 20), (4, 8)),
+            entry("/repo/stdlib/salus/obs_audit_chain.c", (10, 10), (2, 4)),
+            entry("/repo/stdlib/salus/framing_shim.c", (5, 10), (1, 2)),
+        )
+        found = coverage.shim_file_counts(data, root=root)
+        self.assertEqual(
+            set(found),
+            {
+                "stdlib/salus/framing_shim.c",
+                "stdlib/salus/obs_audit_chain.c",
+                "stdlib/salus/pacs_part10.c",
+            },
+        )
+        files, totals = coverage.summarize_shims(found)
+        self.assertEqual(
+            [f["file"] for f in files],
+            [
+                "stdlib/salus/framing_shim.c",
+                "stdlib/salus/obs_audit_chain.c",
+                "stdlib/salus/pacs_part10.c",
+            ],
+        )
+        self.assertEqual(totals["lines"], {"count": 40, "covered": 30, "percent": 75.0})
+        self.assertEqual(totals["branches"], {"count": 14, "covered": 7, "percent": 50.0})
+
+    def test_with_shims_folds_shims_into_unified_files_and_totals(self):
+        passed = {"suite": "unit", "path": "tests/unit/test_frontend.py", "status": "passed", "returncode": 0,
+                  "seconds": 0.5, "failures": [], "errors": [], "excluded": []}
+        def fake_run_suite(suite, binary, **kwargs):
+            prof_pattern = kwargs["env"]["LLVM_PROFILE_FILE"]
+            self.assertIn("%p", prof_pattern)
+            self.assertNotIn("%4m", prof_pattern)
+            Path(prof_pattern.replace("%p", "0001")).write_bytes(b"fake")
+            return dict(passed)
+        fake_export = export(entry(str(coverage.PROTO / "frontend.cpp"), (4, 8), (2, 4)))
+        fake_shims = {
+            "status": "passed",
+            "harness": coverage.SHIM_HARNESS,
+            "command": "clang ...",
+            "seconds": 0.3,
+            "files": [{"file": "stdlib/salus/framing_shim.c",
+                       "lines": {"count": 12, "covered": 6, "percent": 50.0},
+                       "branches": {"count": 6, "covered": 3, "percent": 50.0}}],
+            "totals": {"lines": {"count": 12, "covered": 6, "percent": 50.0},
+                       "branches": {"count": 6, "covered": 3, "percent": 50.0}},
+            "warnings": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            out_with = Path(tmp) / "with_shims.json"
+            with mock.patch.object(coverage, "find_tool", return_value="/usr/bin/llvm-cov"), \
+                    mock.patch.object(coverage, "build", return_value=(Path("/x/salus"), 0.5, "make")), \
+                    mock.patch.object(coverage.suite_runner, "run_suite", side_effect=fake_run_suite), \
+                    mock.patch.object(coverage, "stray_profiles", return_value=set()), \
+                    mock.patch.object(coverage, "outside_repository", return_value=[]), \
+                    mock.patch.object(coverage, "export", return_value=(fake_export, [])), \
+                    mock.patch.object(coverage, "source_files", return_value=["frontend.cpp"]), \
+                    mock.patch.object(coverage, "makefile_lists", return_value=(["frontend.cpp"], [])), \
+                    mock.patch.object(coverage, "measure_shims", return_value=fake_shims), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO):
+                code = coverage.main(["--suites", "unit", "--with-shims", "--json", str(out_with)])
+            self.assertEqual(code, 0)
+            report = json.loads(out_with.read_text(encoding="utf-8"))
+        self.assertEqual([f["file"] for f in report["files"]], ["frontend.cpp", "stdlib/salus/framing_shim.c"])
+        self.assertEqual(report["totals"]["lines"], {"count": 20, "covered": 10, "percent": 50.0})
+        self.assertEqual(report["totals"]["branches"], {"count": 10, "covered": 5, "percent": 50.0})
+
+    def test_cov_runtime_objects_selects_runtime_only_cpp_objects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proto = Path(tmp)
+            bdir = proto / "build-coverage"
+            bdir.mkdir()
+            (bdir / "cov-rt-native_runtime.o").write_bytes(b"obj")
+            (bdir / "cov-rt-scheduler.o").write_bytes(b"obj")
+            (bdir / "cov-rt-monocypher.o").write_bytes(b"obj")
+            with mock.patch.object(coverage, "PROTO", proto):
+                objs = coverage.cov_runtime_objects(
+                    "build-coverage",
+                    sources=["runtime/scheduler.cpp", "cli/main.cpp"],
+                    rt_sources=[
+                        "runtime/scheduler.cpp",
+                        "runtime/native_runtime.cpp",
+                        "runtime/missing.cpp",
+                        "third_party/monocypher/monocypher.c",
+                    ],
+                )
+        self.assertEqual([p.name for p in objs], ["cov-rt-native_runtime.o"])
+
+    def test_export_uses_input_files_manifest_for_large_raw_sets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            raws = [work / f"p-{i}.profraw" for i in range(70)]
+            seen = []
+
+            def fake_run(cmd, **kwargs):
+                seen.append(cmd)
+                if "export" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout='{"data": []}', stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(coverage.subprocess, "run", side_effect=fake_run):
+                data, warnings = coverage.export("llvm-profdata", "llvm-cov", raws, work / "salus", work, "big")
+            self.assertEqual(data, {"data": []})
+            self.assertEqual(warnings, [])
+            merge_cmd = seen[0]
+            self.assertTrue(any(arg.startswith("--input-files=") for arg in merge_cmd), merge_cmd)
+            manifest = work / "big.proflist"
+            self.assertEqual(len(manifest.read_text(encoding="utf-8").splitlines()), 70)
 
 
 if __name__ == "__main__":

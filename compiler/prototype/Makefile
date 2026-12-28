@@ -36,13 +36,16 @@ OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o)) $(BUILD_DIR)/monocypher
 RT_SOURCES := native_runtime.cpp native_live_io.cpp native_arrays.cpp native_object.cpp native_owned.cpp native_sync.cpp native_observe.cpp native_tasks.cpp native_text.cpp native_record.cpp native_rt_pool.cpp recording.cpp recording_file.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp scalar_io.cpp io_reactor.cpp live_io.cpp spatial.cpp
 RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/rt-monocypher.o
 SAN_RT_OBJS := $(addprefix $(BUILD_DIR)/san-rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/san-rt-monocypher.o
-DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d) $(SAN_RT_OBJS:.o=.d)
+COV_RT_OBJS := $(addprefix $(BUILD_DIR)/cov-rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/cov-rt-monocypher.o
+DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d) $(SAN_RT_OBJS:.o=.d) $(COV_RT_OBJS:.o=.d)
 BINARY  := $(BUILD_DIR)/salus
 RUNTIME := $(BUILD_DIR)/libsalus_rt.a
 SAN_RUNTIME := $(BUILD_DIR)/libsalus_rt_sanitized.a
+COV_RUNTIME := $(BUILD_DIR)/libsalus_rt_cov.a
 SAN_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+RT_COV_FLAGS ?= -O0 -fprofile-instr-generate -fcoverage-mapping
 
-.PHONY: all test sanitized-runtime tsan msan target-runtime clean
+.PHONY: all test sanitized-runtime coverage-runtime tsan msan target-runtime clean
 
 all: $(BINARY)
 
@@ -95,6 +98,22 @@ else
 	$(AR) $(AR_FLAGS) "$@" $(call quote,$(SAN_RT_OBJS))
 endif
 
+# 계측 커버리지 측정을 위한 런타임 아카이브($(BUILD_DIR)/libsalus_rt_cov.a)다.
+coverage-runtime: $(COV_RUNTIME)
+
+$(BUILD_DIR)/cov-rt-%.o: %.cpp Makefile | $(BUILD_DIR)
+	"$${SALUS_RT_CXX:-$(CXX)}" $(STD_FLAGS) $(WARN_FLAGS) $(FP_FLAGS) $(SAN_RT_FRAME_WARN) $(INC_FLAGS) -fPIC $(RT_COV_FLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
+
+$(BUILD_DIR)/cov-rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h Makefile | $(BUILD_DIR)
+	"$${SALUS_RT_CXX:-$(CXX)}" -x c -std=c99 $(FP_FLAGS) $(SAN_RT_FRAME_WARN) -O2 -fPIC -c -o "$@" "$<"
+
+$(COV_RUNTIME): $(COV_RT_OBJS)
+ifeq ($(HOST_OS),Darwin)
+	/usr/bin/libtool -static -D -o "$@" $(call quote,$(COV_RT_OBJS))
+else
+	$(AR) $(AR_FLAGS) "$@" $(call quote,$(COV_RT_OBJS))
+endif
+
 # 크로스 타깃용 정적 런타임 아카이브($(BUILD_DIR)/lib/$(TARGET_TRIPLE)/libsalus_rt.a)를 빌드한다.
 TARGET_TRIPLE ?=
 SYSROOT ?=
@@ -135,6 +154,7 @@ test: all
 	python3 ../../tests/prototype/test_frontend_golden.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_diagnostics_catalog.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_cli_contract.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_phase4_tcb_coverage.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_examples.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_examples_e2e.py "$(abspath $(BINARY))"
 	python3 ../../tests/unit/test_frontend.py "$(abspath $(BINARY))"
@@ -160,7 +180,7 @@ test: all
 # 이 Makefile이 만드는 파일만 제거한다. BUILD_DIR 자체는 그 결과 비어 있을 때만
 # 제거한다. 재귀적으로 삭제하지 않는다.
 clean:
-	rm -f -- $(call quote,$(BINARY) $(RUNTIME) $(SAN_RUNTIME) $(OBJECTS) $(RT_OBJS) $(SAN_RT_OBJS) $(DEPS))
+	rm -f -- $(call quote,$(BINARY) $(RUNTIME) $(SAN_RUNTIME) $(COV_RUNTIME) $(OBJECTS) $(RT_OBJS) $(SAN_RT_OBJS) $(COV_RT_OBJS) $(DEPS))
 	-rmdir -- "$(BUILD_DIR)" 2>/dev/null || true
 
 -include $(DEPS)
