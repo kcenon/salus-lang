@@ -1566,6 +1566,7 @@ namespace {
 
 bool contains_numeric_var(const Type& type, std::unordered_set<const StructInfo*>* seen = nullptr) {
     if (type.is_numeric_var()) return true;
+    if (type.type_id.valid()) return false;
     if (type.element && contains_numeric_var(*type.element, seen)) return true;
     if (type.kind == Kind::FnPtr && type.fn_sig) {
         if (contains_numeric_var(type.fn_sig->result, seen)) return true;
@@ -1606,75 +1607,81 @@ bool contains_numeric_var(const Type& type, std::unordered_set<const StructInfo*
     return false;
 }
 
-} // namespace
-
-TypeId TypeInterner::intern_type(const Type& type) {
-    if (contains_numeric_var(type)) return {};
+TypeId intern_resolved_type(TypeInterner& self, const Type& type) {
+    if (type.type_id.valid() && self.get(type.type_id) != nullptr) return type.type_id;
     switch (type.kind) {
     case Kind::Ref: {
-        const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);
-        return ref(type.mutability, elem);
+        const TypeId elem = type.element ? intern_resolved_type(self, *type.element) : self.prim(Kind::Void);
+        return self.ref(type.mutability, elem);
     }
     case Kind::FnPtr: {
         std::vector<TypeId> params;
-        TypeId res = prim(Kind::Void);
+        TypeId res = self.prim(Kind::Void);
         if (type.fn_sig) {
             params.reserve(type.fn_sig->params.size());
-            for (const Type& p : type.fn_sig->params) params.push_back(intern_type(p));
-            res = intern_type(type.fn_sig->result);
+            for (const Type& p : type.fn_sig->params) params.push_back(intern_resolved_type(self, p));
+            res = intern_resolved_type(self, type.fn_sig->result);
         }
-        return fn_ptr(std::move(params), res);
+        return self.fn_ptr(std::move(params), res);
     }
     case Kind::Slice: {
-        const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);
-        return slice(type.mutability, elem);
+        const TypeId elem = type.element ? intern_resolved_type(self, *type.element) : self.prim(Kind::Void);
+        return self.slice(type.mutability, elem);
     }
     case Kind::RawPtr: {
-        const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);
-        return raw_ptr(type.mutability, elem);
+        const TypeId elem = type.element ? intern_resolved_type(self, *type.element) : self.prim(Kind::Void);
+        return self.raw_ptr(type.mutability, elem);
     }
     case Kind::Array: {
-        const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);
-        return array(elem, type.length, type.rank);
+        const TypeId elem = type.element ? intern_resolved_type(self, *type.element) : self.prim(Kind::Void);
+        return self.array(elem, type.length, type.rank);
     }
     case Kind::Phi:
-        return builtin_wrapper(BuiltinWrapperKind::Phi, {intern_type(engine_detail::phi_inner(type))});
+        return self.builtin_wrapper(BuiltinWrapperKind::Phi,
+                                    {intern_resolved_type(self, engine_detail::phi_inner(type))});
     case Kind::Secret:
-        return builtin_wrapper(BuiltinWrapperKind::Secret, {intern_type(engine_detail::secret_inner(type))});
+        return self.builtin_wrapper(BuiltinWrapperKind::Secret,
+                                    {intern_resolved_type(self, engine_detail::secret_inner(type))});
     case Kind::Channel:
-        return builtin_wrapper(BuiltinWrapperKind::Channel, {intern_type(engine_detail::channel_element(type))});
+        return self.builtin_wrapper(BuiltinWrapperKind::Channel,
+                                    {intern_resolved_type(self, engine_detail::channel_element(type))});
     case Kind::Cell:
-        return builtin_wrapper(BuiltinWrapperKind::Cell, {intern_type(engine_detail::cell_element(type))});
+        return self.builtin_wrapper(BuiltinWrapperKind::Cell,
+                                    {intern_resolved_type(self, engine_detail::cell_element(type))});
     case Kind::Closure:
-        return closure(type.closure);
+        return self.closure(type.closure);
     case Kind::RangeValue:
-        return nominal(type.structure, {}, true);
+        return self.nominal(type.structure, {}, true);
     case Kind::Struct: {
-        if (!type.structure) return nominal(nullptr);
+        if (!type.structure) return self.nominal(nullptr);
         const StructInfo& info = *type.structure;
         if (info.is_tuple()) {
             std::vector<TypeId> elems;
             elems.reserve(info.fields.size());
-            for (const Type& f : info.fields) elems.push_back(intern_type(f));
-            return tuple(std::move(elems), type.structure);
+            for (const Type& f : info.fields) elems.push_back(intern_resolved_type(self, f));
+            return self.tuple(std::move(elems), type.structure);
         }
         if (info.is_option() && !info.variants.empty() && !info.variants.front().fields.empty()) {
-            return builtin_wrapper(BuiltinWrapperKind::Option,
-                                   {intern_type(option_payload(info))}, type.structure);
+            return self.builtin_wrapper(BuiltinWrapperKind::Option,
+                                        {intern_resolved_type(self, option_payload(info))}, type.structure);
         }
         if (info.is_result() && info.variants.size() >= 2) {
-            return builtin_wrapper(BuiltinWrapperKind::Result,
-                                   {intern_type(result_success_type(info)), intern_type(result_error_type(info))},
-                                   type.structure, info.is_inferred_result());
+            return self.builtin_wrapper(BuiltinWrapperKind::Result,
+                                        {intern_resolved_type(self, result_success_type(info)),
+                                         intern_resolved_type(self, result_error_type(info))},
+                                        type.structure, info.is_inferred_result());
         }
         if (const Type* vec_elem = info.vector_element()) {
-            return builtin_wrapper(BuiltinWrapperKind::Vec, {intern_type(*vec_elem)}, type.structure);
+            return self.builtin_wrapper(BuiltinWrapperKind::Vec,
+                                        {intern_resolved_type(self, *vec_elem)}, type.structure);
         }
         if (info.is_arc() && !info.fields.empty()) {
-            return builtin_wrapper(BuiltinWrapperKind::Arc, {intern_type(info.fields.front())}, type.structure);
+            return self.builtin_wrapper(BuiltinWrapperKind::Arc,
+                                        {intern_resolved_type(self, info.fields.front())}, type.structure);
         }
         if (info.is_box() && !info.fields.empty()) {
-            return builtin_wrapper(BuiltinWrapperKind::Box, {intern_type(info.fields.front())}, type.structure);
+            return self.builtin_wrapper(BuiltinWrapperKind::Box,
+                                        {intern_resolved_type(self, info.fields.front())}, type.structure);
         }
         if (info.sync_kind() != SyncKind::None && info.sync_payload()) {
             BuiltinWrapperKind wk = BuiltinWrapperKind::Mutex;
@@ -1686,26 +1693,34 @@ TypeId TypeInterner::intern_type(const Type& type) {
             case SyncKind::RwLockWriteGuard: wk = BuiltinWrapperKind::RwLockWriteGuard; break;
             case SyncKind::None: break;
             }
-            return builtin_wrapper(wk, {intern_type(*info.sync_payload())}, type.structure);
+            return self.builtin_wrapper(wk, {intern_resolved_type(self, *info.sync_payload())}, type.structure);
         }
         if (const ClosureInfo* future = info.owned_future()) {
             std::vector<TypeId> caps;
             caps.reserve(info.fields.size() + 1);
-            for (const Type& f : info.fields) caps.push_back(intern_type(f));
-            caps.push_back(intern_type(future->future_result));
-            return builtin_wrapper(BuiltinWrapperKind::OwnedFuture, std::move(caps), type.structure);
+            for (const Type& f : info.fields) caps.push_back(intern_resolved_type(self, f));
+            caps.push_back(intern_resolved_type(self, future->future_result));
+            return self.builtin_wrapper(BuiltinWrapperKind::OwnedFuture, std::move(caps), type.structure);
         }
         std::vector<TypeId> args;
         if (info.type_argument) {
             const auto raw_args = info.all_type_arguments();
             args.reserve(raw_args.size());
-            for (const Type& a : raw_args) args.push_back(intern_type(a));
+            for (const Type& a : raw_args) args.push_back(intern_resolved_type(self, a));
         }
-        return nominal(type.structure, std::move(args), false);
+        return self.nominal(type.structure, std::move(args), false);
     }
     default:
-        return prim(type.kind, type.unit, type.quantity, type.owned_text, type.frame, type.target);
+        return self.prim(type.kind, type.unit, type.quantity, type.owned_text, type.frame, type.target);
     }
+}
+
+} // namespace
+
+TypeId TypeInterner::intern_type(const Type& type) {
+    if (type.type_id.valid() && get(type.type_id) != nullptr) return type.type_id;
+    if (contains_numeric_var(type)) return {};
+    return intern_resolved_type(*this, type);
 }
 
 } // namespace salus::detail
