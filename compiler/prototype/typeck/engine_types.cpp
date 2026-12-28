@@ -1566,7 +1566,6 @@ namespace {
 
 bool contains_numeric_var(const Type& type, std::unordered_set<const StructInfo*>* seen = nullptr) {
     if (type.is_numeric_var()) return true;
-    if (type.type_id.valid()) return false;
     if (type.element && contains_numeric_var(*type.element, seen)) return true;
     if (type.kind == Kind::FnPtr && type.fn_sig) {
         if (contains_numeric_var(type.fn_sig->result, seen)) return true;
@@ -1608,7 +1607,6 @@ bool contains_numeric_var(const Type& type, std::unordered_set<const StructInfo*
 }
 
 TypeId intern_resolved_type(TypeInterner& self, const Type& type) {
-    if (type.type_id.valid() && self.get(type.type_id) != nullptr) return type.type_id;
     switch (type.kind) {
     case Kind::Ref: {
         const TypeId elem = type.element ? intern_resolved_type(self, *type.element) : self.prim(Kind::Void);
@@ -1718,7 +1716,6 @@ TypeId intern_resolved_type(TypeInterner& self, const Type& type) {
 } // namespace
 
 TypeId TypeInterner::intern_type(const Type& type) {
-    if (type.type_id.valid() && get(type.type_id) != nullptr) return type.type_id;
     if (contains_numeric_var(type)) return {};
     return intern_resolved_type(*this, type);
 }
