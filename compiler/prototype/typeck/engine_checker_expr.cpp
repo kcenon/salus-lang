@@ -14,7 +14,6 @@ bool is_float_kind(Kind kind) noexcept {
 
 bool contains_infer_var_impl(const Type& type, std::unordered_set<const StructInfo*>* seen = nullptr) {
     if (type.is_numeric_var()) return true;
-    if (type.type_id.valid()) return false;
     if (type.element && contains_infer_var_impl(*type.element, seen)) return true;
     if (type.kind == Kind::FnPtr && type.fn_sig) {
         if (contains_infer_var_impl(type.fn_sig->result, seen)) return true;
@@ -89,13 +88,11 @@ bool Checker::allows_infer_kind(const InferVar& var, Kind kind) noexcept {
 }
 
 std::string Checker::format_display_type(const Type& raw, std::unordered_set<const StructInfo*>& seen) const {
-    if (raw.type_id.valid()) return type_text(raw);
-    if (raw.is_numeric_var()) {
-        const Type resolved = resolve_type_vars(raw);
-        if (resolved.is_numeric_var()) return type_text(default_type_of_var(resolved.infer_var));
-        return type_text(resolved);
+    const Type t = resolve_type_vars(raw);
+    if (t.is_numeric_var()) {
+        return type_text(default_type_of_var(t.infer_var));
     }
-    const Type& t = raw;
+    if (!contains_infer_var_impl(t)) return type_text(t);
     if (t.kind == Kind::Array && t.element) {
         return "[" + format_display_type(*t.element, seen) + "; " + std::to_string(t.length) + "]";
     }
@@ -217,38 +214,38 @@ Type Checker::fresh_float_var(Unit unit, bool quantity, Position pos) const {
 
 void Checker::mark_bound_to_local(const Type& type) const {
     if (!infer_ctx_) return;
-    std::unordered_set<const StructInfo*> seen;
-    auto walk = [&](auto& self, const Type& cur) -> void {
-        if (cur.type_id.valid()) return;
-        if (cur.is_numeric_var()) {
-            const std::uint32_t root = find_var(cur.infer_var);
-            if (root != 0 && !infer_ctx_->vars[root].concrete) {
-                infer_ctx_->vars[root].bound_to_local = true;
+    struct Walker {
+        const Checker& checker;
+        std::unordered_set<const StructInfo*> seen;
+        void run(const Type& cur) {
+            if (cur.is_numeric_var()) {
+                const std::uint32_t root = checker.find_var(cur.infer_var);
+                if (root != 0) checker.infer_ctx_->vars[root].bound_to_local = true;
+                return;
             }
-            return;
-        }
-        if (cur.element) self(self, *cur.element);
-        if (cur.kind == Kind::FnPtr && cur.fn_sig) {
-            self(self, cur.fn_sig->result);
-            for (const Type& p : cur.fn_sig->params) self(self, p);
-        }
-        if ((cur.kind == Kind::Struct || cur.kind == Kind::Closure ||
-             cur.kind == Kind::RangeValue) && cur.structure) {
-            if (!seen.insert(cur.structure).second) return;
-            const StructInfo& info = *cur.structure;
-            for (const Type& f : info.fields) self(self, f);
-            if (const Type* vec_elem = info.vector_element()) self(self, *vec_elem);
-            if (const Type* sync = info.sync_payload()) self(self, *sync);
-            if (const ClosureInfo* future = info.owned_future()) self(self, future->future_result);
-            if (info.type_argument) {
-                for (const Type& a : info.all_type_arguments()) self(self, a);
+            if (cur.element) run(*cur.element);
+            if (cur.kind == Kind::FnPtr && cur.fn_sig) {
+                run(cur.fn_sig->result);
+                for (const Type& p : cur.fn_sig->params) run(p);
             }
-            for (const auto& v : info.variants) {
-                for (const Type& f : v.fields) self(self, f);
+            if ((cur.kind == Kind::Struct || cur.kind == Kind::Closure ||
+                 cur.kind == Kind::RangeValue) && cur.structure) {
+                if (!seen.insert(cur.structure).second) return;
+                const StructInfo& info = *cur.structure;
+                for (const Type& f : info.fields) run(f);
+                if (const Type* vec_elem = info.vector_element()) run(*vec_elem);
+                if (const Type* sync = info.sync_payload()) run(*sync);
+                if (const ClosureInfo* future = info.owned_future()) run(future->future_result);
+                if (info.type_argument) {
+                    for (const Type& a : info.all_type_arguments()) run(a);
+                }
+                for (const auto& v : info.variants) {
+                    for (const Type& f : v.fields) run(f);
+                }
             }
         }
     };
-    walk(walk, type);
+    Walker{*this, {}}.run(type);
 }
 
 bool Checker::contains_infer_var(const Type& type) const {
@@ -256,65 +253,68 @@ bool Checker::contains_infer_var(const Type& type) const {
 }
 
 Type Checker::resolve_type_vars(const Type& type) const {
-    if (!infer_ctx_ || type.type_id.valid()) return type;
-    auto walk = [&](auto& self, const Type& cur, bool& changed) -> Type {
-        if (cur.type_id.valid()) return cur;
-        if (cur.is_numeric_var()) {
-            const std::uint32_t root = find_var(cur.infer_var);
-            if (root == 0) return cur;
-            const InferVar& var = infer_ctx_->vars[root];
-            if (var.concrete) {
+    if (!infer_ctx_) return type;
+    struct Walker {
+        const Checker& checker;
+        Type run(const Type& cur, bool& changed) const {
+            if (cur.is_numeric_var()) {
+                const std::uint32_t root = checker.find_var(cur.infer_var);
+                if (root == 0) return cur;
+                const InferVar& var = checker.infer_ctx_->vars[root];
+                if (var.concrete) {
+                    changed = true;
+                    Type out = *var.concrete;
+                    out.quantity = out.quantity || cur.quantity;
+                    out.text_loans = cur.text_loans;
+                    out.type_id = {};
+                    return out;
+                }
+                const Kind want_kind = var.float_var ? Kind::FloatVar : Kind::IntVar;
+                const bool want_qty = var.quantity || cur.quantity;
+                if (cur.kind == want_kind && cur.infer_var == root &&
+                    cur.quantity == want_qty && cur.unit == var.unit) {
+                    return cur;
+                }
                 changed = true;
-                Type out = *var.concrete;
-                out.quantity = out.quantity || cur.quantity;
-                out.text_loans = cur.text_loans;
-                if (out.quantity != var.concrete->quantity) out.type_id = {};
+                Type out = cur;
+                out.kind = want_kind;
+                out.infer_var = root;
+                out.quantity = want_qty;
+                out.unit = var.unit;
+                out.type_id = {};
                 return out;
             }
-            const Kind want_kind = var.float_var ? Kind::FloatVar : Kind::IntVar;
-            const bool want_qty = var.quantity || cur.quantity;
-            if (cur.kind == want_kind && cur.infer_var == root && cur.quantity == want_qty && cur.unit == var.unit) {
-                return cur;
+            if (cur.element) {
+                bool elem_changed = false;
+                Type elem = run(*cur.element, elem_changed);
+                if (!elem_changed) return cur;
+                changed = true;
+                Type out = cur;
+                out.element = std::make_shared<const Type>(std::move(elem));
+                out.type_id = {};
+                return out;
             }
-            changed = true;
-            Type out = cur;
-            out.kind = want_kind;
-            out.infer_var = root;
-            out.quantity = want_qty;
-            out.unit = var.unit;
-            out.type_id = {};
-            return out;
-        }
-        if (cur.element) {
-            bool elem_changed = false;
-            Type elem = self(self, *cur.element, elem_changed);
-            if (!elem_changed) return cur;
-            changed = true;
-            Type out = cur;
-            out.element = std::make_shared<const Type>(std::move(elem));
-            out.type_id = {};
-            return out;
-        }
-        if (cur.kind == Kind::FnPtr && cur.fn_sig) {
-            bool fn_changed = false;
-            std::vector<Type> params;
-            params.reserve(cur.fn_sig->params.size());
-            for (const Type& p : cur.fn_sig->params) {
-                bool p_changed = false;
-                params.push_back(self(self, p, p_changed));
-                fn_changed = fn_changed || p_changed;
+            if (cur.kind == Kind::FnPtr && cur.fn_sig) {
+                bool fn_changed = false;
+                std::vector<Type> params;
+                params.reserve(cur.fn_sig->params.size());
+                for (const Type& p : cur.fn_sig->params) {
+                    bool p_changed = false;
+                    params.push_back(run(p, p_changed));
+                    fn_changed = fn_changed || p_changed;
+                }
+                bool res_changed = false;
+                Type res = run(cur.fn_sig->result, res_changed);
+                fn_changed = fn_changed || res_changed;
+                if (!fn_changed) return cur;
+                changed = true;
+                return fn_ptr_type(std::move(params), std::move(res));
             }
-            bool res_changed = false;
-            Type res = self(self, cur.fn_sig->result, res_changed);
-            fn_changed = fn_changed || res_changed;
-            if (!fn_changed) return cur;
-            changed = true;
-            return fn_ptr_type(std::move(params), std::move(res));
+            return cur;
         }
-        return cur;
     };
     bool changed = false;
-    return walk(walk, type, changed);
+    return Walker{*this}.run(type, changed);
 }
 
 Type Checker::default_type_of_var(std::uint32_t root) const {
@@ -330,232 +330,103 @@ Type Checker::default_type_of_var(std::uint32_t root) const {
 }
 
 Type Checker::materialize_type(const Type& type, Position pos, bool apply_default) const {
-    const Position effective_pos = pos.file != 0 || pos.line != 0 ? pos : Position{};
-    auto walk = [&](auto& self, const Type& raw, bool& changed) -> Type {
-        if (raw.type_id.valid()) return raw;
-        if (raw.is_numeric_var()) {
-            const Type cur = resolve_type_vars(raw);
-            if (!cur.is_numeric_var()) {
-                changed = true;
-                Type out = cur;
-                if (!out.type_id.valid()) out.type_id = analysis_.types.intern_type(out);
-                return out;
-            }
-            if (!apply_default) {
-                if (cur.kind != raw.kind || cur.infer_var != raw.infer_var ||
-                    cur.quantity != raw.quantity || !(cur.unit == raw.unit)) {
-                    changed = true;
-                }
-                return cur;
-            }
-            const std::uint32_t root = find_var(cur.infer_var);
-            Type concrete = default_type_of_var(root);
-            if (root != 0 && !infer_ctx_->vars[root].concrete) {
-                infer_ctx_->vars[root].concrete = concrete;
-                materialize_var_literals(root, concrete);
-            }
-            concrete.quantity = concrete.quantity || cur.quantity;
-            concrete.text_loans = raw.text_loans;
-            concrete.type_id = analysis_.types.intern_type(concrete);
-            changed = true;
-            return concrete;
+    Type cur = resolve_type_vars(type);
+    if (cur.is_numeric_var()) {
+        if (!apply_default) return cur;
+        const std::uint32_t root = find_var(cur.infer_var);
+        Type concrete = default_type_of_var(root);
+        if (root != 0 && !infer_ctx_->vars[root].concrete) {
+            infer_ctx_->vars[root].concrete = concrete;
+            materialize_var_literals(root, concrete);
         }
-        const Type& cur = raw;
-        Type out = cur;
-        bool rebuilt = false;
-        if (cur.kind == Kind::Ref && cur.element && !cur.is_str_ref()) {
-            bool c = false;
-            Type elem = self(self, *cur.element, c);
-            if (c) {
-                out = ref_type(std::move(elem), cur.mutability);
-                rebuilt = true;
-            }
-        } else if (cur.kind == Kind::FnPtr && cur.fn_sig) {
-            bool c = false;
-            std::vector<Type> params;
-            params.reserve(cur.fn_sig->params.size());
-            for (const Type& p : cur.fn_sig->params) {
-                bool pc = false;
-                params.push_back(self(self, p, pc));
-                c = c || pc;
-            }
-            bool rc = false;
-            Type res = self(self, cur.fn_sig->result, rc);
-            c = c || rc;
-            if (c) {
-                out = fn_ptr_type(std::move(params), std::move(res));
-                rebuilt = true;
-            }
-        } else if (cur.kind == Kind::Slice && cur.element) {
-            bool c = false;
-            Type elem = self(self, *cur.element, c);
-            if (c) {
-                out = slice_type(std::move(elem), cur.is_mutable_slice());
-                rebuilt = true;
-            }
-        } else if (cur.kind == Kind::RawPtr && cur.element) {
-            bool c = false;
-            Type elem = self(self, *cur.element, c);
-            if (c) {
-                out = raw_ptr_type(std::move(elem), cur.is_mutable_ptr());
-                rebuilt = true;
-            }
-        } else if (cur.kind == Kind::Array && cur.element) {
-            bool c = false;
-            Type elem = self(self, *cur.element, c);
-            if (c) {
-                out = array_type(std::move(elem), cur.length, effective_pos);
-                rebuilt = true;
-            }
-        } else if (cur.kind == Kind::Phi) {
-            bool c = false;
-            Type inner = self(self, phi_inner(cur), c);
-            if (c) {
-                out = phi_type(std::move(inner));
-                rebuilt = true;
-            }
-        } else if (cur.kind == Kind::Secret) {
-            bool c = false;
-            Type inner = self(self, secret_inner(cur), c);
-            if (c) {
-                out = secret_type(std::move(inner));
-                rebuilt = true;
-            }
-        } else if (cur.kind == Kind::Channel) {
-            bool c = false;
-            Type inner = self(self, channel_element(cur), c);
-            if (c) {
-                out = channel_type(std::move(inner));
-                rebuilt = true;
-            }
-        } else if (cur.kind == Kind::Cell) {
-            bool c = false;
-            Type inner = self(self, cell_element(cur), c);
-            if (c) {
-                out = cell_type(std::move(inner));
-                rebuilt = true;
-            }
-        } else if (cur.kind == Kind::Struct && cur.structure) {
-            const StructInfo& info = *cur.structure;
-            if (info.is_tuple()) {
-                bool c = false;
-                std::vector<Type> fields;
-                fields.reserve(info.fields.size());
-                for (const Type& f : info.fields) {
-                    bool fc = false;
-                    fields.push_back(self(self, f, fc));
-                    c = c || fc;
-                }
-                if (c) {
-                    out = struct_type(tuple_type(std::move(fields), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (is_option(cur)) {
-                bool c = false;
-                Type inner = self(self, option_payload(info), c);
-                if (c) {
-                    out = struct_type(option_type(std::move(inner), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (is_checked_result(cur)) {
-                bool okc = false;
-                bool errc = false;
-                Type ok = self(self, result_success_type(info), okc);
-                Type err = self(self, result_error_type(info), errc);
-                if (okc || errc) {
-                    out = struct_type(*explicit_result(std::move(ok), std::move(err), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (const Type* vec_elem = info.vector_element()) {
-                bool c = false;
-                Type inner = self(self, *vec_elem, c);
-                if (c) {
-                    const StructInfo* vec_info = vector_type_of(std::move(inner), effective_pos);
-                    if (vec_info) {
-                        out = struct_type(*vec_info);
-                        rebuilt = true;
-                    }
-                }
-            } else if (info.is_arc() && !info.fields.empty()) {
-                bool c = false;
-                Type inner = self(self, info.fields.front(), c);
-                if (c) {
-                    out = struct_type(arc_type(std::move(inner), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (info.is_box() && !info.fields.empty()) {
-                bool c = false;
-                Type inner = self(self, info.fields.front(), c);
-                if (c) {
-                    out = struct_type(box_type(std::move(inner), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (info.sync_kind() == SyncKind::Mutex && info.sync_payload()) {
-                bool c = false;
-                Type inner = self(self, *info.sync_payload(), c);
-                if (c) {
-                    out = struct_type(mutex_type(std::move(inner), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (info.sync_kind() == SyncKind::MutexGuard && info.sync_payload()) {
-                bool c = false;
-                Type inner = self(self, *info.sync_payload(), c);
-                if (c) {
-                    out = struct_type(mutex_guard_type(std::move(inner), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (info.sync_kind() == SyncKind::RwLock && info.sync_payload()) {
-                bool c = false;
-                Type inner = self(self, *info.sync_payload(), c);
-                if (c) {
-                    out = struct_type(rwlock_type(std::move(inner), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (info.sync_kind() == SyncKind::RwLockReadGuard && info.sync_payload()) {
-                bool c = false;
-                Type inner = self(self, *info.sync_payload(), c);
-                if (c) {
-                    out = struct_type(rwlock_read_guard_type(std::move(inner), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (info.sync_kind() == SyncKind::RwLockWriteGuard && info.sync_payload()) {
-                bool c = false;
-                Type inner = self(self, *info.sync_payload(), c);
-                if (c) {
-                    out = struct_type(rwlock_write_guard_type(std::move(inner), effective_pos));
-                    rebuilt = true;
-                }
-            } else if (info.type_argument) {
-                bool c = false;
-                std::vector<Type> args;
-                for (const Type& a : info.all_type_arguments()) {
-                    bool ac = false;
-                    args.push_back(self(self, a, ac));
-                    c = c || ac;
-                }
-                if (c) {
-                    out = struct_type(structure_instance(info, std::move(args), effective_pos));
-                    rebuilt = true;
-                }
-            }
-        }
-        if (rebuilt) {
-            changed = true;
-            out.text_loans = cur.text_loans;
-            out.type_id = analysis_.types.intern_type(out);
-            return out;
-        }
+        concrete.quantity = concrete.quantity || cur.quantity;
+        concrete.text_loans = type.text_loans;
+        concrete.type_id = analysis_.types.intern_type(concrete);
+        return concrete;
+    }
+    if (!contains_infer_var_impl(cur)) {
+        if (!cur.type_id.valid()) cur.type_id = analysis_.types.intern_type(cur);
         return cur;
-    };
-    bool changed = false;
-    Type out = walk(walk, type, changed);
+    }
+    const Position effective_pos = pos.file != 0 || pos.line != 0 ? pos : Position{};
+    Type out = cur;
+    if (cur.kind == Kind::Ref && cur.element && !cur.is_str_ref()) {
+        out = ref_type(materialize_type(*cur.element, effective_pos, apply_default), cur.mutability);
+    } else if (cur.kind == Kind::FnPtr && cur.fn_sig) {
+        std::vector<Type> params;
+        params.reserve(cur.fn_sig->params.size());
+        for (const Type& p : cur.fn_sig->params) {
+            params.push_back(materialize_type(p, effective_pos, apply_default));
+        }
+        out = fn_ptr_type(std::move(params), materialize_type(cur.fn_sig->result, effective_pos, apply_default));
+    } else if (cur.kind == Kind::Slice && cur.element) {
+        out = slice_type(materialize_type(*cur.element, effective_pos, apply_default), cur.is_mutable_slice());
+    } else if (cur.kind == Kind::RawPtr && cur.element) {
+        out = raw_ptr_type(materialize_type(*cur.element, effective_pos, apply_default), cur.is_mutable_ptr());
+    } else if (cur.kind == Kind::Array && cur.element) {
+        out = array_type(materialize_type(*cur.element, effective_pos, apply_default), cur.length, effective_pos);
+    } else if (cur.kind == Kind::Phi) {
+        out = phi_type(materialize_type(phi_inner(cur), effective_pos, apply_default));
+    } else if (cur.kind == Kind::Secret) {
+        out = secret_type(materialize_type(secret_inner(cur), effective_pos, apply_default));
+    } else if (cur.kind == Kind::Channel) {
+        out = channel_type(materialize_type(channel_element(cur), effective_pos, apply_default));
+    } else if (cur.kind == Kind::Cell) {
+        out = cell_type(materialize_type(cell_element(cur), effective_pos, apply_default));
+    } else if (cur.kind == Kind::Struct && cur.structure) {
+        const StructInfo& info = *cur.structure;
+        if (info.is_tuple()) {
+            std::vector<Type> fields;
+            fields.reserve(info.fields.size());
+            for (const Type& f : info.fields) fields.push_back(materialize_type(f, effective_pos, apply_default));
+            out = struct_type(tuple_type(std::move(fields), effective_pos));
+        } else if (is_option(cur)) {
+            out = struct_type(option_type(
+                materialize_type(option_payload(info), effective_pos, apply_default), effective_pos));
+        } else if (is_checked_result(cur)) {
+            out = struct_type(*explicit_result(
+                materialize_type(result_success_type(info), effective_pos, apply_default),
+                materialize_type(result_error_type(info), effective_pos, apply_default), effective_pos));
+        } else if (const Type* vec_elem = info.vector_element()) {
+            const StructInfo* vec_info = vector_type_of(
+                materialize_type(*vec_elem, effective_pos, apply_default), effective_pos);
+            if (vec_info) out = struct_type(*vec_info);
+        } else if (info.is_arc() && !info.fields.empty()) {
+            out = struct_type(arc_type(
+                materialize_type(info.fields.front(), effective_pos, apply_default), effective_pos));
+        } else if (info.is_box() && !info.fields.empty()) {
+            out = struct_type(box_type(
+                materialize_type(info.fields.front(), effective_pos, apply_default), effective_pos));
+        } else if (info.sync_kind() == SyncKind::Mutex && info.sync_payload()) {
+            out = struct_type(mutex_type(
+                materialize_type(*info.sync_payload(), effective_pos, apply_default), effective_pos));
+        } else if (info.sync_kind() == SyncKind::MutexGuard && info.sync_payload()) {
+            out = struct_type(mutex_guard_type(
+                materialize_type(*info.sync_payload(), effective_pos, apply_default), effective_pos));
+        } else if (info.sync_kind() == SyncKind::RwLock && info.sync_payload()) {
+            out = struct_type(rwlock_type(
+                materialize_type(*info.sync_payload(), effective_pos, apply_default), effective_pos));
+        } else if (info.sync_kind() == SyncKind::RwLockReadGuard && info.sync_payload()) {
+            out = struct_type(rwlock_read_guard_type(
+                materialize_type(*info.sync_payload(), effective_pos, apply_default), effective_pos));
+        } else if (info.sync_kind() == SyncKind::RwLockWriteGuard && info.sync_payload()) {
+            out = struct_type(rwlock_write_guard_type(
+                materialize_type(*info.sync_payload(), effective_pos, apply_default), effective_pos));
+        } else if (info.type_argument) {
+            std::vector<Type> args;
+            for (const Type& a : info.all_type_arguments()) {
+                args.push_back(materialize_type(a, effective_pos, apply_default));
+            }
+            out = struct_type(structure_instance(info, std::move(args), effective_pos));
+        }
+    }
     out.text_loans = type.text_loans;
-    if (!out.type_id.valid()) out.type_id = analysis_.types.intern_type(out);
+    out.type_id = analysis_.types.intern_type(out);
     return out;
 }
 
 Type Checker::materialize_default(const Type& type, Position pos) const {
-    if (type.type_id.valid()) return type;
+    if (!contains_infer_var_impl(type)) return resolve_type_vars(type);
     return materialize_type(type, pos, true);
 }
 
