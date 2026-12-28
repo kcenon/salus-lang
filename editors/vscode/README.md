@@ -13,13 +13,13 @@ In a new `.sal` file, type `sal-main` and accept the completion to insert a runn
 
 ## Installation
 
-VSIX packages are not tracked in Git. In a fresh clone, build one yourself with `npm ci` and `npm run package`; the filename uses the numeric core version from `package.json` (currently `0.2.0` pre-release aligned with root [`VERSION`](../../VERSION) `0.2.0-alpha.4`, superseding earlier `0.33.0`–`0.39.0` prototype extension numbering). [Building the Package from Source](#building-the-package-from-source) In VS Code, run **Extensions: Install from VSIX...** and select the VSIX matching your OS and CPU. On Apple Silicon Macs, you can also install from the terminal as shown below. The package bundles the Salus interpreter, compiler, and native runtime. [Installing from a VSIX in VS Code](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
+VSIX packages are not tracked in Git. In a fresh clone, build one yourself with `npm ci` and `npm run package`; the filename uses the numeric core version from `package.json` (currently `0.3.0` pre-release aligned with root [`VERSION`](../../VERSION) `0.3.0-alpha.1`, superseding earlier `0.33.0`–`0.39.0` prototype extension numbering). [Building the Package from Source](#building-the-package-from-source) In VS Code, run **Extensions: Install from VSIX...** and select the VSIX matching your OS and CPU. On Apple Silicon Macs, you can also install from the terminal as shown below. The package bundles the Salus interpreter, compiler, and native runtime. [Installing from a VSIX in VS Code](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.2.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.3.0.vsix
 ```
 
-On Linux x86-64, install `editors/vscode/salus-linux-x64-0.2.0.vsix`. You will see `salus-lang.salus@0.2.0` in the installed extensions list. `.sal` files open in **Salus** mode and `.salproj` files open in **Salus Project** mode.
+On Linux x86-64, install `editors/vscode/salus-linux-x64-0.3.0.vsix`. You will see `salus-lang.salus@0.3.0` in the installed extensions list. `.sal` files open in **Salus** mode and `.salproj` files open in **Salus Project** mode.
 
 ## Running and Building in the Editor
 
@@ -366,7 +366,7 @@ To stop and resume a resumed session again (0.38.0), add `"resumeRecordFile"` (w
 - Adding `resumeKeepSources` enables hot-reloading function bodies after resuming: upon resuming, existing revision sources are saved to that store before new revisions are applied (failing to save them logs a diagnostic and does not publish the new recording). To reopen that multi-revision recording, pair the new recording in `replayFile` with this store in `sourcesFrom`. Omitting `resumeKeepSources` keeps running only the inherited revisions (reopen with the original `sourcesFrom`).
 - When the session ends, **Debug Console** prints a single-line status. From 0.38.1 onward, status is determined from Salus's exit code (`0` or recorded panic `1` on publish; `2` with reason on stderr on failure), fixing 0.38.0's check that looked only for file existence and could misreport if another process created the path concurrently. The message states whether the resumed session was saved, skipped (because execution ended before resuming), or failed to save.
 - If Salus terminates by signal after resume was requested, **Debug Console** warns that save status cannot be confirmed (any file at the destination may belong to another process).
-- The runtime accompanying current source builds (`0.2.0`, superseding prototype `0.39.0`) also records sessions that observed EOF before the recording end and then read additional input after resuming, reproducing each read boundary in the new recording. [Walkthrough Example](../../docs/usage.md#sessions-where-input-grew-after-observing-eof)
+- The runtime accompanying current source builds (`0.3.0`, superseding prototype `0.39.0`) also records sessions that observed EOF before the recording end and then read additional input after resuming, reproducing each read boundary in the new recording. [Walkthrough Example](../../docs/usage.md#sessions-where-input-grew-after-observing-eof)
 - Specifying `resumeRecordFile` without `resumeAfterEnd: true` or without `replayFile` is a configuration error. **Run Without Debugging** (**Ctrl+F5**) fails with a Salus usage error. Older Salus binaries reject the argument as a usage error, and extension 0.37.0 ignores `resumeRecordFile` and resumes without saving. [CLI Resumed Recording](../../docs/usage.md#saving-a-resumed-session-as-a-new-recording)
 
 #### Authenticating a Per-Revision Source Store

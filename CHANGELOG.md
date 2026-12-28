@@ -4,9 +4,36 @@ All notable changes to Salus are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [docs/versioning-policy.md](docs/versioning-policy.md) (`MAJOR.MINOR.PATCH[-PRERELEASE]`).
 
-> **Pre-Release Engineering Notice**: Tags `0.2.0-alpha.*` are non-clinical research prototypes (`clinical_regulatory_ready: false`, `v1_release_ready: false`, solo maintainer `bus factor = 1`). They must not be used for medical device software, production, or real patient data (`#32`).
+> **Pre-Release Engineering Notice**: Tags `0.2.0-alpha.*` and `0.3.0-alpha.*` are non-clinical research prototypes (`clinical_regulatory_ready: false`, `v1_release_ready: false`, solo maintainer `bus factor = 1`). They must not be used for medical device software, production, or real patient data (`#32`).
 
 ## [Unreleased]
+
+## [0.3.0-alpha.1] - 2026-12-28
+
+### Phase 1–2 P0 Hardening & Stack RAII (`#586`, `#587`, `#588`, `#589`)
+- **Checked DICOM Numeric Getters (`#586`, PR `#594`)**: Replaced silent-zero fallbacks in `salus.dicom` numeric and tag getters with explicit `Result` error propagation.
+- **Fail-Closed PHI Audit & O(1) Hash Chain (`#587`, PR `#595`)**: Made `Phi::reveal` fail closed in release builds when audit logging is unavailable and cached the audit hash chain to eliminate `O(N^2)` re-hashing.
+- **Opt-In Anti-Attach & HashDoS Hardening (`#588`, PR `#596`)**: Made `PT_DENY_ATTACH` / non-dumpable anti-attach hardening opt-in via `--anti-attach` per conservative review B10 and hardened collection hashing with SipHash-1-3.
+- **Unboxed Stack RAII & OS Thread-Stack Call Guard (`#589`, PR `#597`)**: Lowered non-recursive RAII structs, enums, and fixed arrays up to 8192B unboxed on the stack, permitted unboxed stack aggregates in Class C outside `#[init]`, and replaced the hardcoded 256-call native limit with an OS thread-stack call guard.
+
+### Language Core & Type-System Foundation (`#598`, `#590`, `#591`)
+- **Parsed `TypeExpr` AST, Interned `TypeId`, and Spec Hash Caching (`#598`, PRs `#600`, `#601`, `#602`)**: Replaced plain-string `TypeRef` slicing and flag-based borrow types with a structured `TypeExpr` AST, interned compositional `TypeId` core (including unified `Ref(Mut, TypeId)`), separated `StructInfo` nominal layouts from builtin container metadata, and hash-cached method specialization lookups.
+- **Local Integer Inference (`i32` Default), Unified `&T`/`&mut T`, `fn` Pointers & Immediate `async &mut self` (`#590`, PRs `#604`, `#605`)**: Replaced ad-hoc literal retyping with function-scoped `IntVar`/`FloatVar` inference defaulting unconstrained integers to `i32`, generalized `&T`/`&mut T` and reborrowing across all value types, added non-capturing first-class `fn(...) -> ...` pointers, added immediate-`.await` `async fn(&mut self)` with borrow/lock-guard rejection across `.await`, and added a soundness negative test suite.
+- **Iterative-Drop `Box<T>`, Nested `Vec<T>`, FFI-Bounded `unsafe` Pointers & `JsonValue` DOM (`#591`, PR `#618`)**: Implemented `Box<T>` with iterative drop and Class C static allocation guards, generalized nested `Vec<T>` across arbitrary owned types with unwind leak checks, added FFI-bounded `unsafe` raw pointer primitives (`ptr::from_ref`, `ptr::from_mut`, `cast`, checked single-element deref, `slice::from_raw_parts{,_mut}` while keeping arbitrary pointer arithmetic rejected), and implemented a recursive `JsonValue` DOM parser in `stdlib/salus/json.sal`.
+
+### Standalone MIR Verification & Frozen AST Comparison Engine (`#606`, `#607`, `#608`, `#609`, `#610`, `#611`)
+- **Enforced `mir::verify` & Default MIR VM (`#606`, `#609`, `#610`, `#607`, `#611`, `#608`, PRs `#603`, `#612`–`#617`)**: Added and enforced `mir::verify` with a shared ownership-transfer table before MIR execution or LLVM codegen, closed lowering-failure swallowing paths, made MIR VM the default engine for `salus run` and `salus test`, reported actually executed engines per test case, froze the AST interpreter behind a pre-execution `E_AST` gate under amended ADR-017, and fixed generic struct destructor handling in `salus debug` and native REPL.
+
+### Pinned `Secret<T>`, Default `Phi<T>` & Medical Stdlib Dogfooding (`#592`)
+- **Heap-Pinned `Secret<T>` (`CL-43`) & Immediate FFI Wipe (`#592`, PR `#619`)**: Implemented heap-pinned `Secret<T>` with compile-time copy/clone/format/log rejection, constant-time comparison, `-O3`-verified `crypto_wipe` barrier on drop, and immediate `salus_secret_cstr_free` key wiping across crypto FFI calls.
+- **Default `Phi<T>` & Clinical Stdlib Dogfooding (`#592`, PR `#619`)**: Switched default patient identifiers and demographics across `salus.hl7`, `salus.fhir`, `salus.dicom`, `salus.workflow`, and `salus.audit` to `Phi<str>`/`PatientId` paired with non-revealing clinical helpers (`PatientId` normalized comparison, pure `Phi::map`, masked display), dogfooded `Code<Loinc>`, UCUM quantities, and RAII `DicomDataset`, migrated `examples/hospital_gateway/`, and added `CL-04`/`CL-43`/`CL-72` tests.
+
+### Full-TCB Coverage, Monolith Decomposition & Quality Snapshot (`#593`)
+- **TCB Modularization & ADR-017 Verdict (`#593`, PR `#620`)**: Split compiler C++ monoliths and C99 stdlib shims under 2,500 LOC (with permanent boundary guardrail and recorded exemption for frozen `engine_interpreter.cpp`), decomposed `tests/prototype/test_cli.py`, and recorded the Phase 4 ADR-017 Keep-Frozen verdict.
+- **Authoritative Full-TCB Coverage & CI Gates (`#593`, PR `#621`)**: Added `RT_COV_FLAGS` / `libsalus_rt_cov.a` and split C99 shim coverage (`0` omitted `.cpp`/`.c` TCB sources), raised `cli_pkg.cpp`, `native_build.cpp`, `recording_file.cpp`, `native_text.cpp`, and `live_io.cpp` above `>= 75%` line / `>= 60%` branch and `ownership.cpp` above `>= 80%` branch, enforced `--require-full-tcb` and per-file gates in `prototype-quality.yml`, and published clean-tree snapshot `review/quality/quality-d7163dc.md` (`75.34%` line / `59.77%` branch across `126` measured files).
+- **Pre-Release Bump & Qualification Evidence (`v0.3.0-alpha.1`)**: Bumped authoritative `VERSION` to `0.3.0-alpha.1` (VS Code extension core `0.3.0`) and refreshed Darwin-arm64 and Linux-aarch64 4-suite target-approval evidence.
+
+### Earlier `[Unreleased]` Landed After `v0.2.0-alpha.4` (M21)
 
 ### Language Primitives, Slices & PHI Ownership
 - **Scalar Primitives (`i8`, `i16`, `usize`, `char`) (`#575`)**: Implemented `i8`, `i16`, `usize`, and UTF-8 Unicode scalar `char` literals, checked arithmetic/shifts, lossless vs. lossy casts, surrogate-gap-aware pattern exhaustiveness, C ABI sign/zero-extension attributes, bindgen/LSP support, and paired EN/KO docs across AST, MIR VM, and LLVM native engines.
