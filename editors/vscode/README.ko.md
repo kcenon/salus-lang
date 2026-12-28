@@ -13,13 +13,13 @@
 
 ## 설치
 
-VSIX 파일은 Git으로 추적하지 않습니다. 새로 클론한 저장소에서는 `npm ci`와 `npm run package`로 직접 빌드하며, 파일 이름에는 `package.json`의 숫자 코어 버전(현재 루트 [`VERSION`](../../VERSION) `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스; 과거 `0.33.0`–`0.39.0` 시제품 확장 번호 체계 대체)이 붙습니다([소스에서 패키지 만들기](#소스에서-패키지-만들기)). VS Code의 **Extensions: Install from VSIX...** 명령에서 사용 중인 운영체제와 CPU에 맞는 VSIX를 선택합니다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있습니다. 패키지에는 Salus 인터프리터, 컴파일러, 네이티브 런타임이 포함되어 있습니다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
+VSIX 파일은 Git으로 추적하지 않습니다. 새로 클론한 저장소에서는 `npm ci`와 `npm run package`로 직접 빌드하며, 파일 이름에는 `package.json`의 숫자 코어 버전(현재 루트 [`VERSION`](../../VERSION) `0.3.0-alpha.1`과 정합된 `0.3.0` 사전 릴리스; 과거 `0.33.0`–`0.39.0` 시제품 확장 번호 체계 대체)이 붙습니다([소스에서 패키지 만들기](#소스에서-패키지-만들기)). VS Code의 **Extensions: Install from VSIX...** 명령에서 사용 중인 운영체제와 CPU에 맞는 VSIX를 선택합니다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있습니다. 패키지에는 Salus 인터프리터, 컴파일러, 네이티브 런타임이 포함되어 있습니다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.2.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.3.0.vsix
 ```
 
-Linux x86-64에서는 `editors/vscode/salus-linux-x64-0.2.0.vsix`를 설치합니다. 설치된 확장 목록에서 `salus-lang.salus@0.2.0`을 확인할 수 있습니다. `.sal`은 **Salus**, `.salproj`는 **Salus Project** 언어 모드로 열립니다.
+Linux x86-64에서는 `editors/vscode/salus-linux-x64-0.3.0.vsix`를 설치합니다. 설치된 확장 목록에서 `salus-lang.salus@0.3.0`을 확인할 수 있습니다. `.sal`은 **Salus**, `.salproj`는 **Salus Project** 언어 모드로 열립니다.
 
 ## 편집기에서 실행하고 빌드하기
 
@@ -366,7 +366,7 @@ F5 기록 세션(`recordFile`)을 끝나기 전에 **중지**했다면(단일 �
 - `resumeKeepSources`에 소스 저장소(source store) 경로를 함께 지정하면 이어 간 뒤 함수 본문을 적용할 수 있습니다. 이어 가는 순간 기존 리비전의 소스 원문을 이 저장소에 저장하고, 새 리비전은 저장이 완료된 뒤 적용합니다. 기존 리비전을 저장하지 못하면 터미널에 진단을 출력하고 새 기록을 게시하지 않습니다. 이 설정을 쓴 여러 리비전 기록을 다시 열 때는 새 기록을 `replayFile`에, 이 소스 저장소를 `sourcesFrom`에 지정합니다. `resumeKeepSources`를 생략하면 이어 간 뒤에도 기존 리비전만 실행하므로 물려받은 여러 리비전 기록은 기존 `sourcesFrom` 소스 저장소로 다시 엽니다.
 - 세션이 종료되면 디버그 콘솔에 실제 결과를 한 줄로 출력합니다. 0.38.1부터 Salus가 종료 코드를 반환하면 그 코드로 결과를 판정합니다(게시하면 0이나 기록한 패닉의 1, 게시하지 못하면 표준 오류에 사유를 쓰고 2). 0.38.0은 목적지 파일이 새로 생성되었는지만 확인하여, 세션 도중 다른 프로세스가 같은 경로에 파일을 먼저 만들면 Salus가 게시하지 못해도 저장했다고 알렸습니다. 저장했으면 **이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.**, 기록의 끝에서 이어 가지 않고 끝냈으면 **기록의 끝에서 이어 가지 않았으므로 새 기록(resumeRecordFile)을 저장하지 않았습니다.**, 이어 갔지만 저장하지 못했으면 **이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다…**로 표시됩니다.
 - 이어 가기를 요청한 뒤 Salus가 시그널로 종료되면 **Salus가 신호로 종료하여 이어 간 세션의 새 기록(resumeRecordFile) 저장 여부를 확인할 수 없습니다.**라고 알립니다. 이때 목적지에 파일이 있더라도 다른 프로세스가 만든 파일일 수 있습니다.
-- 현재 소스 빌드(`0.2.0`, 시제품 `0.39.0` 대체)에 포함된 컴파일러·런타임은 기록의 끝 전에 EOF를 만난 뒤 이어 가서 입력을 더 읽은 세션도 저장합니다. 디버그 콘솔에는 이어 가기와 저장 결과를 알립니다. 새 기록은 각 읽기의 경계를 재현합니다. [따라 할 예제](../../docs/usage.ko.md#eof를-본-뒤-입력이-늘어난-세션)
+- 현재 소스 빌드(`0.3.0`, 시제품 `0.39.0` 대체)에 포함된 컴파일러·런타임은 기록의 끝 전에 EOF를 만난 뒤 이어 가서 입력을 더 읽은 세션도 저장합니다. 디버그 콘솔에는 이어 가기와 저장 결과를 알립니다. 새 기록은 각 읽기의 경계를 재현합니다. [따라 할 예제](../../docs/usage.ko.md#eof를-본-뒤-입력이-늘어난-세션)
 - `resumeAfterEnd`가 `true`가 아니거나 `replayFile` 없이 지정하면 구성 오류가 됩니다. 디버깅 없이 실행(Ctrl+F5)하면 Salus의 사용법 오류로 재생하지 않습니다. 이를 지원하지 않는 이전 Salus는 이 인자를 사용법 오류로 거부하므로 시작하지 않습니다. `resumeRecordFile`을 모르는 0.37.0 확장은 이 속성을 무시하고 저장하지 않은 채 이어 갑니다. [CLI의 새 기록](../../docs/usage.ko.md#이어-간-세션을-새-기록으로-남기기)
 
 #### 리비전별 소스 저장소 인증하기
