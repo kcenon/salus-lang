@@ -55,27 +55,39 @@ bool contains_infer_var_impl(const Type& type, std::unordered_set<const StructIn
 }
 
 void cleanup_ephemeral_infer_wrappers(Analysis& analysis) {
-    auto erase_if_infer = [&](auto& table) {
-        std::erase_if(table, [&](const auto& entry) {
-            return contains_infer_var_impl(struct_type(entry.second.info));
-        });
+    // A tuple can point into its own table or another wrapper table. Classify
+    // the entire graph while it is live, independent of hash iteration order.
+    auto visit_tables = [&](auto visit) {
+        visit(analysis.explicit_results);
+        visit(analysis.options);
+        visit(analysis.arcs);
+        visit(analysis.boxes);
+        visit(analysis.mutexes);
+        visit(analysis.mutex_guards);
+        visit(analysis.rwlocks);
+        visit(analysis.rwlock_read_guards);
+        visit(analysis.rwlock_write_guards);
+        visit(analysis.tuples);
+        visit(analysis.vectors);
+        for (auto& [_, instances] : analysis.structure_instances) visit(instances);
     };
-    erase_if_infer(analysis.explicit_results);
-    erase_if_infer(analysis.options);
-    erase_if_infer(analysis.arcs);
-    erase_if_infer(analysis.boxes);
-    erase_if_infer(analysis.mutexes);
-    erase_if_infer(analysis.mutex_guards);
-    erase_if_infer(analysis.rwlocks);
-    erase_if_infer(analysis.rwlock_read_guards);
-    erase_if_infer(analysis.rwlock_write_guards);
-    erase_if_infer(analysis.tuples);
-    erase_if_infer(analysis.vectors);
-    for (auto& [_, instances] : analysis.structure_instances) {
-        std::erase_if(instances, [&](const auto& entry) {
-            return contains_infer_var_impl(struct_type(entry.second));
+    auto info_of = [](const auto& value) -> const StructInfo& {
+        if constexpr (requires { value.info; }) return value.info;
+        else return value;
+    };
+    std::unordered_set<const StructInfo*> ephemeral;
+    visit_tables([&](const auto& table) {
+        for (const auto& [_, value] : table) {
+            const StructInfo& info = info_of(value);
+            if (contains_infer_var_impl(struct_type(info))) ephemeral.insert(&info);
+        }
+    });
+    if (ephemeral.empty()) return;
+    visit_tables([&](auto& table) {
+        std::erase_if(table, [&](const auto& entry) {
+            return ephemeral.contains(&info_of(entry.second));
         });
-    }
+    });
 }
 
 } // namespace

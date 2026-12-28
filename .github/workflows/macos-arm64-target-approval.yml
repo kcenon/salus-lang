@@ -1,32 +1,9 @@
 name: macOS arm64 Target Approval Suite (#89)
 
+# Share one hosted Mac and one normal build across all promotion checks.
 on:
-  push:
-    branches: [develop, main]
-    paths:
-      - "VERSION"
-      - "compiler/prototype/**"
-      - "stdlib/**"
-      - "runtime/abi/**"
-      - "review/g2-coverage/**"
-      - "review/m1-units/**"
-      - "review/m1-hu/**"
-      - "review/target-approval/**"
-      - "tests/g2/test_target_approval_contract.py"
-      - ".github/workflows/macos-arm64-target-approval.yml"
   pull_request:
     branches: [main]
-    paths:
-      - "VERSION"
-      - "compiler/prototype/**"
-      - "stdlib/**"
-      - "runtime/abi/**"
-      - "review/g2-coverage/**"
-      - "review/m1-units/**"
-      - "review/m1-hu/**"
-      - "review/target-approval/**"
-      - "tests/g2/test_target_approval_contract.py"
-      - ".github/workflows/macos-arm64-target-approval.yml"
   workflow_dispatch:
 
 concurrency:
@@ -38,9 +15,9 @@ permissions:
 
 jobs:
   macos-arm64-target-approval:
-    name: macOS arm64 Target Approval (4 Suites, #89)
+    name: macOS arm64 regression, native REPL and target approval
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,11 +37,23 @@ jobs:
             echo "python=$(python3 --version)"
           } | tee artifacts/target-approval-macos-arm64/env.txt
 
+      - name: Install pinned OpenSSL 3 dependency
+        run: |
+          bash scripts/ci/pin_brew.sh openssl@3
+          openssl_root="$(brew --prefix openssl@3)"
+          echo "OPENSSL_ROOT_DIR=${openssl_root}" >> "$GITHUB_ENV"
+          echo "${openssl_root}/bin" >> "$GITHUB_PATH"
+
       - name: Build Salus prototype and ASan/UBSan runtime
         run: |
           jobs="$(sysctl -n hw.ncpu)"
           make -C compiler/prototype -j"$jobs" CXX=clang++ all
           make -C compiler/prototype -j"$jobs" CXX=clang++ sanitized-runtime
+
+      - name: Check the compiler and run the three-engine smoke test
+        run: |
+          compiler/prototype/build/salus check examples/prototype.sal
+          compiler/prototype/build/salus test --engines=both examples/logic.sal
 
       - name: Run 4 target approval suites on macOS arm64 (#89)
         env:
@@ -99,3 +88,72 @@ jobs:
           name: target-approval-macos-arm64
           path: artifacts/target-approval-macos-arm64/
           if-no-files-found: error
+
+      - name: Run C++ static lint (-Werror)
+        run: python3 -IB tools/lint.py
+
+      - name: Run declarative .sal UI and 3-engine run fixtures
+        run: |
+          compiler/prototype/build/salus test --engines=both tests/ui/declarative
+          compiler/prototype/build/salus test --engines=both tests/run/declarative
+
+      - name: Check structural performance guarantees in emitted IR and native code
+        run: python3 -IB tests/perf/test_perf_guarantees.py compiler/prototype/build/salus -v
+
+      - name: Run registry-driven safety-pr regression profile (tools/verify.py)
+        run: SALUS_MAKE_JOBS="$(sysctl -n hw.ncpu)" python3 -IB tools/verify.py --ci-profile safety-pr
+
+      - name: Verify stage selection, prerequisites and compiler binding
+        run: |
+          python3 -IB tests/verify/test_verify.py -v StageInputsCoverReads ChangeSelection StageExecution \
+            VerificationCLI.test_declared_missing_clang_skips_native_stages_and_their_prerequisites \
+            VerificationCLI.test_full_mode_registers_every_stage_in_order \
+            VerificationCLI.test_ci_profile_runs_only_selected_stages_and_matches_workflow
+
+      - name: Build and run standalone C shims under ASan/UBSan and -Werror
+        run: |
+          set -euo pipefail
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Wall -Wextra -Werror -Iruntime/abi \
+            -I"${OPENSSL_ROOT_DIR}/include" -L"${OPENSSL_ROOT_DIR}/lib" \
+            tests/prototype/shim_sanitizer_harness.c \
+            stdlib/salus/framing_shim.c \
+            stdlib/salus/observability_shim.c \
+            stdlib/salus/pacs_bridge_shim.c \
+            stdlib/salus/tls_http_shim.c \
+            stdlib/salus/sqlite_shim.c \
+            -lssl -lcrypto -lsqlite3 -lpthread \
+            -o "${RUNNER_TEMP}/shim_san_harness"
+          SAN_TMP="$(mktemp -d)"
+          trap 'rm -rf "$SAN_TMP" "${RUNNER_TEMP}/shim_san_harness"' EXIT
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            "${RUNNER_TEMP}/shim_san_harness" "$SAN_TMP"
+
+      - name: Run full PrototypeCLI regression suite (test_cli*.py)
+        run: |
+          for s in \
+            tests/prototype/test_cli.py \
+            tests/prototype/test_cli_modules_fmt.py \
+            tests/prototype/test_cli_repl.py \
+            tests/prototype/test_cli_repl_native.py \
+            tests/prototype/test_cli_debug_reload.py \
+            tests/prototype/test_cli_record_interrupted.py \
+            tests/prototype/test_cli_lang_core.py \
+            tests/prototype/test_cli_record_revision.py \
+            tests/prototype/test_cli_record_resume.py; do
+            python3 -IB "$s"
+          done
+
+      - name: Build the native REPL host with ASan and UBSan
+        env:
+          SALUS_CLANGXX: /usr/bin/clang++
+        run: |
+          "$SALUS_CLANGXX" --version
+          make -C compiler/prototype -j3 BUILD_DIR=build-repl-sanitize CXX="$SALUS_CLANGXX" \
+            CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' all
+
+      - name: Test native REPL reloads with ASan-instrumented libraries
+        env:
+          SALUS_CLANGXX: /usr/bin/clang++
+          SALUS_TEST_NATIVE_REPL_SANITIZE: "1"
+        run: python3 -IB tests/prototype/test_cli_repl_native.py compiler/prototype/build-repl-sanitize/salus -k repl_native

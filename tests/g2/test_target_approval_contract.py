@@ -192,6 +192,29 @@ class TargetApprovalContractTests(unittest.TestCase):
         self.assertTrue(ADR_013_DOC_PATH.is_file())
         self.assertIn("#89", ADR_013_DOC_PATH.read_text(encoding="utf-8"))
 
+    def test_macos_promotion_shares_one_runner_and_keeps_release_builds(self) -> None:
+        workflows = MACOS_WORKFLOW_PATH.parent
+        macos = MACOS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        triggers = macos.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
+        self.assertIn("  pull_request:\n    branches: [main]", triggers)
+        self.assertNotIn("push:", triggers)
+        self.assertNotIn("schedule:", triggers)
+        self.assertEqual(macos.count("runs-on: macos-"), 1)
+        self.assertTrue((ROOT / "examples/logic.sal").is_file())
+        for check in ("examples/logic.sal", "--ci-profile safety-pr", "shim_sanitizer_harness.c",
+                      "test_cli_lang_core.py", "SALUS_TEST_NATIVE_REPL_SANITIZE"):
+            self.assertIn(check, macos)
+        for path in ("ci-matrix.yml", "prototype-regression.yml", "prototype-units.yml"):
+            self.assertNotIn("macos-latest", (workflows / path).read_text(encoding="utf-8"))
+        live = (workflows / "kcenon-live-link.yml").read_text(encoding="utf-8")
+        self.assertIn("if: github.event_name == 'workflow_dispatch' || "
+                      "(github.event_name == 'pull_request' && github.base_ref == 'main')\n"
+                      "    runs-on: macos-latest", live)
+        release = (workflows / "release-multiplatform.yml").read_text(encoding="utf-8")
+        self.assertIn('  push:\n    tags: ["v*"]', release)
+        self.assertIn("  pull_request:\n    branches: [main]", release)
+        self.assertIn("runner: macos-latest", release)
+
 
 def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)

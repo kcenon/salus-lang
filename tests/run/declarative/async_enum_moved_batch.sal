@@ -1,0 +1,46 @@
+// engines: mir, native
+// expect-stdout: 0
+// expect-stdout: 13
+// expect-stdout: -23
+// expect-stdout: 4
+module async_enum_moved_batch;
+
+// The empty batch contributes zero. Otherwise the base-ten fold of [1, 3]
+// is 13, and reversing the sign on the [2, 3] path gives -23.
+// Only the four elements of nonempty batches advance the virtual clock.
+enum Batch {
+    Skip,
+    Add(Vec<Box<i32>>),
+    Subtract(Vec<Box<i32>>),
+}
+
+async fn fold(items: &Vec<Box<i32>>) -> i32 {
+    var total = 0;
+    for i in 0..items.len() {
+        time::sleep_until(time::now() + 1).await;
+        total = total * 10 + *items[i];
+    }
+    total
+}
+
+async fn score(batch: Batch) -> i32 {
+    match batch {
+        Batch::Skip => 0,
+        Batch::Add(items) => fold(&items).await,
+        Batch::Subtract(items) => 0 - fold(&items).await,
+    }
+}
+
+fn pair(first: i32, positive: bool) -> Batch {
+    var items = Vec::<Box<i32>>::new();
+    items.push(Box::new(first));
+    items.push(Box::new(3));
+    if positive { Batch::Add(items) } else { Batch::Subtract(items) }
+}
+
+async fn main() {
+    io::println(score(Batch::Skip).await);
+    io::println(score(pair(1, true)).await);
+    io::println(score(pair(2, false)).await);
+    io::println(time::now());
+}
