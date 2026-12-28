@@ -51,7 +51,7 @@ CLANG_STAGES = (
     "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c",
     "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
     "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink",
-    "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "phase2c-box-vec-ptr-json", "phase3-secret-phi-dogfooding", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
+    "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "phase2c-box-vec-ptr-json", "phase3-secret-phi-dogfooding", "phase4-tcb-coverage", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
     "stdlib-path-cli", "cli-modules-fmt", "cli-repl", "cli-repl-native", "cli-debug-reload",
     "cli-record-interrupted", "cli-lang-core", "cli-record-revision", "cli-record-resume",
     "sync-collections", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
@@ -468,6 +468,7 @@ STAGE_INPUTS = {
     "stage7-phi-ownership": (PROCESSOR, "tests/prototype/test_stage7_phi_ownership.py"),
     "phase2c-box-vec-ptr-json": (PROCESSOR, "stdlib/", "tests/prototype/test_phase2c_box_vec_ptr_json.py"),
     "phase3-secret-phi-dogfooding": (PROCESSOR, "stdlib/", "runtime/abi/", "tests/prototype/test_phase3_secret_phi_dogfooding.py"),
+    "phase4-tcb-coverage": (PROCESSOR, "stdlib/", "runtime/abi/", "tests/prototype/test_phase4_tcb_coverage.py"),
     "stdlib-codec-datetime": (PROCESSOR, "stdlib/", "tests/prototype/test_stdlib_codec_datetime_worker.py"),
     "stdlib-crypto-and-doc": (
         PROCESSOR,
@@ -559,7 +560,7 @@ CI_PROFILES = {
         "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
         "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
         "build-autolink", "i64-arithmetic", "pkg-lock-imports",
-        "cli-lsp", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "phase2c-box-vec-ptr-json", "phase3-secret-phi-dogfooding", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
+        "cli-lsp", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "phase2c-box-vec-ptr-json", "phase3-secret-phi-dogfooding", "phase4-tcb-coverage", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
         "stdlib-path-cli", "array-assign-and-float-range", "boundary-guardrails",
         "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner",
         "generic-destructor-debug-repl", "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
@@ -1389,6 +1390,7 @@ def full_stages(binary):
     yield "stage7-phi-ownership", "unittest", py + ["tests/prototype/test_stage7_phi_ownership.py", str(binary)], None
     yield "phase2c-box-vec-ptr-json", "unittest", py + ["tests/prototype/test_phase2c_box_vec_ptr_json.py", str(binary)], None
     yield "phase3-secret-phi-dogfooding", "unittest", py + ["tests/prototype/test_phase3_secret_phi_dogfooding.py", str(binary)], None
+    yield "phase4-tcb-coverage", "unittest", py + ["tests/prototype/test_phase4_tcb_coverage.py", str(binary)], None
     yield "stdlib-codec-datetime", "unittest", py + ["tests/prototype/test_stdlib_codec_datetime_worker.py", str(binary)], None
     yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
     yield "stdlib-path-cli", "unittest", py + ["tests/prototype/test_stdlib_path_cli.py", str(binary)], None

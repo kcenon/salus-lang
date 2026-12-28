@@ -357,6 +357,11 @@ std::string link_prereq_hint(const std::vector<std::string>& extra_flags) {
     return hint;
 }
 
+bool rt_coverage_enabled() noexcept {
+    const char* v = std::getenv("SALUS_RT_COVERAGE");
+    return v && std::string_view(v) == "1";
+}
+
 // 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
 void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize,
           const fs::path& companion = {}, bool release = false,
@@ -366,6 +371,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
     if (!target_triple.empty()) words.push_back("--target=" + target_triple);
     if (!sysroot.empty()) words.push_back("--sysroot=" + sysroot);
+    const bool cov_rt = !sanitize && !release && target_triple.empty() && !archive.empty() && rt_coverage_enabled();
     if (sanitize) {
         words.push_back("-O1");
         // REPL IR에는 Darwin의 dsymutil이 수집할 디버그 정보가 없다.
@@ -380,6 +386,8 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
         } else {
             words.insert(words.end(), {"-pie", "-Wl,--gc-sections", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-s"});
         }
+    } else if (cov_rt) {
+        words.insert(words.end(), {"-O0", "-fprofile-instr-generate"});
     } else {
         words.push_back("-O2");
     }
@@ -589,8 +597,10 @@ std::optional<fs::path> find_stdlib_root(const fs::path& compiler, const fs::pat
 }
 
 fs::path find_runtime_archive(const fs::path& compiler, const fs::path& invoked_compiler,
-                              bool sanitize_native, const std::string& target_triple) {
-    const char* archive_name = sanitize_native ? "libsalus_rt_sanitized.a" : "libsalus_rt.a";
+                              bool sanitize_native, const std::string& target_triple, bool release = false) {
+    const bool use_cov = !sanitize_native && !release && target_triple.empty() && rt_coverage_enabled();
+    const char* archive_name = sanitize_native ? "libsalus_rt_sanitized.a"
+                                               : (use_cov ? "libsalus_rt_cov.a" : "libsalus_rt.a");
     std::error_code ec;
     auto first_existing = [&](const std::vector<fs::path>& candidates) -> std::optional<fs::path> {
         for (const auto& cand : candidates) {
@@ -619,31 +629,37 @@ fs::path find_runtime_archive(const fs::path& compiler, const fs::path& invoked_
         }
     }
 
-    std::vector<fs::path> candidates;
-    for (const fs::path& bin : {compiler, invoked_compiler}) {
-        if (bin.empty() || !bin.has_parent_path()) continue;
-        const fs::path bin_dir = bin.parent_path();
-        const fs::path prefix = bin_dir.parent_path();
-        candidates.push_back(bin_dir / archive_name);
-        candidates.push_back(prefix / "lib" / "salus" / archive_name);
-        candidates.push_back(prefix / "lib" / archive_name);
-        candidates.push_back(prefix / "lib64" / "salus" / archive_name);
-        candidates.push_back(prefix / "lib64" / archive_name);
+    auto search_host = [&](const char* name) -> std::optional<fs::path> {
+        std::vector<fs::path> candidates;
+        for (const fs::path& bin : {compiler, invoked_compiler}) {
+            if (bin.empty() || !bin.has_parent_path()) continue;
+            const fs::path bin_dir = bin.parent_path();
+            const fs::path prefix = bin_dir.parent_path();
+            candidates.push_back(bin_dir / name);
+            candidates.push_back(prefix / "lib" / "salus" / name);
+            candidates.push_back(prefix / "lib" / name);
+            candidates.push_back(prefix / "lib64" / "salus" / name);
+            candidates.push_back(prefix / "lib64" / name);
+        }
+        if (const char* home_dir = std::getenv("SALUS_HOME"); home_dir && *home_dir) {
+            const fs::path base = trim_env_path(home_dir);
+            candidates.push_back(base / "bin" / name);
+            candidates.push_back(base / "lib" / "salus" / name);
+            candidates.push_back(base / "lib" / name);
+        }
+        if (const char* user_home = std::getenv("HOME"); user_home && *user_home) {
+            candidates.push_back(trim_env_path(user_home) / ".local" / "lib" / "salus" / name);
+        }
+        for (const char* sys_dir : {"/usr/local/lib/salus", "/usr/local/lib",
+                                    "/opt/homebrew/lib/salus", "/opt/homebrew/lib", "/usr/lib/salus"}) {
+            candidates.push_back(fs::path(sys_dir) / name);
+        }
+        return first_existing(candidates);
+    };
+    if (const auto found = search_host(archive_name)) return *found;
+    if (use_cov) {
+        if (const auto fallback = search_host("libsalus_rt.a")) return *fallback;
     }
-    if (const char* home_dir = std::getenv("SALUS_HOME"); home_dir && *home_dir) {
-        const fs::path base = trim_env_path(home_dir);
-        candidates.push_back(base / "bin" / archive_name);
-        candidates.push_back(base / "lib" / "salus" / archive_name);
-        candidates.push_back(base / "lib" / archive_name);
-    }
-    if (const char* user_home = std::getenv("HOME"); user_home && *user_home) {
-        candidates.push_back(trim_env_path(user_home) / ".local" / "lib" / "salus" / archive_name);
-    }
-    for (const char* sys_dir : {"/usr/local/lib/salus", "/usr/local/lib",
-                                "/opt/homebrew/lib/salus", "/opt/homebrew/lib", "/usr/lib/salus"}) {
-        candidates.push_back(fs::path(sys_dir) / archive_name);
-    }
-    if (const auto found = first_existing(candidates)) return *found;
 
     const fs::path primary = compiler.parent_path() / archive_name;
     const char* hint = sanitize_native
@@ -717,14 +733,18 @@ void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path
     std::vector<std::string> words{configured && *configured ? configured : "clang"};
     if (!target_triple.empty()) words.push_back("--target=" + target_triple);
     if (!sysroot.empty()) words.push_back("--sysroot=" + sysroot);
-    words.insert(words.end(), {"-std=c99", "-c", sanitize ? "-O1" : (release ? "-O3" : "-O2"),
-                               sanitize ? "-Wframe-larger-than=16384" : "-Wframe-larger-than=8192",
+    const bool cov_shim = !sanitize && !release && target_triple.empty() && rt_coverage_enabled();
+    words.insert(words.end(), {"-std=c99", "-c",
+                               (sanitize || cov_shim) ? "-O1" : (release ? "-O3" : "-O2"),
+                               (sanitize || cov_shim) ? "-Wframe-larger-than=16384" : "-Wframe-larger-than=8192",
                                "-I" + (repo_root / "runtime" / "abi").string(),
                                "-I" + repo_root.string()});
     if (sanitize) {
         words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all"});
     } else if (release) {
         words.insert(words.end(), {"-fPIE", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2"});
+    } else if (cov_shim) {
+        words.insert(words.end(), {"-fprofile-instr-generate", "-fcoverage-mapping"});
     }
     if (!extra_include.empty()) words.push_back("-I" + extra_include);
     words.insert(words.end(), {src_c.string(), "-o", obj_o.string()});
@@ -1191,9 +1211,10 @@ void build_native(const Module& module, const std::string& source, const std::st
     const fs::path invoked_compiler = salus::modules::resolve_invoked_executable(driver);
     const fs::path runtime = compiler.parent_path() / "libsalus_rt.a";
     const fs::path sanitized = compiler.parent_path() / "libsalus_rt_sanitized.a";
-    const fs::path archive = find_runtime_archive(compiler, invoked_compiler, sanitize_native, target_triple);
+    const fs::path cov_rt_archive = compiler.parent_path() / "libsalus_rt_cov.a";
+    const fs::path archive = find_runtime_archive(compiler, invoked_compiler, sanitize_native, target_triple, release);
     const fs::path resolved_dest = fs::weakly_canonical(dest);
-    std::vector<fs::path> inputs{fs::path(source), compiler, runtime, sanitized, archive};
+    std::vector<fs::path> inputs{fs::path(source), compiler, runtime, sanitized, cov_rt_archive, archive};
     if (!invoked_compiler.empty()) inputs.push_back(invoked_compiler);
     for (const auto& imported : module.sources) inputs.emplace_back(imported); // 가져온 모듈도 덮어쓰지 않는다.
     for (const auto& input : inputs) {
@@ -1293,8 +1314,9 @@ void build_native(const Module& module, const std::string& source, const std::st
             if (!fs::is_regular_file(shim_path, ec)) return;
             std::string openssl_prefix;
             if (needs_openssl) openssl_prefix = find_openssl_prefix();
+            const bool cov_shim = !sanitize_native && !release && target_triple.empty() && rt_coverage_enabled();
             std::string key_material = std::string(shim_name) + "|" + effective_cc_id + "|" + target_triple + "|" +
-                                       sysroot + "|" + (release ? "R3" : "D") + "|" +
+                                       sysroot + "|" + (release ? "R3" : (cov_shim ? "COV" : "D")) + "|" +
                                        (sanitize_native ? "1" : "0") + "|" + openssl_prefix + "|" +
                                        abi_digest + "|" + shims_digest;
             if (const auto src_bytes = cli::read_file(shim_path.string())) {

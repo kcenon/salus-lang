@@ -85,9 +85,8 @@ function(salus_add_compiler_layer target_name)
   )
   target_link_libraries(${target_name} PUBLIC Threads::Threads)
   if(SALUS_ENABLE_COVERAGE)
-    # Match tools/coverage.py. The native driver links salus_rt into user programs
-    # without the LLVM profiling runtime, so only instrument the compiler itself.
-    target_compile_options(${target_name} PRIVATE -O0 -g -fprofile-instr-generate -fcoverage-mapping)
+    # Match tools/coverage.py.
+    target_compile_options(${target_name} PRIVATE -O0 -fprofile-instr-generate -fcoverage-mapping)
   endif()
 endfunction()
 
@@ -198,7 +197,7 @@ target_link_options(salus PRIVATE ${SALUS_INST_LINK_FLAGS})
 
 if(SALUS_ENABLE_COVERAGE)
   foreach(target salus_compiler_lib salus)
-    target_compile_options(${target} PRIVATE -O0 -g -fprofile-instr-generate -fcoverage-mapping)
+    target_compile_options(${target} PRIVATE -O0 -fprofile-instr-generate -fcoverage-mapping)
   endforeach()
   target_link_options(salus_compiler_lib PUBLIC -fprofile-instr-generate -fcoverage-mapping)
 endif()
@@ -241,6 +240,19 @@ target_compile_options(salus_rt PRIVATE
 )
 target_link_libraries(salus_rt PUBLIC Threads::Threads)
 target_link_options(salus_rt PUBLIC ${SALUS_INST_LINK_FLAGS})
+
+if(SALUS_ENABLE_COVERAGE)
+  add_library(salus_rt_cov STATIC ${SALUS_RT_SOURCES})
+  set_target_properties(salus_rt_cov PROPERTIES OUTPUT_NAME salus_rt_cov)
+  target_include_directories(salus_rt_cov PUBLIC ${SALUS_LAYER_INCLUDE_DIRS})
+  target_compile_options(salus_rt_cov PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
+    -Wframe-larger-than=16384
+    $<$<NOT:$<BOOL:${MSVC}>>:-fPIC -ffp-contract=off>
+    $<$<COMPILE_LANGUAGE:CXX>:-O0 -fprofile-instr-generate -fcoverage-mapping>
+  )
+  target_link_libraries(salus_rt_cov PUBLIC Threads::Threads)
+endif()
 
 install(TARGETS salus
   RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"

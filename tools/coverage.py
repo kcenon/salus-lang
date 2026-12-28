@@ -35,6 +35,7 @@ PROTO_REL = "compiler/prototype"
 PROTO = ROOT / PROTO_REL
 DEFAULT_BUILD = "build-coverage"   # compiler/prototype/.gitignore의 /build-*/에 든다
 COVERAGE_FLAGS = "-O0 -fprofile-instr-generate -fcoverage-mapping"
+RT_COVERAGE_FLAGS = "-O0 -fPIC -fprofile-instr-generate -fcoverage-mapping"
 STAMP = "coverage-flags.txt"
 DEFAULT_SUITES = (
     "unit", "golden", "diagnostics", "cli-contract", "declarative-sal-runner",
@@ -59,12 +60,10 @@ KNOWN_TOOL_DIRS = ("/Library/Developer/CommandLineTools/usr/bin",
                    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
                    "/usr/lib/llvm/bin", "/usr/local/opt/llvm/bin", "/opt/homebrew/opt/llvm/bin")
 # 계측 빌드에 들었지만 측정 대상으로 세지 않는 파일과 사유다. 수치는 not_measured에 따로 남기고 합계에서 뺀다.
-NOT_MEASURED = {
-    "cpu_job_pool.cpp": ("계측 빌드에 들어가 계측되지만 이 묶음들에서 처리계 실행 파일이 부르지 않는다. 이 파일의 시험은 "
-                         "tests/g2/test_engines.py가 clang++로 따로 빌드하는 실행 파일(계측하지 않음)이 맡는다"),
-}
+# RT_SOURCES는 libsalus_rt_cov.a(SALUS_RT_COVERAGE=1)로 계측되어 네이티브 시험 실행이 모두 합산된다.
+NOT_MEASURED = {}
 # 처리계 실행 파일과 네이티브 런타임 양쪽에 들어가는 파일에 붙이는 설명이다.
-SHARED_NOTE = "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+SHARED_NOTE = "처리계 실행 파일과 계측 네이티브 런타임(libsalus_rt_cov.a) 양쪽 실행을 함께 집계했다"
 RUNTIME_ONLY = ("네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, "
                 "생성된 네이티브 프로그램 안에서 실행된다")
 NO_REGIONS = "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
@@ -187,7 +186,9 @@ def file_counts(export, proto):
 
 
 def shim_file_counts(export_data, root=ROOT):
-    """llvm-cov export JSON에서 C99 stdlib 심 소스의 파일별 줄·분기 수를 {상대 경로: {...}}로 돌려준다."""
+    """llvm-cov export JSON에서 C99 stdlib 심 소스의 파일별 줄·분기 수를 {상대 경로: {...}}로 돌려준다.
+    유니티 래퍼(*_shim.c)가 분할 C99 구현 파일(stdlib/salus/*.c)을 #include하므로 실행 영역이 있는
+    stdlib/salus/*.c 전체를 집계한다."""
     root_res = Path(root).resolve()
     shim_set = set(C99_SHIMS)
     found = {}
@@ -201,11 +202,18 @@ def shim_file_counts(export_data, root=ROOT):
                     continue
             else:
                 rel = Path(raw_name).as_posix()
-            if rel in shim_set:
-                found[rel] = {
-                    "lines": counts(item["summary"], "lines"),
-                    "branches": counts(item["summary"], "branches"),
-                }
+            in_stdlib_c = rel.startswith("stdlib/salus/") and rel.endswith(".c")
+            if not (rel in shim_set or in_stdlib_c):
+                continue
+            line_counts = counts(item["summary"], "lines")
+            if rel not in shim_set and line_counts["count"] == 0:
+                continue
+            if rel in shim_set and line_counts["count"] == 0:
+                continue
+            found[rel] = {
+                "lines": line_counts,
+                "branches": counts(item["summary"], "branches"),
+            }
     return found
 
 
@@ -213,10 +221,9 @@ def summarize_shims(found):
     """C99 stdlib 심 파일별 줄·분기 수치와 합계를 만든다."""
     files = []
     totals = {"lines": {"count": 0, "covered": 0}, "branches": {"count": 0, "covered": 0}}
-    for rel in C99_SHIMS:
-        part = found.get(rel)
-        if not part:
-            continue
+    ordered = [rel for rel in C99_SHIMS if rel in found] + sorted(rel for rel in found if rel not in set(C99_SHIMS))
+    for rel in ordered:
+        part = found[rel]
         row = {"file": rel}
         for key in ("lines", "branches"):
             row[key] = dict(part[key], percent=percent(part[key]))
@@ -441,7 +448,8 @@ def outside_repository(root, build_dir):
             if path not in skip and path not in folders:
                 found.append(path + "/")
         dirs[:] = sorted(d for d in dirs if (prefix + d) in folders)
-        found += [prefix + name for name in sorted(names) if prefix + name not in files]
+        found += [prefix + name for name in sorted(names)
+                  if prefix + name not in files and prefix + name not in skip]
     return sorted(found)
 
 
@@ -454,74 +462,52 @@ def stray_profiles():
     return found
 
 
-def shim_file_counts(export_data, root=ROOT):
-    """llvm-cov export JSON에서 C99 stdlib 심 소스의 파일별 줄·분기 수를 {상대 경로: {...}}로 돌려준다."""
-    root_res = Path(root).resolve()
-    shim_set = set(C99_SHIMS)
-    found = {}
-    for block in export_data.get("data", []):
-        for item in block.get("files", []):
-            raw_name = item["filename"]
-            if os.path.isabs(raw_name):
-                try:
-                    rel = Path(raw_name).resolve().relative_to(root_res).as_posix()
-                except ValueError:
-                    continue
-            else:
-                rel = Path(raw_name).as_posix()
-            if rel in shim_set:
-                found[rel] = {
-                    "lines": counts(item["summary"], "lines"),
-                    "branches": counts(item["summary"], "branches"),
-                }
-    return found
-
-
-def summarize_shims(found):
-    """C99 stdlib 심 파일별 줄·분기 수치와 합계를 만든다."""
-    files = []
-    totals = {"lines": {"count": 0, "covered": 0}, "branches": {"count": 0, "covered": 0}}
-    for rel in C99_SHIMS:
-        part = found.get(rel)
-        if not part:
-            continue
-        row = {"file": rel}
-        for key in ("lines", "branches"):
-            row[key] = dict(part[key], percent=percent(part[key]))
-            add(totals[key], part[key])
-        files.append(row)
-    for key in totals:
-        totals[key]["percent"] = percent(totals[key])
-    return files, totals
-
-
 def build(build_dir, jobs, log):
     binary = PROTO / build_dir / "salus"
+    cov_runtime = PROTO / build_dir / "libsalus_rt_cov.a"
+    san_runtime = PROTO / build_dir / "libsalus_rt_sanitized.a"
     stamp = PROTO / build_dir / STAMP
-    identity = f"CXX={os.environ.get('CXX', '')}\nCXXFLAGS={COVERAGE_FLAGS}\n"
+    identity = f"CXX={os.environ.get('CXX', '')}\nCXXFLAGS={COVERAGE_FLAGS}\nRT_COV_FLAGS={RT_COVERAGE_FLAGS}\n"
     make = ["make", "-C", PROTO_REL, f"BUILD_DIR={build_dir}"]
     if (PROTO / build_dir).is_dir() and (not stamp.is_file() or stamp.read_text(encoding="utf-8") != identity):
         # 다른 플래그로 만든 목적 파일을 make는 낡았다고 보지 않는다. 지우고 다시 만든다.
         subprocess.run([*make, "clean"], cwd=ROOT, capture_output=True)
-    argv = [*make, f"CXXFLAGS={COVERAGE_FLAGS}", f"-j{jobs}", "all"]
+    argv = [*make, f"CXXFLAGS={COVERAGE_FLAGS}", f"RT_COV_FLAGS={RT_COVERAGE_FLAGS}", f"-j{jobs}",
+            "all", "coverage-runtime", "sanitized-runtime"]
     started = time.monotonic()
     with open(log, "wb") as sink:
         done = subprocess.run(argv, cwd=ROOT, stdout=sink, stderr=subprocess.STDOUT)
-    if done.returncode != 0 or not binary.is_file():
+    if done.returncode != 0 or not binary.is_file() or not cov_runtime.is_file() or not san_runtime.is_file():
         tail = Path(log).read_text(encoding="utf-8", errors="replace")[-3000:]
         raise Infra(f"계측 빌드 실패: {shlex.join(argv)}\n{tail}")
     stamp.write_text(identity, encoding="utf-8")
     return binary, round(time.monotonic() - started, 1), shlex.join(argv)
 
 
-def export(llvm_profdata, llvm_cov, raws, binary, work, name):
+def cov_runtime_objects(build_dir, sources, rt_sources):
+    """처리계 실행 파일에 없는 RT_SOURCES 전용 계측 목적 파일(cov-rt-*.o) 목록이다."""
+    src_names = {Path(s).name for s in sources}
+    bdir = PROTO / build_dir
+    objs = []
+    for name in rt_sources:
+        if not name.endswith(".cpp") or Path(name).name in src_names:
+            continue
+        obj = bdir / f"cov-rt-{Path(name).stem}.o"
+        if obj.is_file():
+            objs.append(obj)
+    return objs
+
+
+def export(llvm_profdata, llvm_cov, raws, binary, work, name, extra_objects=()):
     profdata = work / f"{name}.profdata"
     merged = subprocess.run([llvm_profdata, "merge", "-sparse", "-o", str(profdata), *map(str, raws)],
                             capture_output=True, text=True)
     if merged.returncode != 0:
         raise Infra(f"llvm-profdata merge 실패({name}):\n{merged.stderr[-3000:]}")
-    done = subprocess.run([llvm_cov, "export", "-summary-only", f"-instr-profile={profdata}", str(binary)],
-                          capture_output=True, text=True)
+    cov_argv = [llvm_cov, "export", "-summary-only", f"-instr-profile={profdata}", str(binary)]
+    for obj in extra_objects:
+        cov_argv.extend(["-object", str(obj)])
+    done = subprocess.run(cov_argv, capture_output=True, text=True)
     if done.returncode != 0:
         raise Infra(f"llvm-cov export 실패({name}):\n{done.stderr[-3000:]}")
     warnings = [line for line in (merged.stderr + done.stderr).splitlines() if line.strip()]
@@ -541,7 +527,7 @@ def source_files():
     return sorted(files)
 
 
-def measure_shims(llvm_profdata, llvm_cov, cc=None, work=None, root=ROOT):
+def measure_shims(llvm_profdata, llvm_cov, cc=None, work=None, root=ROOT, extra_raws=()):
     """5개 C99 stdlib 심을 llvm 계측으로 컴파일하고 shim_sanitizer_harness.c를 실행해 커버리지를 잰다."""
     compiler = cc or find_tool("clang", "CC") or shutil.which("cc")
     if not compiler:
@@ -591,7 +577,8 @@ def measure_shims(llvm_profdata, llvm_cov, cc=None, work=None, root=ROOT):
             }
         if not raw_path.is_file():
             raise Infra("C99 심 하니스 실행 후 .profraw 파일이 생성되지 않았다")
-        data, warnings = export(llvm_profdata, llvm_cov, [raw_path], harness_bin, work_dir, "shims")
+        all_raws = [raw_path, *extra_raws]
+        data, warnings = export(llvm_profdata, llvm_cov, all_raws, harness_bin, work_dir, "shims")
         files, totals = summarize_shims(shim_file_counts(data, root))
         return {
             "status": "passed",
@@ -686,6 +673,8 @@ def measure(args):
         progress(f"계측 빌드: {PROTO_REL}/{args.build_dir}")
         binary, seconds, command = build(args.build_dir, args.jobs, work / "build.log")
         report["build"] = {"dir": f"{PROTO_REL}/{args.build_dir}", "command": command, "seconds": seconds}
+        sources, rt_sources = makefile_lists((PROTO / "Makefile").read_text(encoding="utf-8"))
+        rt_objects = cov_runtime_objects(args.build_dir, sources, rt_sources)
         before = stray_profiles()
         if before:
             report["warnings"].append("측정 전부터 저장소에 .profraw가 있었다(합산하지 않음): " + ", ".join(sorted(before)))
@@ -694,7 +683,7 @@ def measure(args):
             suite = suite_runner.SUITES[name]
             raw_dir = work / "raw" / name
             raw_dir.mkdir(parents=True)
-            env = dict(os.environ, LLVM_PROFILE_FILE=str(raw_dir / "p-%4m.profraw"))
+            env = dict(os.environ, LLVM_PROFILE_FILE=str(raw_dir / "p-%4m.profraw"), SALUS_RT_COVERAGE="1")
             if suite.build_env:
                 env["CXXFLAGS"] = COVERAGE_FLAGS
             progress(f"{name} 실행 중")
@@ -716,14 +705,13 @@ def measure(args):
             raws = sorted(raw_dir.glob("*.profraw"))
             if not raws:
                 raise Infra(f"{name}: 프로파일이 하나도 생기지 않았다(계측 실행 파일을 쓰지 않았을 수 있다)")
-            data, warnings = export(llvm_profdata, llvm_cov, raws, binary, work, name)
+            data, warnings = export(llvm_profdata, llvm_cov, raws, binary, work, name, extra_objects=rt_objects)
             per_suite[name] = file_counts(data, PROTO)
             report["warnings"] += [f"{name}: {w}" for w in warnings]
         if report["status"] == "passed":
             raws = sorted((work / "raw").rglob("*.profraw"))
-            data, warnings = export(llvm_profdata, llvm_cov, raws, binary, work, "merged")
+            data, warnings = export(llvm_profdata, llvm_cov, raws, binary, work, "merged", extra_objects=rt_objects)
             report["warnings"] += [f"merged: {w}" for w in warnings]
-            sources, rt_sources = makefile_lists((PROTO / "Makefile").read_text(encoding="utf-8"))
             files, totals, not_measured = summarize(file_counts(data, PROTO), per_suite, source_files(),
                                                     sources, rt_sources)
             report.update(files=files, totals=totals, not_measured=not_measured)
@@ -731,13 +719,27 @@ def measure(args):
                 suite["coverage"] = suite_totals(per_suite[suite["suite"]], set(NOT_MEASURED))
             if getattr(args, "with_shims", False):
                 progress("C99 stdlib 심 계측 빌드·실행 중")
-                shim_res = measure_shims(llvm_profdata, llvm_cov, work=work)
+                shim_res = measure_shims(llvm_profdata, llvm_cov, work=work, extra_raws=raws)
                 report["shims"] = shim_res
                 report["warnings"] += [f"shims: {w}" for w in shim_res.get("warnings") or []]
                 if shim_res["status"] != "passed":
                     report["status"] = "failed"
+                elif shim_res.get("files"):
+                    for row in shim_res["files"]:
+                        files.append({
+                            "file": row["file"],
+                            "lines": dict(row["lines"]),
+                            "branches": dict(row["branches"]),
+                        })
+                    files.sort(key=lambda r: r["file"])
+                    for key in ("lines", "branches"):
+                        add(totals[key], shim_res["totals"][key])
+                        totals[key]["percent"] = percent(totals[key])
         if args.keep_profiles:
             shutil.copytree(work / "raw", Path(args.keep_profiles) / "raw", dirs_exist_ok=True)
+            shim_prof = work / "shims.profraw"
+            if shim_prof.is_file():
+                shutil.copy2(shim_prof, Path(args.keep_profiles) / "shims.profraw")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return report

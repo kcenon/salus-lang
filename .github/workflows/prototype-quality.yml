@@ -17,6 +17,7 @@ on:
       - "tools/suite_runner.py"
       - "tools/mutate.py"
       - "tests/g2/test_engine_parity.py"
+      - "tests/prototype/test_phase4_tcb_coverage.py"
       - "tests/fuzz/differential/**"
       - "tests/backends/**"
       - ".github/workflows/prototype-quality.yml"
@@ -35,7 +36,7 @@ jobs:
   quality-and-coverage-gate:
     name: Linux x86-64 Quality, Differential Parity & Coverage Gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,7 +44,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Clang, LLVM coverage tools, and build dependencies
-        run: bash scripts/ci/pin_apt.sh clang llvm cmake ninja-build make python3
+        run: bash scripts/ci/pin_apt.sh clang llvm cmake ninja-build make python3 pkg-config libssl-dev libsqlite3-dev
 
       - name: Build Salus compiler and runtime
         run: make -C compiler/prototype -j"$(nproc)"
@@ -58,7 +59,7 @@ jobs:
       - name: Run 3-engine hazard acceptance scenarios (test_acceptance.py)
         run: python3 -IB tests/acceptance/test_acceptance.py compiler/prototype/build/salus -v
 
-      - name: Collect LLVM source coverage via tools/coverage.py (14 suites)
+      - name: Collect full-TCB LLVM source coverage via tools/coverage.py (34 suites + C99 shims)
         env:
           CXX: clang++
           SALUS_CLANGXX: clang++
@@ -66,20 +67,34 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/salus-cov
           python3 -IB tools/coverage.py \
-            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics,declarative-sal-runner \
+            --with-shims \
+            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,pkg-lock-imports,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics,cli-lint-safety-class,cli-extern-bindgen,declarative-sal-runner,scoped-async-borrow,local-disjoint-borrows,mut-borrow-params,nll-cross-feature,ref-returns,build-autolink,filesystem-io,process-env-time-io,ergonomics-text-dx,general-net-and-stdlib,map-and-json,stdlib-crypto-and-doc,phase2c-box-vec-ptr-json,phase3-secret-phi-dogfooding,cli-record-resume,stdlib-tui,phase4-tcb-coverage \
             --jobs "$(nproc)" \
             --json /tmp/salus-cov/coverage-default.json \
             | tee /tmp/salus-cov/coverage-report.txt
 
-      - name: Run Salus quality gate with coverage floor (tools/quality.py --gate)
+      - name: Run Salus quality gate with full-TCB and per-file coverage floors (tools/quality.py --gate)
         run: |
           set -euo pipefail
           python3 -IB tests/verify/test_quality_tool.py
           mkdir -p /tmp/salus-quality
           python3 -IB tools/quality.py --gate \
             --coverage-json /tmp/salus-cov/coverage-default.json \
-            --min-line-coverage 66 \
-            --min-branch-coverage 52 \
+            --require-full-tcb \
+            --min-line-coverage 72 \
+            --min-branch-coverage 58 \
+            --min-file-line cli_pkg.cpp=75 \
+            --min-file-line native_build.cpp=75 \
+            --min-file-line recording_file.cpp=75 \
+            --min-file-line native_text.cpp=75 \
+            --min-file-line live_io.cpp=75 \
+            --min-file-branch cli_pkg.cpp=60 \
+            --min-file-branch native_build.cpp=60 \
+            --min-file-branch recording_file.cpp=60 \
+            --min-file-branch native_text.cpp=60 \
+            --min-file-branch live_io.cpp=60 \
+            --min-file-branch ownership.cpp=80 \
+            --min-file-branch ownership_liveness.cpp=80 \
             --format text \
             --json /tmp/salus-quality/quality.json \
             --markdown /tmp/salus-quality/quality.md
