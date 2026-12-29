@@ -4,7 +4,7 @@ module salus.pacs.v2;
 import salus.json;
 import salus.strings;
 
-/// Category of rejection produced while decoding and validating a PACS v2 patient list response.
+/// Category of rejection produced while decoding and validating a PACS v2 response.
 export enum DecodeErrorKind {
     ErrorStatus,
     InvalidMediaType,
@@ -18,6 +18,13 @@ export enum DecodeErrorKind {
     EmptyValue,
     InvalidType,
     CountMismatch,
+    InvalidHeader,
+    MissingReleaseRef,
+    DuplicateReleaseRef,
+    UnexpectedReleaseRef,
+    RequestRefMismatch,
+    UnsupportedVersion,
+    InvalidDestination,
 }
 
 /// Structured non-PHI error returned when a PACS v2 response fails validation (V42).
@@ -43,6 +50,13 @@ export fn kind_name(kind: &DecodeErrorKind) -> str {
         DecodeErrorKind::EmptyValue => "EmptyValue",
         DecodeErrorKind::InvalidType => "InvalidType",
         DecodeErrorKind::CountMismatch => "CountMismatch",
+        DecodeErrorKind::InvalidHeader => "InvalidHeader",
+        DecodeErrorKind::MissingReleaseRef => "MissingReleaseRef",
+        DecodeErrorKind::DuplicateReleaseRef => "DuplicateReleaseRef",
+        DecodeErrorKind::UnexpectedReleaseRef => "UnexpectedReleaseRef",
+        DecodeErrorKind::RequestRefMismatch => "RequestRefMismatch",
+        DecodeErrorKind::UnsupportedVersion => "UnsupportedVersion",
+        DecodeErrorKind::InvalidDestination => "InvalidDestination",
     }
 }
 
@@ -713,6 +727,11 @@ export fn decode_patient_list_bytes(
         }
         Ok(_) => {}
     }
+    let text_body = bytes_to_valid_utf8_text(body, status)?;
+    decode_patient_list_utf8(status, text_body, policy)
+}
+
+fn bytes_to_valid_utf8_text(body: Bytes, status: i32) -> Result<str, DecodeError> {
     let n = bytes::len(body);
     if n >= 3 &&
        bytes::get(body, 0) == 239 &&
@@ -735,5 +754,914 @@ export fn decode_patient_list_bytes(
     }
     let text_body = bytes::to_text(body);
     bytes::drop(body);
-    decode_patient_list_utf8(status, text_body, policy)
+    Ok(text_body)
+}
+
+fn parse_valid_json_text(status: i32, content_type: str, body: str) -> Result<json::JsonValue, DecodeError> {
+    if status != 200 {
+        return Err(make_error(DecodeErrorKind::ErrorStatus, status, "non-200 HTTP status rejected"));
+    }
+    validate_content_type(content_type)?;
+    if !is_valid_utf8_text(body) {
+        return Err(make_error(DecodeErrorKind::InvalidEncoding, status, "body is not valid UTF-8"));
+    }
+    let parsed = json::parse(body);
+    match parsed {
+        None => Err(make_error(DecodeErrorKind::MalformedJson, status, "malformed JSON payload")),
+        Some(root) => {
+            if has_duplicate_keys(&root) {
+                return Err(make_error(DecodeErrorKind::DuplicateKey, status, "duplicate JSON object key rejected"));
+            }
+            Ok(root)
+        }
+    }
+}
+
+/// Validated W03 `/api/v2/*` HTTP response security and correlation headers.
+export struct ValidatedV2Headers {
+    export contract_version: str;
+    export request_ref: str;
+    export release_ref: str;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn clone(&self) -> ValidatedV2Headers {
+        ValidatedV2Headers {
+            contract_version: self.contract_version,
+            request_ref: self.request_ref,
+            release_ref: self.release_ref,
+        }
+    }
+}
+
+fn is_header_tchar(b: i32) -> bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+        return true;
+    }
+    b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 ||
+    b == 42 || b == 43 || b == 45 || b == 46 || b == 94 || b == 95 ||
+    b == 96 || b == 124 || b == 126
+}
+
+fn is_safe_token_param(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n == 0 || n > 128 {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b <= 32 || b >= 127 {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Validates mandatory W03 headers (`Cache-Control`, `Pragma`, `X-PACS-Contract-Version`,
+/// `X-PACS-Request-Ref`, and single `X-PACS-Release-Ref` on approved `200 OK` patient reads only).
+#[req("REQ-MED-PACS-V2")]
+export fn validate_v2_headers(
+    http_status: i32,
+    headers_crlf: str,
+    expected_request_ref: str,
+    require_release_ref: bool
+) -> Result<ValidatedV2Headers, DecodeError> {
+    if !is_safe_token_param(expected_request_ref) {
+        return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "invalid expected_request_ref"));
+    }
+    if !is_valid_utf8_text(headers_crlf) {
+        return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "non-UTF-8 response headers"));
+    }
+    let n = text::byte_len(headers_crlf);
+    if n == 0 {
+        return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "missing mandatory v2 response headers"));
+    }
+
+    var cc_count: i32 = 0;
+    var cc_ok = false;
+    var pr_count: i32 = 0;
+    var pr_ok = false;
+    var cv_count: i32 = 0;
+    var cv_val = "";
+    var rq_count: i32 = 0;
+    var rq_val = "";
+    var rl_count: i32 = 0;
+    var rl_val = "";
+
+    var pos: i32 = 0;
+    while pos < n {
+        var line_end = pos;
+        var step = 0;
+        while line_end < n {
+            let b = text::byte_at(headers_crlf, line_end);
+            if b == 13 {
+                if line_end + 1 < n && text::byte_at(headers_crlf, line_end + 1) == 10 {
+                    step = 2;
+                    break;
+                }
+                return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "bare CR in response headers"));
+            }
+            if b == 10 {
+                return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "bare LF in response headers"));
+            }
+            line_end += 1;
+        }
+        if line_end == pos {
+            return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "empty header line"));
+        }
+        let b0 = text::byte_at(headers_crlf, pos);
+        if b0 == 32 || b0 == 9 {
+            return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "obs-fold in response headers"));
+        }
+        let colon = find_byte_range(headers_crlf, pos, line_end, 58);
+        if colon <= pos {
+            return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "malformed header line"));
+        }
+        var k = pos;
+        while k < colon {
+            if !is_header_tchar(text::byte_at(headers_crlf, k)) {
+                return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "invalid header name"));
+            }
+            k += 1;
+        }
+        var vc = colon + 1;
+        while vc < line_end {
+            let vb = text::byte_at(headers_crlf, vc);
+            if (vb < 32 && vb != 9) || vb == 127 {
+                return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "control char in header value"));
+            }
+            vc += 1;
+        }
+        let vs = trim_ows_start(headers_crlf, colon + 1, line_end);
+        let ve = trim_ows_end(headers_crlf, vs, line_end);
+        if ascii_eq_ci_range(headers_crlf, pos, colon, "cache-control") {
+            cc_count += 1;
+            cc_ok = ascii_eq_ci_range(headers_crlf, vs, ve, "no-store");
+        } else if ascii_eq_ci_range(headers_crlf, pos, colon, "pragma") {
+            pr_count += 1;
+            pr_ok = ascii_eq_ci_range(headers_crlf, vs, ve, "no-cache");
+        } else if ascii_eq_ci_range(headers_crlf, pos, colon, "x-pacs-contract-version") {
+            cv_count += 1;
+            cv_val = text::slice(headers_crlf, vs, ve);
+        } else if ascii_eq_ci_range(headers_crlf, pos, colon, "x-pacs-request-ref") {
+            rq_count += 1;
+            rq_val = text::slice(headers_crlf, vs, ve);
+        } else if ascii_eq_ci_range(headers_crlf, pos, colon, "x-pacs-release-ref") {
+            rl_count += 1;
+            rl_val = text::slice(headers_crlf, vs, ve);
+        }
+        pos = if step == 2 { line_end + 2 } else { n };
+    }
+
+    if cv_count != 1 {
+        return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "missing or duplicate X-PACS-Contract-Version"));
+    }
+    if cv_val != "2.0" {
+        return Err(make_error(DecodeErrorKind::UnsupportedVersion, http_status, "unsupported X-PACS-Contract-Version"));
+    }
+    if cc_count != 1 || !cc_ok {
+        return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "Cache-Control must be no-store"));
+    }
+    if pr_count != 1 || !pr_ok {
+        return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "Pragma must be no-cache"));
+    }
+    if rq_count != 1 || text::byte_len(rq_val) == 0 {
+        return Err(make_error(DecodeErrorKind::InvalidHeader, http_status, "missing or duplicate X-PACS-Request-Ref"));
+    }
+    if rq_val != expected_request_ref {
+        return Err(make_error(DecodeErrorKind::RequestRefMismatch, http_status, "X-PACS-Request-Ref does not match request"));
+    }
+    if http_status != 200 || !require_release_ref {
+        if rl_count > 0 {
+            return Err(make_error(DecodeErrorKind::UnexpectedReleaseRef, http_status, "unexpected X-PACS-Release-Ref header"));
+        }
+        return Ok(ValidatedV2Headers {
+            contract_version: cv_val,
+            request_ref: rq_val,
+            release_ref: "",
+        });
+    }
+    if rl_count == 0 || text::byte_len(rl_val) == 0 {
+        return Err(make_error(DecodeErrorKind::MissingReleaseRef, http_status, "missing X-PACS-Release-Ref header"));
+    }
+    if rl_count > 1 {
+        return Err(make_error(DecodeErrorKind::DuplicateReleaseRef, http_status, "duplicate X-PACS-Release-Ref header"));
+    }
+    return Ok(ValidatedV2Headers {
+        contract_version: cv_val,
+        request_ref: rq_val,
+        release_ref: rl_val,
+    });
+}
+
+/// Approved HTTPS/mTLS destination policy for a PACS v2 server (V41).
+export struct ApprovedDestination {
+    export host: str;
+    export port: i32;
+    export ca_pem: str;
+    export client_cert_pem: str;
+    export client_key_pem: str;
+    export tls_profile: i32;
+    export expected_host: str;
+    export expected_port: i32;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn clone(&self) -> ApprovedDestination {
+        ApprovedDestination {
+            host: self.host,
+            port: self.port,
+            ca_pem: self.ca_pem,
+            client_cert_pem: self.client_cert_pem,
+            client_key_pem: self.client_key_pem,
+            tls_profile: self.tls_profile,
+            expected_host: self.expected_host,
+            expected_port: self.expected_port,
+        }
+    }
+}
+
+fn is_safe_host_token(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n == 0 || n > 255 || text::contains(s, "://") || text::contains(s, "..") {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b <= 32 || b >= 127 || b == 47 || b == 92 || b == 63 || b == 35 || b == 64 {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Validates that the destination uses HTTPS/TLS against an explicitly approved host and port.
+#[req("REQ-MED-PACS-V2")]
+export fn validate_approved_destination(dest: &ApprovedDestination) -> Result<i32, DecodeError> {
+    if !is_safe_host_token(dest.host) || !is_safe_host_token(dest.expected_host) {
+        return Err(make_error(DecodeErrorKind::InvalidDestination, 0, "invalid destination host"));
+    }
+    if dest.host != dest.expected_host {
+        return Err(make_error(DecodeErrorKind::InvalidDestination, 0, "unapproved destination host"));
+    }
+    if dest.port < 1 || dest.port > 65535 || dest.port != dest.expected_port {
+        return Err(make_error(DecodeErrorKind::InvalidDestination, 0, "unapproved destination port"));
+    }
+    if text::byte_len(dest.ca_pem) == 0 || has_nul(dest.ca_pem) {
+        return Err(make_error(DecodeErrorKind::InvalidDestination, 0, "CA certificate bundle required"));
+    }
+    if dest.tls_profile != 0 && dest.tls_profile != 1 {
+        return Err(make_error(DecodeErrorKind::InvalidDestination, 0, "unsupported TLS profile"));
+    }
+    if has_nul(dest.client_cert_pem) || has_nul(dest.client_key_pem) {
+        return Err(make_error(DecodeErrorKind::InvalidDestination, 0, "NUL byte in mTLS credential path"));
+    }
+    let has_cert = text::byte_len(dest.client_cert_pem) > 0;
+    let has_key = text::byte_len(dest.client_key_pem) > 0;
+    if has_cert != has_key {
+        return Err(make_error(DecodeErrorKind::InvalidDestination, 0, "incomplete mTLS credential pair"));
+    }
+    return Ok(0);
+}
+
+fn is_url_safe_value(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n == 0 || n > 128 || text::contains(s, "..") {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        let is_alnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+        let is_unreserved = b == 45 || b == 46 || b == 95 || b == 126;
+        if !is_alnum && !is_unreserved {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Validates that `patient_ref` is a safe opaque token rather than a numeric `pk` or raw `patient_id`.
+#[req("REQ-MED-PACS-V2")]
+export fn validate_patient_ref_token(patient_ref: str) -> Result<i32, DecodeError> {
+    let n = text::byte_len(patient_ref);
+    if n < 4 || n > 128 || !is_url_safe_value(patient_ref) {
+        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "invalid patient_ref syntax"));
+    }
+    var all_digits = true;
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(patient_ref, i);
+        if b < 48 || b > 57 {
+            all_digits = false;
+            break;
+        }
+        i += 1;
+    }
+    if all_digits {
+        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "numeric pk cannot be used as patient_ref"));
+    }
+    if ascii_eq_ci_range(patient_ref, 0, 4, "pat-") ||
+       ascii_eq_ci_range(patient_ref, 0, 4, "mrn-") ||
+       (n >= 5 && ascii_eq_ci_range(patient_ref, 0, 5, "test-")) {
+        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "raw patient_id prefix cannot be used as patient_ref"));
+    }
+    return Ok(0);
+}
+
+/// Validates W03 query bounds (`limit`, `offset`, `sort`, single filter) and constructs `/api/v2/patients` path.
+#[req("REQ-MED-PACS-V2")]
+export fn build_patients_list_path(
+    limit: i32,
+    offset: i32,
+    sort: str,
+    filter_key: str,
+    filter_val: str
+) -> Result<str, DecodeError> {
+    if limit < 1 || limit > 100 || offset < 0 {
+        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "invalid pagination parameters"));
+    }
+    let sort_ok = sort == "" || sort == "patient_id:asc" || sort == "patient_id:desc" ||
+                  sort == "patient_name:asc" || sort == "patient_name:desc";
+    if !sort_ok {
+        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "unsupported sort parameter"));
+    }
+    let fk_ok = filter_key == "" || filter_key == "patient_id" || filter_key == "patient_name" ||
+                filter_key == "modality" || filter_key == "study_date";
+    if !fk_ok {
+        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "unsupported filter key"));
+    }
+    if filter_key == "" && text::byte_len(filter_val) > 0 {
+        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "filter_val requires non-empty filter_key"));
+    }
+    if filter_key != "" && !is_url_safe_value(filter_val) {
+        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "invalid filter_val syntax"));
+    }
+    var path = f"/api/v2/patients?limit={limit}&offset={offset}";
+    if sort != "" {
+        path = f"{path}&sort={sort}";
+    }
+    if filter_key != "" {
+        path = f"{path}&{filter_key}={filter_val}";
+    }
+    return Ok(path);
+}
+
+/// Decoded `GET /api/v2/capabilities` descriptor verifying W03 contract v2.0 before patient reads (`T064`).
+export struct Capabilities {
+    export contract_version: str;
+    export protected_patient_reads: bool;
+    export max_limit: i64;
+    export default_limit: i64;
+    export legacy_patient_routes_closed: bool;
+    export direct_qido_closed: bool;
+    export has_all_required_endpoints: bool;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn clone(&self) -> Capabilities {
+        Capabilities {
+            contract_version: self.contract_version,
+            protected_patient_reads: self.protected_patient_reads,
+            max_limit: self.max_limit,
+            default_limit: self.default_limit,
+            legacy_patient_routes_closed: self.legacy_patient_routes_closed,
+            direct_qido_closed: self.direct_qido_closed,
+            has_all_required_endpoints: self.has_all_required_endpoints,
+        }
+    }
+}
+
+fn is_known_capabilities_key(key: str) -> bool {
+    key == "contract_version" ||
+    key == "protected_patient_reads" ||
+    key == "endpoints" ||
+    key == "max_limit" ||
+    key == "default_limit" ||
+    key == "supported_sorts" ||
+    key == "supported_filters" ||
+    key == "legacy_patient_routes_closed" ||
+    key == "direct_qido_closed"
+}
+
+fn extract_required_bool(fields: &Vec<json::JsonField>, key: str, status: i32) -> Result<bool, DecodeError> {
+    let idx = find_field_index(fields, key);
+    if idx < 0 {
+        return Err(make_error(DecodeErrorKind::MissingField, status, "missing required bool field"));
+    }
+    match &fields[idx].value {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "bool field must not be null")),
+        json::JsonValue::Bool(b) => Ok(b),
+        _ => Err(make_error(DecodeErrorKind::InvalidType, status, "field must be a JSON bool")),
+    }
+}
+
+fn check_str_array_nonempty(v: &json::JsonValue, status: i32) -> Result<i32, DecodeError> {
+    match v {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "array field must not be null")),
+        json::JsonValue::Array(items) => {
+            let n = items.len();
+            var i: i32 = 0;
+            while i < n {
+                match &items[i] {
+                    json::JsonValue::Str(s) => {
+                        if has_nul(s) || text::byte_len(strings::trim(s)) == 0 {
+                            return Err(make_error(DecodeErrorKind::EmptyValue, status, "array element must be non-empty string"));
+                        }
+                    }
+                    _ => return Err(make_error(DecodeErrorKind::InvalidType, status, "array element must be string")),
+                }
+                i += 1;
+            }
+            Ok(0)
+        }
+        _ => Err(make_error(DecodeErrorKind::InvalidType, status, "field must be a JSON array")),
+    }
+}
+
+fn decode_capabilities_root(root: &json::JsonValue, status: i32) -> Result<Capabilities, DecodeError> {
+    match root {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "capabilities body must not be null")),
+        json::JsonValue::Object(fields) => {
+            let n = fields.len();
+            var i: i32 = 0;
+            while i < n {
+                if !is_known_capabilities_key(fields[i].key) {
+                    return Err(make_error(DecodeErrorKind::InvalidSchema, status, "unexpected key in capabilities"));
+                }
+                i += 1;
+            }
+            let ver = extract_required_str(fields, "contract_version", status)?;
+            if ver != "2.0" {
+                return Err(make_error(DecodeErrorKind::UnsupportedVersion, status, "contract_version must be 2.0"));
+            }
+            let prot = extract_required_bool(fields, "protected_patient_reads", status)?;
+            let legacy_closed = extract_required_bool(fields, "legacy_patient_routes_closed", status)?;
+            let qido_closed = extract_required_bool(fields, "direct_qido_closed", status)?;
+            if !prot || !legacy_closed || !qido_closed {
+                return Err(make_error(DecodeErrorKind::UnsupportedVersion, status, "protected read invariants disabled"));
+            }
+            let max_limit = extract_required_i64(fields, "max_limit", status)?;
+            let default_limit = extract_required_i64(fields, "default_limit", status)?;
+            if max_limit < 1 || max_limit > 100 || default_limit < 1 || default_limit > max_limit {
+                return Err(make_error(DecodeErrorKind::InvalidSchema, status, "invalid pagination limits in capabilities"));
+            }
+            let ep_idx = find_field_index(fields, "endpoints");
+            if ep_idx < 0 {
+                return Err(make_error(DecodeErrorKind::MissingField, status, "missing endpoints array in capabilities"));
+            }
+            check_str_array_nonempty(&fields[ep_idx].value, status)?;
+            var has_cap = false;
+            var has_cnt = false;
+            var has_lst = false;
+            var has_det = false;
+            match &fields[ep_idx].value {
+                json::JsonValue::Array(items) => {
+                    let m = items.len();
+                    var j: i32 = 0;
+                    while j < m {
+                        match &items[j] {
+                            json::JsonValue::Str(ep) => {
+                                if ep == "/api/v2/capabilities" { has_cap = true; }
+                                if ep == "/api/v2/dashboard/counts" { has_cnt = true; }
+                                if ep == "/api/v2/patients" { has_lst = true; }
+                                if ep == "/api/v2/patients/{patient_ref}" { has_det = true; }
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                }
+                _ => {}
+            }
+            let sorts_idx = find_field_index(fields, "supported_sorts");
+            if sorts_idx >= 0 {
+                check_str_array_nonempty(&fields[sorts_idx].value, status)?;
+            }
+            let filt_idx = find_field_index(fields, "supported_filters");
+            if filt_idx >= 0 {
+                check_str_array_nonempty(&fields[filt_idx].value, status)?;
+            }
+            let has_all = has_cap && has_cnt && has_lst && has_det;
+            if !has_all {
+                return Err(make_error(DecodeErrorKind::UnsupportedVersion, status, "capabilities missing required v2 endpoints"));
+            }
+            Ok(Capabilities {
+                contract_version: ver,
+                protected_patient_reads: prot,
+                max_limit: max_limit,
+                default_limit: default_limit,
+                legacy_patient_routes_closed: legacy_closed,
+                direct_qido_closed: qido_closed,
+                has_all_required_endpoints: has_all,
+            })
+        }
+        _ => Err(make_error(DecodeErrorKind::InvalidSchema, status, "capabilities root must be a JSON object")),
+    }
+}
+
+/// Decodes and validates a `GET /api/v2/capabilities` UTF-8 text response (`T064`).
+#[req("REQ-MED-PACS-V2")]
+export fn decode_capabilities(status: i32, content_type: str, body: str) -> Result<Capabilities, DecodeError> {
+    let root = parse_valid_json_text(status, content_type, body)?;
+    decode_capabilities_root(&root, status)
+}
+
+/// Decodes and validates a raw-byte `GET /api/v2/capabilities` response while dropping `body`.
+#[req("REQ-MED-PACS-V2")]
+export fn decode_capabilities_bytes(status: i32, content_type: str, body: Bytes) -> Result<Capabilities, DecodeError> {
+    if status != 200 {
+        bytes::drop(body);
+        return Err(make_error(DecodeErrorKind::ErrorStatus, status, "non-200 HTTP status rejected"));
+    }
+    match validate_content_type(content_type) {
+        Err(e) => {
+            bytes::drop(body);
+            return Err(e);
+        }
+        Ok(_) => {}
+    }
+    let text_body = bytes_to_valid_utf8_text(body, status)?;
+    decode_capabilities(status, content_type, text_body)
+}
+
+/// Protected aggregate counts decoded from `GET /api/v2/dashboard/counts` (`T001`, `T006`, `T011`, `T021`).
+export struct DashboardCounts {
+    export http_status: i32;
+    export total_patients: i64;
+    export total_studies: i64;
+    export has_patients: bool;
+    export has_studies: bool;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn clone(&self) -> DashboardCounts {
+        DashboardCounts {
+            http_status: self.http_status,
+            total_patients: self.total_patients,
+            total_studies: self.total_studies,
+            has_patients: self.has_patients,
+            has_studies: self.has_studies,
+        }
+    }
+}
+
+/// Wrapper keeping aggregate patient/study counts and status behind `Phi<T>` (V45).
+export struct ProtectedDashboardCounts {
+    counts: Phi<DashboardCounts>;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn counts_phi(&self) -> Phi<DashboardCounts> {
+        self.counts.clone()
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn status_phi(&self) -> Phi<i32> {
+        self.counts.clone().map(|c| c.http_status)
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn total_patients_phi(&self) -> Phi<i64> {
+        self.counts.clone().map(|c| c.total_patients)
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn total_studies_phi(&self) -> Phi<i64> {
+        self.counts.clone().map(|c| c.total_studies)
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn has_patients_phi(&self) -> Phi<bool> {
+        self.counts.clone().map(|c| c.has_patients)
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn has_studies_phi(&self) -> Phi<bool> {
+        self.counts.clone().map(|c| c.has_studies)
+    }
+}
+
+fn decode_dashboard_counts_root(root: &json::JsonValue, status: i32) -> Result<ProtectedDashboardCounts, DecodeError> {
+    match root {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "counts body must not be null")),
+        json::JsonValue::Object(fields) => {
+            let n = fields.len();
+            var i: i32 = 0;
+            while i < n {
+                let k = fields[i].key;
+                if k != "total_patients" && k != "total_studies" {
+                    return Err(make_error(DecodeErrorKind::DisallowedField, status, "unexpected key in dashboard counts"));
+                }
+                i += 1;
+            }
+            let tp = extract_required_i64(fields, "total_patients", status)?;
+            let ts = extract_required_i64(fields, "total_studies", status)?;
+            if tp < 0 || ts < 0 {
+                return Err(make_error(DecodeErrorKind::InvalidSchema, status, "counts must be non-negative"));
+            }
+            let dc = DashboardCounts {
+                http_status: status,
+                total_patients: tp,
+                total_studies: ts,
+                has_patients: tp > 0,
+                has_studies: ts > 0,
+            };
+            Ok(ProtectedDashboardCounts { counts: Phi::<DashboardCounts>::new(dc) })
+        }
+        _ => Err(make_error(DecodeErrorKind::InvalidSchema, status, "dashboard counts root must be a JSON object")),
+    }
+}
+
+/// Decodes and validates `GET /api/v2/dashboard/counts` UTF-8 JSON into `ProtectedDashboardCounts`.
+#[req("REQ-MED-PACS-V2")]
+export fn decode_dashboard_counts(status: i32, content_type: str, body: str) -> Result<ProtectedDashboardCounts, DecodeError> {
+    let root = parse_valid_json_text(status, content_type, body)?;
+    decode_dashboard_counts_root(&root, status)
+}
+
+/// Decodes and validates raw-byte `GET /api/v2/dashboard/counts` while dropping `body`.
+#[req("REQ-MED-PACS-V2")]
+export fn decode_dashboard_counts_bytes(status: i32, content_type: str, body: Bytes) -> Result<ProtectedDashboardCounts, DecodeError> {
+    if status != 200 {
+        bytes::drop(body);
+        return Err(make_error(DecodeErrorKind::ErrorStatus, status, "non-200 HTTP status rejected"));
+    }
+    match validate_content_type(content_type) {
+        Err(e) => {
+            bytes::drop(body);
+            return Err(e);
+        }
+        Ok(_) => {}
+    }
+    let text_body = bytes_to_valid_utf8_text(body, status)?;
+    decode_dashboard_counts(status, content_type, text_body)
+}
+
+/// Role-scoped field policy for `GET /api/v2/patients/{patient_ref}` detail responses.
+export struct DetailFieldPolicy {
+    export allow_patient_name: bool;
+    export allow_birth_date: bool;
+    export allow_sex: bool;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn clone(&self) -> DetailFieldPolicy {
+        DetailFieldPolicy {
+            allow_patient_name: self.allow_patient_name,
+            allow_birth_date: self.allow_birth_date,
+            allow_sex: self.allow_sex,
+        }
+    }
+}
+
+/// Resolves W03 detail field policy for a principal (`U1`, `U2`, `U0`, `UA`), or `None` if unauthorized.
+#[req("REQ-MED-PACS-V2")]
+export fn detail_policy_for_principal(principal: str) -> DetailFieldPolicy? {
+    if principal == "U1" {
+        return Some(DetailFieldPolicy { allow_patient_name: true, allow_birth_date: true, allow_sex: false });
+    }
+    if principal == "U2" || principal == "U0" {
+        return Some(DetailFieldPolicy { allow_patient_name: false, allow_birth_date: false, allow_sex: false });
+    }
+    if principal == "UA" {
+        return Some(DetailFieldPolicy { allow_patient_name: true, allow_birth_date: true, allow_sex: true });
+    }
+    return None;
+}
+
+/// Protected detail response metadata (status and field presence flags).
+export struct DetailMeta {
+    export http_status: i32;
+    export has_patient_name: bool;
+    export has_birth_date: bool;
+    export has_sex: bool;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn clone(&self) -> DetailMeta {
+        DetailMeta {
+            http_status: self.http_status,
+            has_patient_name: self.has_patient_name,
+            has_birth_date: self.has_birth_date,
+            has_sex: self.has_sex,
+        }
+    }
+}
+
+/// Protected patient detail record decoded from `GET /api/v2/patients/{patient_ref}`.
+export struct PatientDetailRow {
+    export patient_ref: Phi<str>;
+    export patient_id: PatientId;
+    export patient_name: Phi<str>?;
+    export birth_date: Phi<str>?;
+    export sex: Phi<str>?;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn clone(&self) -> PatientDetailRow {
+        let nc = match &self.patient_name {
+            Some(v) => Some(v.clone()),
+            None => None,
+        };
+        let bc = match &self.birth_date {
+            Some(v) => Some(v.clone()),
+            None => None,
+        };
+        let sc = match &self.sex {
+            Some(v) => Some(v.clone()),
+            None => None,
+        };
+        PatientDetailRow {
+            patient_ref: self.patient_ref.clone(),
+            patient_id: self.patient_id.clone(),
+            patient_name: nc,
+            birth_date: bc,
+            sex: sc,
+        }
+    }
+}
+
+/// Decoded `GET /api/v2/patients/{patient_ref}` record wrapped behind `Phi<T>` and `PatientId` (V45).
+export struct ProtectedPatientDetail {
+    meta: Phi<DetailMeta>;
+    row: PatientDetailRow;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn meta_phi(&self) -> Phi<DetailMeta> {
+        self.meta.clone()
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn status_phi(&self) -> Phi<i32> {
+        self.meta.clone().map(|m| m.http_status)
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn patient_id(&self) -> PatientId {
+        self.row.patient_id.clone()
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn matches_patient_id(&self, expected: &PatientId) -> Phi<bool> {
+        Phi::<bool>::new(self.row.patient_id.matches(expected))
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn patient_ref_phi(&self) -> Phi<str> {
+        self.row.patient_ref.clone()
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn patient_name_phi(&self) -> Phi<str?> {
+        match &self.row.patient_name {
+            Some(n) => n.clone().map(|s| Some(s)),
+            None => Phi::<str?>::new(None),
+        }
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn birth_date_phi(&self) -> Phi<str?> {
+        match &self.row.birth_date {
+            Some(b) => b.clone().map(|s| Some(s)),
+            None => Phi::<str?>::new(None),
+        }
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn sex_phi(&self) -> Phi<str?> {
+        match &self.row.sex {
+            Some(sx) => sx.clone().map(|s| Some(s)),
+            None => Phi::<str?>::new(None),
+        }
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn has_patient_name_phi(&self) -> Phi<bool> {
+        self.meta.clone().map(|m| m.has_patient_name)
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn has_birth_date_phi(&self) -> Phi<bool> {
+        self.meta.clone().map(|m| m.has_birth_date)
+    }
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn has_sex_phi(&self) -> Phi<bool> {
+        self.meta.clone().map(|m| m.has_sex)
+    }
+}
+
+fn is_allowed_detail_key(key: str, policy: &DetailFieldPolicy) -> bool {
+    if key == "patient_ref" || key == "patient_id" {
+        return true;
+    }
+    if key == "patient_name" {
+        return policy.allow_patient_name;
+    }
+    if key == "birth_date" {
+        return policy.allow_birth_date;
+    }
+    if key == "sex" {
+        return policy.allow_sex;
+    }
+    return false;
+}
+
+fn decode_detail_root(
+    root: &json::JsonValue,
+    status: i32,
+    policy: &DetailFieldPolicy
+) -> Result<ProtectedPatientDetail, DecodeError> {
+    match root {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "detail body must not be null")),
+        json::JsonValue::Object(fields) => {
+            let n = fields.len();
+            var i: i32 = 0;
+            while i < n {
+                let k = fields[i].key;
+                if is_blocked_row_key(k) || !is_allowed_detail_key(k, policy) {
+                    return Err(make_error(DecodeErrorKind::DisallowedField, status, "detail contains disallowed or blocked field"));
+                }
+                i += 1;
+            }
+            let pref = extract_required_str(fields, "patient_ref", status)?;
+            let pid_raw = extract_required_str(fields, "patient_id", status)?;
+            let pid = PatientId::new(pid_raw);
+            if pid.is_empty() {
+                return Err(make_error(DecodeErrorKind::EmptyValue, status, "patient_id must not be empty"));
+            }
+            var pname: Phi<str>? = None;
+            var has_name = false;
+            if policy.allow_patient_name {
+                let raw_name = extract_required_str(fields, "patient_name", status)?;
+                pname = Some(Phi::new(raw_name));
+                has_name = true;
+            }
+            var bdate: Phi<str>? = None;
+            var has_bdate = false;
+            if policy.allow_birth_date {
+                let raw_bd = extract_required_str(fields, "birth_date", status)?;
+                bdate = Some(Phi::new(raw_bd));
+                has_bdate = true;
+            }
+            var sx: Phi<str>? = None;
+            var has_sx = false;
+            if policy.allow_sex {
+                let raw_sx = extract_required_str(fields, "sex", status)?;
+                sx = Some(Phi::new(raw_sx));
+                has_sx = true;
+            }
+            let meta = DetailMeta {
+                http_status: status,
+                has_patient_name: has_name,
+                has_birth_date: has_bdate,
+                has_sex: has_sx,
+            };
+            let row = PatientDetailRow {
+                patient_ref: Phi::new(pref),
+                patient_id: pid,
+                patient_name: pname,
+                birth_date: bdate,
+                sex: sx,
+            };
+            Ok(ProtectedPatientDetail {
+                meta: Phi::<DetailMeta>::new(meta),
+                row: row,
+            })
+        }
+        _ => Err(make_error(DecodeErrorKind::InvalidSchema, status, "patient detail root must be a JSON object")),
+    }
+}
+
+/// Decodes and validates a `GET /api/v2/patients/{patient_ref}` UTF-8 JSON response under `policy`.
+#[req("REQ-MED-PACS-V2")]
+export fn decode_patient_detail(
+    status: i32,
+    content_type: str,
+    body: str,
+    policy: &DetailFieldPolicy
+) -> Result<ProtectedPatientDetail, DecodeError> {
+    let root = parse_valid_json_text(status, content_type, body)?;
+    decode_detail_root(&root, status, policy)
+}
+
+/// Decodes and validates a raw-byte `GET /api/v2/patients/{patient_ref}` response while dropping `body`.
+#[req("REQ-MED-PACS-V2")]
+export fn decode_patient_detail_bytes(
+    status: i32,
+    content_type: str,
+    body: Bytes,
+    policy: &DetailFieldPolicy
+) -> Result<ProtectedPatientDetail, DecodeError> {
+    if status != 200 {
+        bytes::drop(body);
+        return Err(make_error(DecodeErrorKind::ErrorStatus, status, "non-200 HTTP status rejected"));
+    }
+    match validate_content_type(content_type) {
+        Err(e) => {
+            bytes::drop(body);
+            return Err(e);
+        }
+        Ok(_) => {}
+    }
+    let text_body = bytes_to_valid_utf8_text(body, status)?;
+    decode_patient_detail(status, content_type, text_body, policy)
 }

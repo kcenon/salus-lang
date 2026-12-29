@@ -20,7 +20,9 @@ enum salus_net_status {
     SALUS_NET_ERR_NOT_FOUND = -8,
     SALUS_NET_ERR_HTTP_PARSE = -9,
     SALUS_NET_ERR_NUL = -10,
-    SALUS_NET_ERR_UTF8 = -11
+    SALUS_NET_ERR_UTF8 = -11,
+    SALUS_NET_ERR_BODY_TOO_LARGE = -12,
+    SALUS_NET_ERR_HEADER_TOO_LARGE = -13
 };
 
 /* Cross-backend contract limits enforced identically by standalone C99 and kcenon::network. */
@@ -147,6 +149,26 @@ int32_t salus_rt_https_request_profile(
     int32_t tls_profile,
     int32_t timeout_ms);
 
+/* Bounded HTTPS/mTLS request accepting an optional bearer token (zeroized on wire buffer drop)
+ * and caller-specified pre-allocation response header/body limits (e.g. W03 8 KiB / 1 MiB). */
+int32_t salus_rt_https_request_bounded_secret(
+    const char* method,
+    const char* host,
+    int32_t port,
+    const char* path,
+    const char* content_type,
+    const char* extra_headers_crlf,
+    const char* bearer_token_secret,
+    const char* body_or_hex,
+    int32_t binary_body,
+    const char* ca_pem,
+    const char* client_cert_pem,
+    const char* client_key_pem,
+    int32_t tls_profile,
+    int32_t max_header_bytes,
+    int32_t max_response_body_bytes,
+    int32_t timeout_ms);
+
 int32_t salus_rt_http_response_status(int32_t resp_handle);
 const char* salus_rt_http_response_body(int32_t resp_handle);
 const char* salus_rt_http_response_header(int32_t resp_handle, const char* name);
@@ -154,6 +176,8 @@ const char* salus_rt_http_response_headers(int32_t resp_handle);
 int32_t salus_rt_http_response_body_len(int32_t resp_handle);
 const char* salus_rt_http_response_body_hex(int32_t resp_handle);
 int32_t salus_rt_http_response_close(int32_t resp_handle);
+/* Returns count of currently open HTTP/HTTPS response handle slots. */
+int32_t salus_rt_http_response_active_count(void);
 
 /* Sends an HTTP/1.1 response on tls_stream_handle. Empty/NULL content_type defaults to
  * "application/json"; NULL body defaults to "". Returns bytes written (> 0) or negative status. */

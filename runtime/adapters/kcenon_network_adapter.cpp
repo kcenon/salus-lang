@@ -204,6 +204,18 @@ struct HttpRespSlot {
     bool body_is_utf8 = false;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string headers_crlf;
+
+    ~HttpRespSlot() {
+        if (!body_bytes.empty()) {
+            OPENSSL_cleanse(body_bytes.data(), body_bytes.size());
+        }
+        if (!body_text.empty()) {
+            OPENSSL_cleanse(body_text.data(), body_text.size());
+        }
+        if (!headers_crlf.empty()) {
+            OPENSSL_cleanse(headers_crlf.data(), headers_crlf.size());
+        }
+    }
 };
 
 struct NetTlsState {
@@ -368,18 +380,20 @@ bool iequals_ascii_sv(std::string_view a, std::string_view b) noexcept {
     return true;
 }
 
-bool is_forbidden_override_header(std::string_view name, bool forbid_ct) noexcept {
+bool is_forbidden_override_header(std::string_view name, bool forbid_ct, bool forbid_auth = false) noexcept {
     return iequals_ascii_sv(name, "host") ||
            iequals_ascii_sv(name, "content-length") ||
            iequals_ascii_sv(name, "transfer-encoding") ||
            iequals_ascii_sv(name, "connection") ||
-           (forbid_ct && iequals_ascii_sv(name, "content-type"));
+           (forbid_ct && iequals_ascii_sv(name, "content-type")) ||
+           (forbid_auth && iequals_ascii_sv(name, "authorization"));
 }
 
 bool parse_extra_headers(
     const char* extra_headers_crlf,
     bool forbid_ct,
-    std::vector<std::pair<std::string, std::string>>& out_headers) {
+    std::vector<std::pair<std::string, std::string>>& out_headers,
+    bool forbid_auth = false) {
     out_headers.clear();
     if (!extra_headers_crlf || *extra_headers_crlf == '\0') return true;
     const std::size_t len = std::strlen(extra_headers_crlf);
@@ -409,7 +423,7 @@ bool parse_extra_headers(
         for (unsigned char c : name) {
             if (!is_tchar_byte(c)) return false;
         }
-        if (is_forbidden_override_header(name, forbid_ct)) return false;
+        if (is_forbidden_override_header(name, forbid_ct, forbid_auth)) return false;
         std::string_view val = line.substr(colon + 1);
         for (unsigned char c : val) {
             if (c != '\t' && (c < 0x20u || c == 0x7Fu)) return false;
@@ -1465,6 +1479,126 @@ int32_t salus_rt_https_request_profile(
         true, ca_pem, client_cert_pem, client_key_pem, tls_profile, timeout_ms);
 }
 
+int32_t salus_rt_https_request_bounded_secret(
+    const char* method,
+    const char* host,
+    int32_t port,
+    const char* path,
+    const char* content_type,
+    const char* extra_headers_crlf,
+    const char* bearer_token_secret,
+    const char* body_or_hex,
+    int32_t binary_body,
+    const char* ca_pem,
+    const char* client_cert_pem,
+    const char* client_key_pem,
+    int32_t tls_profile,
+    int32_t max_header_bytes,
+    int32_t max_response_body_bytes,
+    int32_t timeout_ms) {
+    if (!method || !*method || !host || !*host || port <= 0 || port > 65535 ||
+        !path || !*path || !ca_pem || !*ca_pem || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs ||
+        max_header_bytes < 1 || max_header_bytes > kMaxIoBytes ||
+        max_response_body_bytes < 0 || max_response_body_bytes > kMaxIoBytes) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    if (tls_profile != SALUS_TLS_PROFILE_TLS13 && tls_profile != SALUS_TLS_PROFILE_TLS12_MIN) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    const bool has_bearer = (bearer_token_secret && *bearer_token_secret);
+    if (has_bearer && has_crlf_or_ctl(bearer_token_secret, true)) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    const char* ct = (content_type && *content_type) ? content_type : "application/json";
+    if (has_crlf_or_ctl(method, true) || has_crlf_or_ctl(host, true) ||
+        has_crlf_or_ctl(path, true) || has_crlf_or_ctl(ct, false)) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    std::string auth_value;
+    try {
+        std::vector<std::pair<std::string, std::string>> extra_hdrs;
+        if (!parse_extra_headers(extra_headers_crlf, true, extra_hdrs, has_bearer)) {
+            return SALUS_NET_ERR_INVALID;
+        }
+        std::vector<uint8_t> bin_body;
+        if (binary_body != 0) {
+            if (!decode_hex_bytes(body_or_hex, bin_body)) return SALUS_NET_ERR_INVALID;
+        } else if (body_or_hex && std::strlen(body_or_hex) > static_cast<std::size_t>(kMaxIoBytes)) {
+            return SALUS_NET_ERR_INVALID;
+        }
+        const auto parsed = parse_host_target(host);
+        if (!parsed) return SALUS_NET_ERR_INVALID;
+        kcenon::network::facade::http_facade::client_config cfg{};
+        cfg.host = parsed->bare_host;
+        cfg.port = static_cast<std::uint16_t>(port);
+        cfg.use_tls = true;
+        cfg.use_ssl = true;
+        cfg.path = path;
+        cfg.timeout = std::chrono::milliseconds(timeout_ms);
+        cfg.max_body_bytes = static_cast<std::size_t>(max_response_body_bytes);
+        cfg.security = (tls_profile == SALUS_TLS_PROFILE_TLS12_MIN)
+            ? kcenon::network::tls_profile::standard_tls12
+            : kcenon::network::tls_profile::messaging_tls13;
+        cfg.transport_sec = make_security(host, ca_pem, client_cert_pem, client_key_pem, tls_profile);
+        cfg.explicit_security = true;
+
+        kcenon::network::http::http_request req{};
+        req.method = method;
+        req.target = path;
+        req.set_header("Host", format_http_host_header(*parsed, port));
+        req.set_header("Content-Type", ct);
+        if (has_bearer) {
+            auth_value = "Bearer ";
+            auth_value += bearer_token_secret;
+            req.headers.emplace_back("Authorization", auth_value);
+        }
+        for (const auto& kv : extra_hdrs) {
+            req.headers.emplace_back(kv.first, kv.second);
+        }
+        if (binary_body != 0) {
+            req.body = std::move(bin_body);
+        } else if (body_or_hex && *body_or_hex) {
+            req.set_body(body_or_hex);
+        }
+        req.set_header("Content-Length", std::to_string(req.body.size()));
+        req.set_header("Connection", "close");
+
+        auto res = kcenon::network::facade::http_facade::send_request(cfg, req);
+        for (auto& kv : req.headers) {
+            if (!kv.second.empty()) OPENSSL_cleanse(kv.second.data(), kv.second.size());
+        }
+        if (!auth_value.empty()) OPENSSL_cleanse(auth_value.data(), auth_value.size());
+        if (res.is_err()) {
+            if (res.error().code == kcenon::network::error_code::message_too_large) {
+                return SALUS_NET_ERR_BODY_TOO_LARGE;
+            }
+            return map_http_facade_error(res.error().code, true);
+        }
+        std::size_t hdr_bytes = 0;
+        for (const auto& kv : res.value().headers) {
+            hdr_bytes += kv.first.size() + 2u + kv.second.size() + 2u;
+        }
+        if (hdr_bytes > static_cast<std::size_t>(max_header_bytes)) {
+            return SALUS_NET_ERR_HEADER_TOO_LARGE;
+        }
+        if (res.value().body.size() > static_cast<std::size_t>(max_response_body_bytes)) {
+            return SALUS_NET_ERR_BODY_TOO_LARGE;
+        }
+        const bool is_utf8 = is_valid_utf8_no_nul(res.value().body.data(), res.value().body.size());
+        if (binary_body == 0 && !is_utf8) {
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        return alloc_resp_ex(
+            static_cast<int32_t>(res.value().status_code),
+            std::move(res.value().body),
+            is_utf8,
+            std::move(res.value().headers));
+    } catch (...) {
+        if (!auth_value.empty()) OPENSSL_cleanse(auth_value.data(), auth_value.size());
+        return SALUS_NET_ERR_TLS_HANDSHAKE;
+    }
+}
+
 int32_t salus_rt_http_response_status(int32_t resp_handle) {
     auto slot = lookup_resp(resp_handle);
     if (!slot) return SALUS_NET_ERR_NOT_FOUND;
@@ -1541,6 +1675,17 @@ int32_t salus_rt_http_response_close(int32_t resp_handle) {
         if (!reg.resp_slots.take_locked(resp_handle, removed)) return SALUS_NET_ERR_NOT_FOUND;
     }
     return SALUS_NET_OK;
+}
+
+int32_t salus_rt_http_response_active_count(void) {
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return 0;
+    auto& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mu);
+    int32_t count = 0;
+    for (const auto& s : reg.resp_slots.slots) {
+        if (s) ++count;
+    }
+    return count;
 }
 
 int32_t salus_rt_http_send_response_ex(

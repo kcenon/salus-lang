@@ -17,9 +17,17 @@ SALUS_NET_INTERNAL int is_method_head(const char* method) {
 }
 
 #endif
+SALUS_NET_INTERNAL void secure_zero_mem(void* ptr, size_t len) {
+    if (!ptr || len == 0u) return;
+    volatile unsigned char* p = (volatile unsigned char*)ptr;
+    while (len--) *p++ = 0u;
+}
+
 SALUS_NET_INTERNAL void free_header_pairs(HttpHeaderPair* headers, size_t count) {
     if (!headers) return;
     for (size_t i = 0; i < count; ++i) {
+        if (headers[i].name) secure_zero_mem(headers[i].name, strlen(headers[i].name));
+        if (headers[i].value) secure_zero_mem(headers[i].value, strlen(headers[i].value));
         free(headers[i].name);
         free(headers[i].value);
     }
@@ -177,7 +185,12 @@ static void clear_net_tls_str(SalusNetTlsState* st) {
 static void net_tls_state_free(void* ptr) {
     SalusNetTlsState* st = (SalusNetTlsState*)ptr;
     if (!st) return;
-    free(st->ret_buf);
+    if (st->ret_buf) {
+        secure_zero_mem(st->ret_buf, st->ret_buf_cap);
+        free(st->ret_buf);
+        st->ret_buf = NULL;
+        st->ret_buf_cap = 0u;
+    }
     clear_net_tls_bytes(st);
     clear_net_tls_str(st);
     free(st);
@@ -230,9 +243,22 @@ SALUS_NET_INTERNAL char* net_alloc_thread_local(size_t size) {
     if (!st) return NULL;
     char* copy = (char*)malloc(size);
     if (!copy) return NULL;
+    if (st->ret_buf) secure_zero_mem(st->ret_buf, st->ret_buf_cap);
     free(st->ret_buf);
     st->ret_buf = copy;
+    st->ret_buf_cap = size;
     return copy;
+}
+
+SALUS_NET_INTERNAL void net_clear_thread_local_ret(void) {
+    SalusNetTlsState* st = get_net_tls_state(0);
+    if (!st) return;
+    if (st->ret_buf) {
+        secure_zero_mem(st->ret_buf, st->ret_buf_cap);
+        free(st->ret_buf);
+        st->ret_buf = NULL;
+        st->ret_buf_cap = 0u;
+    }
 }
 
 SALUS_NET_INTERNAL const char* net_copy_thread_local(const char* src) {
@@ -639,13 +665,17 @@ static int alloc_tls_slot_locked(TlsSlot** out_slot) {
 
 SALUS_NET_INTERNAL void free_resp_payload(
     uint8_t* body_bytes,
+    size_t body_len,
     char* body_text,
     HttpHeaderPair* headers,
     size_t header_count,
     char* headers_crlf) {
+    secure_zero_mem(body_bytes, body_len);
     free(body_bytes);
+    if (body_text) secure_zero_mem(body_text, body_len);
     free(body_text);
     free_header_pairs(headers, header_count);
+    if (headers_crlf) secure_zero_mem(headers_crlf, strlen(headers_crlf));
     free(headers_crlf);
 }
 
@@ -661,7 +691,7 @@ SALUS_NET_INTERNAL int alloc_resp_slot_ex(
     if (body_is_utf8) {
         body_text = (char*)malloc(body_len + 1u);
         if (!body_text) {
-            free_resp_payload(body_bytes, NULL, headers, header_count, headers_crlf);
+            free_resp_payload(body_bytes, body_len, NULL, headers, header_count, headers_crlf);
             return SALUS_NET_ERR_IO;
         }
         if (body_len > 0u) memcpy(body_text, body_bytes, body_len);
@@ -688,7 +718,7 @@ SALUS_NET_INTERNAL int alloc_resp_slot_ex(
         }
     }
     pthread_mutex_unlock(&g_net_mu);
-    free_resp_payload(body_bytes, body_text, headers, header_count, headers_crlf);
+    free_resp_payload(body_bytes, body_len, body_text, headers, header_count, headers_crlf);
     return SALUS_NET_ERR_FULL;
 }
 

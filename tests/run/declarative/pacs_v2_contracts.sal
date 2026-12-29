@@ -1,0 +1,306 @@
+// engines: mir, native
+// forbid-output: TEST-001
+// forbid-output: TEST-002
+// forbid-output: TEST-003
+// forbid-output: pref_syn_
+// forbid-output: SAMPLE^A
+// forbid-output: SAMPLE^B
+// forbid-output: 합성^시험
+// forbid-output: 20000101
+// forbid-output: 20020303
+// expect-stdout: CAP ok=true ver=2.0 max=100 def=20 bytes_ok=true rej=ErrorStatus:UnsupportedVersion:UnsupportedVersion:UnsupportedVersion:DuplicateKey
+// expect-stdout: CNT T001=2:3:true:true T006=2:1:true:true T011=0:0:false:false T021=3:4:true:true bytes=true rej=DisallowedField:InvalidSchema:MissingField:NullValue:InvalidType:DuplicateKey:ErrorStatus
+// expect-stdout: DET T003=true:200:8:8:0 T005=true:200:13:8:0 T009=true:200:0:0:0 T010=true:200:0:0:0 T023=true:200:8:8:1 T024=true:200:8:8:1 T025=true:200:13:8:1 T058=true:200:0:0:0 bytes=true
+// expect-stdout: DET_REJ s404=ErrorStatus:404 blocked=DisallowedField:DisallowedField:DisallowedField:DisallowedField u1_sex=DisallowedField u2_name_empty=DisallowedField u2_name_null=DisallowedField miss=MissingField null=NullValue empty=EmptyValue typ=InvalidType
+// expect-stdout: HDR ok200=2.0:req-1:rel-1 ok404=true okcap=true rej=MissingReleaseRef:DuplicateReleaseRef:RequestRefMismatch:UnexpectedReleaseRef:UnsupportedVersion:InvalidHeader:InvalidHeader
+// expect-stdout: DEST ok=true bad_host=InvalidDestination bad_port=InvalidDestination no_ca=InvalidDestination bad_ref=InvalidSchema:InvalidSchema:InvalidSchema bad_q=InvalidSchema:InvalidSchema:InvalidSchema path=/api/v2/patients?limit=20&offset=0&sort=patient_id:asc&modality=CT
+// expect-audit: v42-cnt-t001
+// expect-audit: v42-cnt-t006
+// expect-audit: v42-cnt-t011
+// expect-audit: v42-cnt-t021
+// expect-audit: v42-det-meta
+// expect-audit: v42-det-name
+// expect-audit: v42-det-bdate
+// expect-audit: v42-det-sex
+// expect-audit: v42-det-meta
+// expect-audit: v42-det-name
+// expect-audit: v42-det-bdate
+// expect-audit: v42-det-sex
+// expect-audit: v42-det-meta
+// expect-audit: v42-det-name
+// expect-audit: v42-det-bdate
+// expect-audit: v42-det-sex
+// expect-audit: v42-det-meta
+// expect-audit: v42-det-name
+// expect-audit: v42-det-bdate
+// expect-audit: v42-det-sex
+// expect-audit: v42-det-meta
+// expect-audit: v42-det-name
+// expect-audit: v42-det-bdate
+// expect-audit: v42-det-sex
+// expect-audit: v42-det-meta
+// expect-audit: v42-det-name
+// expect-audit: v42-det-bdate
+// expect-audit: v42-det-sex
+// expect-audit: v42-det-meta
+// expect-audit: v42-det-name
+// expect-audit: v42-det-bdate
+// expect-audit: v42-det-sex
+// expect-audit: v42-det-meta
+// expect-audit: v42-det-name
+// expect-audit: v42-det-bdate
+// expect-audit: v42-det-sex
+module decl.pacs_v2_contracts;
+
+import salus.pacs.v2;
+
+fn make_bytes(s: str) -> Bytes {
+    let n = text::byte_len(s);
+    let b = bytes::new(n);
+    var i: i32 = 0;
+    while i < n {
+        bytes::push(b, text::byte_at(s, i));
+        i += 1;
+    }
+    return b;
+}
+
+fn opt_str_byte_len(p: Phi<str?>, tag: str) -> i32 {
+    p.map(|opt| match opt {
+        Some(s) => text::byte_len(s),
+        None => 0,
+    }).reveal(tag)
+}
+
+fn err_tag_cap(res: Result<v2::Capabilities, v2::DecodeError>) -> str {
+    match res {
+        Ok(_) => "Ok",
+        Err(e) => v2::kind_name(&e.kind),
+    }
+}
+
+fn err_tag_cnt(res: Result<v2::ProtectedDashboardCounts, v2::DecodeError>) -> str {
+    match res {
+        Ok(_) => "Ok",
+        Err(e) => v2::kind_name(&e.kind),
+    }
+}
+
+fn err_tag_det(res: Result<v2::ProtectedPatientDetail, v2::DecodeError>) -> str {
+    match res {
+        Ok(_) => "Ok",
+        Err(e) => v2::kind_name(&e.kind),
+    }
+}
+
+fn err_tag_hdr(res: Result<v2::ValidatedV2Headers, v2::DecodeError>) -> str {
+    match res {
+        Ok(_) => "Ok",
+        Err(e) => v2::kind_name(&e.kind),
+    }
+}
+
+fn err_tag_i32(res: Result<i32, v2::DecodeError>) -> str {
+    match res {
+        Ok(_) => "Ok",
+        Err(e) => v2::kind_name(&e.kind),
+    }
+}
+
+fn err_tag_str(res: Result<str, v2::DecodeError>) -> str {
+    match res {
+        Ok(_) => "Ok",
+        Err(e) => v2::kind_name(&e.kind),
+    }
+}
+
+fn check_counts_case(doc: str, exp_p: i64, exp_s: i64, tag: str) -> str {
+    let dec = v2::decode_dashboard_counts(200, "application/json; charset=utf-8", doc);
+    match dec {
+        Err(e) => f"Err:{v2::kind_name(&e.kind)}",
+        Ok(c) => {
+            let rv = c.counts_phi().reveal(tag);
+            assert(rv.http_status == 200);
+            assert(rv.total_patients == exp_p);
+            assert(rv.total_studies == exp_s);
+            let hp = if rv.has_patients { "true" } else { "false" };
+            let hs = if rv.has_studies { "true" } else { "false" };
+            f"{rv.total_patients}:{rv.total_studies}:{hp}:{hs}"
+        }
+    }
+}
+
+fn check_detail_case(doc: str, principal: str, exp_pid: str, exp_name_b: i32, exp_bd_b: i32, exp_sex_b: i32) -> str {
+    let pol = match v2::detail_policy_for_principal(principal) {
+        Some(p) => p,
+        None => {
+            assert(false);
+            v2::DetailFieldPolicy { allow_patient_name: false, allow_birth_date: false, allow_sex: false }
+        }
+    };
+    let dec = v2::decode_patient_detail(200, "application/json", doc, &pol);
+    match dec {
+        Err(e) => f"Err:{v2::kind_name(&e.kind)}",
+        Ok(d) => {
+            let meta = d.meta_phi().reveal("v42-det-meta");
+            let nb = opt_str_byte_len(d.patient_name_phi(), "v42-det-name");
+            let bb = opt_str_byte_len(d.birth_date_phi(), "v42-det-bdate");
+            let sb = opt_str_byte_len(d.sex_phi(), "v42-det-sex");
+            let ep = PatientId::new(exp_pid);
+            let got_pid = d.patient_id();
+            let matched = got_pid.matches(&ep);
+            assert(matched);
+            assert(meta.http_status == 200);
+            assert(nb == exp_name_b);
+            assert(bb == exp_bd_b);
+            assert(sb == exp_sex_b);
+            f"true:{meta.http_status}:{nb}:{bb}:{sb}"
+        }
+    }
+}
+
+fn run_capabilities() {
+    let ok_doc = "{\"contract_version\":\"2.0\",\"protected_patient_reads\":true,\"endpoints\":[\"/api/v2/capabilities\",\"/api/v2/dashboard/counts\",\"/api/v2/patients\",\"/api/v2/patients/{patient_ref}\"],\"max_limit\":100,\"default_limit\":20,\"supported_sorts\":[\"patient_id:asc\",\"patient_id:desc\"],\"supported_filters\":[\"patient_id\",\"modality\"],\"legacy_patient_routes_closed\":true,\"direct_qido_closed\":true}";
+    let c = match v2::decode_capabilities(200, "application/json", ok_doc) {
+        Ok(v) => v,
+        Err(_) => { assert(false); v2::Capabilities { contract_version: "", protected_patient_reads: false, max_limit: 0, default_limit: 0, legacy_patient_routes_closed: false, direct_qido_closed: false, has_all_required_endpoints: false } }
+    };
+    let cb = match v2::decode_capabilities_bytes(200, "application/json", make_bytes(ok_doc)) {
+        Ok(v) => v.contract_version == "2.0" && v.has_all_required_endpoints,
+        Err(_) => false,
+    };
+    let r404 = err_tag_cap(v2::decode_capabilities(404, "application/json", "{}"));
+    let r_v1 = err_tag_cap(v2::decode_capabilities(200, "application/json", "{\"contract_version\":\"1.0\",\"protected_patient_reads\":true,\"endpoints\":[\"/api/v2/capabilities\",\"/api/v2/dashboard/counts\",\"/api/v2/patients\",\"/api/v2/patients/{patient_ref}\"],\"max_limit\":100,\"default_limit\":20,\"legacy_patient_routes_closed\":true,\"direct_qido_closed\":true}"));
+    let r_unprot = err_tag_cap(v2::decode_capabilities(200, "application/json", "{\"contract_version\":\"2.0\",\"protected_patient_reads\":false,\"endpoints\":[\"/api/v2/capabilities\",\"/api/v2/dashboard/counts\",\"/api/v2/patients\",\"/api/v2/patients/{patient_ref}\"],\"max_limit\":100,\"default_limit\":20,\"legacy_patient_routes_closed\":true,\"direct_qido_closed\":true}"));
+    let r_miss_ep = err_tag_cap(v2::decode_capabilities(200, "application/json", "{\"contract_version\":\"2.0\",\"protected_patient_reads\":true,\"endpoints\":[\"/api/v2/capabilities\"],\"max_limit\":100,\"default_limit\":20,\"legacy_patient_routes_closed\":true,\"direct_qido_closed\":true}"));
+    let r_dup = err_tag_cap(v2::decode_capabilities(200, "application/json", "{\"contract_version\":\"2.0\",\"contract_version\":\"2.0\",\"protected_patient_reads\":true,\"endpoints\":[\"/api/v2/capabilities\",\"/api/v2/dashboard/counts\",\"/api/v2/patients\",\"/api/v2/patients/{patient_ref}\"],\"max_limit\":100,\"default_limit\":20,\"legacy_patient_routes_closed\":true,\"direct_qido_closed\":true}"));
+    io::println(f"CAP ok={c.protected_patient_reads} ver={c.contract_version} max={c.max_limit} def={c.default_limit} bytes_ok={cb} rej={r404}:{r_v1}:{r_unprot}:{r_miss_ep}:{r_dup}");
+}
+
+fn run_counts() {
+    let t001 = check_counts_case("{\"total_patients\":2,\"total_studies\":3}", 2, 3, "v42-cnt-t001");
+    let t006 = check_counts_case("{\"total_patients\":2,\"total_studies\":1}", 2, 1, "v42-cnt-t006");
+    let t011 = check_counts_case("{\"total_patients\":0,\"total_studies\":0}", 0, 0, "v42-cnt-t011");
+    let t021 = check_counts_case("{\"total_patients\":3,\"total_studies\":4}", 3, 4, "v42-cnt-t021");
+    let cb = match v2::decode_dashboard_counts_bytes(200, "application/json", make_bytes("{\"total_patients\":2,\"total_studies\":3}")) {
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    let e_extra = err_tag_cnt(v2::decode_dashboard_counts(200, "application/json", "{\"total_patients\":2,\"total_studies\":3,\"data\":[]}"));
+    let e_neg = err_tag_cnt(v2::decode_dashboard_counts(200, "application/json", "{\"total_patients\":-1,\"total_studies\":3}"));
+    let e_miss = err_tag_cnt(v2::decode_dashboard_counts(200, "application/json", "{\"total_patients\":2}"));
+    let e_null = err_tag_cnt(v2::decode_dashboard_counts(200, "application/json", "{\"total_patients\":null,\"total_studies\":3}"));
+    let e_type = err_tag_cnt(v2::decode_dashboard_counts(200, "application/json", "{\"total_patients\":\"2\",\"total_studies\":3}"));
+    let e_dup = err_tag_cnt(v2::decode_dashboard_counts(200, "application/json", "{\"total_patients\":2,\"total_patients\":2,\"total_studies\":3}"));
+    let e_stat = err_tag_cnt(v2::decode_dashboard_counts(403, "application/json", "{\"error\":\"forbidden\"}"));
+    io::println(f"CNT T001={t001} T006={t006} T011={t011} T021={t021} bytes={cb} rej={e_extra}:{e_neg}:{e_miss}:{e_null}:{e_type}:{e_dup}:{e_stat}");
+}
+
+fn run_detail() {
+    let t003 = check_detail_case("{\"patient_ref\":\"pref_syn_01\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\",\"birth_date\":\"20000101\"}", "U1", "TEST-001", 8, 8, 0);
+    let t005 = check_detail_case("{\"patient_ref\":\"pref_syn_03\",\"patient_id\":\"TEST-003\",\"patient_name\":\"합성^시험\",\"birth_date\":\"20020303\"}", "U1", "TEST-003", 13, 8, 0);
+    let t009 = check_detail_case("{\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"TEST-002\"}", "U2", "TEST-002", 0, 0, 0);
+    let t010 = check_detail_case("{\"patient_ref\":\"pref_syn_03\",\"patient_id\":\"TEST-003\"}", "U2", "TEST-003", 0, 0, 0);
+    let t023 = check_detail_case("{\"patient_ref\":\"pref_syn_01\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\",\"birth_date\":\"20000101\",\"sex\":\"O\"}", "UA", "TEST-001", 8, 8, 1);
+    let t024 = check_detail_case("{\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"TEST-002\",\"patient_name\":\"SAMPLE^B\",\"birth_date\":\"20010202\",\"sex\":\"O\"}", "UA", "TEST-002", 8, 8, 1);
+    let t025 = check_detail_case("{\"patient_ref\":\"pref_syn_03\",\"patient_id\":\"TEST-003\",\"patient_name\":\"합성^시험\",\"birth_date\":\"20020303\",\"sex\":\"O\"}", "UA", "TEST-003", 13, 8, 1);
+    let t058 = check_detail_case("{\"patient_ref\":\"pref_syn_03\",\"patient_id\":\"TEST-003\"}", "U0", "TEST-003", 0, 0, 0);
+    let pol_u2 = match v2::detail_policy_for_principal("U2") {
+        Some(p) => p,
+        None => { assert(false); v2::DetailFieldPolicy { allow_patient_name: false, allow_birth_date: false, allow_sex: false } }
+    };
+    let pol_u1 = match v2::detail_policy_for_principal("U1") {
+        Some(p) => p,
+        None => { assert(false); v2::DetailFieldPolicy { allow_patient_name: true, allow_birth_date: true, allow_sex: false } }
+    };
+    let db = match v2::decode_patient_detail_bytes(200, "application/json", make_bytes("{\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"TEST-002\"}"), &pol_u2) {
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    io::println(f"DET T003={t003} T005={t005} T009={t009} T010={t010} T023={t023} T024={t024} T025={t025} T058={t058} bytes={db}");
+
+    let r404 = match v2::decode_patient_detail(404, "application/json", "{\"error\":\"not_found\"}", &pol_u1) {
+        Ok(_) => "Ok",
+        Err(e) => f"{v2::kind_name(&e.kind)}:{e.http_status}",
+    };
+    let b_pk = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"pk\":1,\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"TEST-002\"}", &pol_u2));
+    let b_oth = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"other_ids\":\"x\",\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"TEST-002\"}", &pol_u2));
+    let b_eth = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"ethnic_group\":\"x\",\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"TEST-002\"}", &pol_u2));
+    let b_cmt = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"comments\":\"x\",\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"TEST-002\"}", &pol_u2));
+    let r_u1_sex = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"patient_ref\":\"pref_syn_01\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\",\"birth_date\":\"20000101\",\"sex\":\"\"}", &pol_u1));
+    let r_u2_empty = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"TEST-002\",\"patient_name\":\"\"}", &pol_u2));
+    let r_u2_null = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"TEST-002\",\"patient_name\":null}", &pol_u2));
+    let r_miss = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"patient_ref\":\"pref_syn_02\"}", &pol_u2));
+    let r_null = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"patient_ref\":\"pref_syn_02\",\"patient_id\":null}", &pol_u2));
+    let r_empty = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"patient_ref\":\"pref_syn_02\",\"patient_id\":\"\"}", &pol_u2));
+    let r_type = err_tag_det(v2::decode_patient_detail(200, "application/json", "{\"patient_ref\":\"pref_syn_02\",\"patient_id\":123}", &pol_u2));
+    io::println(f"DET_REJ s404={r404} blocked={b_pk}:{b_oth}:{b_eth}:{b_cmt} u1_sex={r_u1_sex} u2_name_empty={r_u2_empty} u2_name_null={r_u2_null} miss={r_miss} null={r_null} empty={r_empty} typ={r_type}");
+}
+
+fn run_headers_and_dest() {
+    let base_hdr = "Cache-Control: no-store\r\nPragma: no-cache\r\nX-PACS-Contract-Version: 2.0\r\nX-PACS-Request-Ref: req-1\r\n";
+    let h200 = f"{base_hdr}X-PACS-Release-Ref: rel-1\r\n";
+    let ok200 = match v2::validate_v2_headers(200, h200, "req-1", true) {
+        Ok(h) => f"{h.contract_version}:{h.request_ref}:{h.release_ref}",
+        Err(e) => v2::kind_name(&e.kind),
+    };
+    let ok404 = match v2::validate_v2_headers(404, base_hdr, "req-1", true) {
+        Ok(h) => text::byte_len(h.release_ref) == 0,
+        Err(_) => false,
+    };
+    let okcap = match v2::validate_v2_headers(200, base_hdr, "req-1", false) {
+        Ok(h) => text::byte_len(h.release_ref) == 0,
+        Err(_) => false,
+    };
+    let r_miss_rel = err_tag_hdr(v2::validate_v2_headers(200, base_hdr, "req-1", true));
+    let r_dup_rel = err_tag_hdr(v2::validate_v2_headers(200, f"{h200}X-PACS-Release-Ref: rel-2\r\n", "req-1", true));
+    let r_req_mis = err_tag_hdr(v2::validate_v2_headers(200, h200, "req-other", true));
+    let r_unexp_404 = err_tag_hdr(v2::validate_v2_headers(404, h200, "req-1", false));
+    let r_ver = err_tag_hdr(v2::validate_v2_headers(200, "Cache-Control: no-store\r\nPragma: no-cache\r\nX-PACS-Contract-Version: 1.0\r\nX-PACS-Request-Ref: req-1\r\n", "req-1", false));
+    let r_cc = err_tag_hdr(v2::validate_v2_headers(200, "Cache-Control: public\r\nPragma: no-cache\r\nX-PACS-Contract-Version: 2.0\r\nX-PACS-Request-Ref: req-1\r\n", "req-1", false));
+    let r_pr = err_tag_hdr(v2::validate_v2_headers(200, "Cache-Control: no-store\r\nX-PACS-Contract-Version: 2.0\r\nX-PACS-Request-Ref: req-1\r\n", "req-1", false));
+    io::println(f"HDR ok200={ok200} ok404={ok404} okcap={okcap} rej={r_miss_rel}:{r_dup_rel}:{r_req_mis}:{r_unexp_404}:{r_ver}:{r_cc}:{r_pr}");
+
+    let d_ok = v2::ApprovedDestination {
+        host: "127.0.0.1", port: 8443, ca_pem: "/tmp/ca.pem",
+        client_cert_pem: "", client_key_pem: "", tls_profile: 0,
+        expected_host: "127.0.0.1", expected_port: 8443,
+    };
+    let d_bad_host = v2::ApprovedDestination {
+        host: "evil.invalid", port: 8443, ca_pem: "/tmp/ca.pem",
+        client_cert_pem: "", client_key_pem: "", tls_profile: 0,
+        expected_host: "127.0.0.1", expected_port: 8443,
+    };
+    let d_bad_port = v2::ApprovedDestination {
+        host: "127.0.0.1", port: 9999, ca_pem: "/tmp/ca.pem",
+        client_cert_pem: "", client_key_pem: "", tls_profile: 0,
+        expected_host: "127.0.0.1", expected_port: 8443,
+    };
+    let d_no_ca = v2::ApprovedDestination {
+        host: "127.0.0.1", port: 8443, ca_pem: "",
+        client_cert_pem: "", client_key_pem: "", tls_profile: 0,
+        expected_host: "127.0.0.1", expected_port: 8443,
+    };
+    let dest_ok = match v2::validate_approved_destination(&d_ok) { Ok(_) => true, Err(_) => false };
+    let bh = err_tag_i32(v2::validate_approved_destination(&d_bad_host));
+    let bp = err_tag_i32(v2::validate_approved_destination(&d_bad_port));
+    let nc = err_tag_i32(v2::validate_approved_destination(&d_no_ca));
+    let ref_num = err_tag_i32(v2::validate_patient_ref_token("12345"));
+    let ref_pid = err_tag_i32(v2::validate_patient_ref_token("PAT-001"));
+    let ref_trav = err_tag_i32(v2::validate_patient_ref_token("../secret"));
+    let q_lim = err_tag_str(v2::build_patients_list_path(101, 0, "", "", ""));
+    let q_sort = err_tag_str(v2::build_patients_list_path(20, 0, "pk:asc", "", ""));
+    let q_smug = err_tag_str(v2::build_patients_list_path(20, 0, "", "modality", "CT&limit=1000"));
+    let good_path = match v2::build_patients_list_path(20, 0, "patient_id:asc", "modality", "CT") {
+        Ok(p) => p,
+        Err(_) => "ERR",
+    };
+    io::println(f"DEST ok={dest_ok} bad_host={bh} bad_port={bp} no_ca={nc} bad_ref={ref_num}:{ref_pid}:{ref_trav} bad_q={q_lim}:{q_sort}:{q_smug} path={good_path}");
+}
+
+fn main() {
+    run_capabilities();
+    run_counts();
+    run_detail();
+    run_headers_and_dest();
+}

@@ -1,0 +1,71 @@
+// forbid-output: TEST-001
+// forbid-output: SAMPLE^A
+// forbid-output: tok-canary-secret
+module decl.ui.pacs_v2_v45_extended_reject;
+
+import salus.pacs.v2;
+
+fn sample_counts() -> v2::ProtectedDashboardCounts {
+    let doc = "{\"total_patients\":2,\"total_studies\":3}";
+    match v2::decode_dashboard_counts(200, "application/json", doc) {
+        Ok(c) => c,
+        Err(_) => {
+            assert(false);
+            sample_counts()
+        }
+    }
+}
+
+fn sample_detail() -> v2::ProtectedPatientDetail {
+    let pol = v2::DetailFieldPolicy { allow_patient_name: true, allow_birth_date: true, allow_sex: true };
+    let doc = "{\"patient_ref\":\"pref_syn_01\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\",\"birth_date\":\"20000101\",\"sex\":\"O\"}";
+    match v2::decode_patient_detail(200, "application/json", doc, &pol) {
+        Ok(d) => d,
+        Err(_) => {
+            assert(false);
+            sample_detail()
+        }
+    }
+}
+
+fn bad_print_total_patients() {
+    let cnt = sample_counts();
+    io::println(cnt.total_patients_phi()); // expect-error: E_PHI
+}
+
+fn bad_print_counts_struct() {
+    let cnt = sample_counts();
+    io::println(cnt.counts_phi()); // expect-error: E_PHI
+}
+
+fn bad_print_detail_pid() {
+    let det = sample_detail();
+    io::println(det.patient_id()); // expect-error: E_PHI
+}
+
+fn bad_print_detail_ref() {
+    let det = sample_detail();
+    io::println(det.patient_ref_phi()); // expect-error: E_PHI
+}
+
+fn bad_print_detail_name() {
+    let det = sample_detail();
+    io::println(det.patient_name_phi()); // expect-error: E_PHI
+}
+
+fn bad_print_detail_bdate() {
+    let det = sample_detail();
+    io::println(det.birth_date_phi()); // expect-error: E_PHI
+}
+
+fn bad_log_detail_sex() {
+    let det = sample_detail();
+    log::info(det.sex_phi()); // expect-error: E_PHI
+}
+
+fn bad_format_secret_token() {
+    let tok = Secret::new("tok-canary-secret");
+    let _s = f"{tok}"; // expect-error: E_PHI
+}
+
+fn main() {}

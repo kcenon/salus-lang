@@ -28,7 +28,10 @@ else:
     UNITTEST_ARGV = sys.argv
 
 ENGINES = ("mir", "native")
-CANARY_TOKENS = ("TEST-001", "TEST-002", "TEST-003", "SAMPLE^A", "합성^시험", "SYN-REF-")
+CANARY_TOKENS = (
+    "TEST-001", "TEST-002", "TEST-003", "SAMPLE^A", "SAMPLE^B",
+    "합성^시험", "SYN-REF-", "pref_syn_", "20000101", "20010202", "20020303",
+)
 
 SYNTHETIC_PATIENTS = {
     "P1": {"patient_id": "TEST-001", "patient_name": "SAMPLE^A"},
@@ -937,6 +940,8 @@ class PacsV2DecoderTests(unittest.TestCase):
             "tests/ui/declarative/pacs_v2_phi_output_reject.sal",
             "tests/ui/declarative/pacs_v2_phi_map_impure_reject.sal",
             "tests/ui/declarative/pacs_v2_phi_map_cell_reject.sal",
+            "tests/ui/declarative/pacs_v2_v45_extended_reject.sal",
+            "tests/ui/declarative/pacs_v2_v45_counts_impure_reject.sal",
         ):
             with self.subTest(ui_fixture=ui_rel):
                 ui_res = self.run_salus("test", "--json", "--engines=both", str(ROOT / ui_rel))
@@ -947,8 +952,178 @@ class PacsV2DecoderTests(unittest.TestCase):
                 self.assertEqual(ui_report["cases"][0]["status"], "passed")
                 self.assert_no_canaries(ui_res.stdout, ui_res.stderr)
 
-        lint_res = self.run_salus("lint", "--library", str(ROOT / "stdlib/salus/pacs/v2.sal"))
-        self.assertEqual(lint_res.returncode, 0, lint_res.stdout + lint_res.stderr)
+        contracts_res = self.run_salus(
+            "test", "--json", "--engines=both",
+            str(ROOT / "tests/run/declarative/pacs_v2_contracts.sal"),
+        )
+        self.assertEqual(contracts_res.returncode, 0, contracts_res.stdout + contracts_res.stderr)
+        contracts_report = json.loads(contracts_res.stdout)
+        self.assertEqual(contracts_report["engines"], "mir,native")
+        self.assertEqual(contracts_report["without_ast"], 1)
+        self.assertEqual(contracts_report["errors"], [])
+        self.assertEqual(contracts_report["cases"][0]["status"], "passed")
+        self.assertEqual(contracts_report["cases"][0]["engines"], ["mir", "native"])
+        self.assert_no_canaries(contracts_res.stdout, contracts_res.stderr)
+
+        for lib_rel in ("stdlib/salus/pacs/v2.sal", "stdlib/salus/pacs/client.sal"):
+            lint_res = self.run_salus("lint", "--library", str(ROOT / lib_rel))
+            self.assertEqual(lint_res.returncode, 0, lint_res.stdout + lint_res.stderr)
+
+    def test_w03_capabilities_counts_detail_headers_and_v45_extended_mir_native_release_asan(self) -> None:
+        detail_cases = [
+            ("T003", "U1", "TEST-001", "SAMPLE^A", "20000101", None, "pref_syn_01"),
+            ("T005", "U1", "TEST-003", "합성^시험", "20020303", None, "pref_syn_03"),
+            ("T009", "U2", "TEST-002", None, None, None, "pref_syn_02"),
+            ("T010", "U2", "TEST-003", None, None, None, "pref_syn_03"),
+            ("T023", "UA", "TEST-001", "SAMPLE^A", "20000101", "O", "pref_syn_01"),
+            ("T024", "UA", "TEST-002", "SAMPLE^B", "20010202", "O", "pref_syn_02"),
+            ("T025", "UA", "TEST-003", "합성^시험", "20020303", "O", "pref_syn_03"),
+            ("T058", "U0", "TEST-003", None, None, None, "pref_syn_03"),
+        ]
+        counts_cases = [
+            ("T001", 2, 3),
+            ("T006", 2, 1),
+            ("T011", 0, 0),
+            ("T021", 3, 4),
+        ]
+        cap_json = json.dumps(
+            {
+                "contract_version": "2.0",
+                "protected_patient_reads": True,
+                "endpoints": [
+                    "/api/v2/capabilities",
+                    "/api/v2/dashboard/counts",
+                    "/api/v2/patients",
+                    "/api/v2/patients/{patient_ref}",
+                ],
+                "max_limit": 100,
+                "default_limit": 20,
+                "supported_sorts": ["patient_id:asc", "patient_id:desc"],
+                "supported_filters": ["patient_id", "modality"],
+                "legacy_patient_routes_closed": True,
+                "direct_qido_closed": True,
+            },
+            separators=(",", ":"),
+        )
+        sal_blocks = [
+            "module p2c_contracts_check;",
+            "import salus.pacs.v2;",
+            "fn main() {",
+            f'    let cap_doc = "{salus_escape(cap_json)}";',
+            '    let cap = match v2::decode_capabilities(200, "application/json", cap_doc) {',
+            '        Ok(c) => c,',
+            '        Err(_) => { assert(false); v2::Capabilities { contract_version: "", protected_patient_reads: false, max_limit: 0, default_limit: 0, legacy_patient_routes_closed: false, direct_qido_closed: false, has_all_required_endpoints: false } }',
+            '    };',
+            '    assert(cap.contract_version == "2.0" && cap.protected_patient_reads && cap.has_all_required_endpoints);',
+        ]
+        expected_lines = []
+        expected_audits = []
+        for cid, tp, ts in counts_cases:
+            cdoc = salus_escape(json.dumps({"total_patients": tp, "total_studies": ts}, separators=(",", ":")))
+            sal_blocks.extend([
+                f'    let c_{cid} = match v2::decode_dashboard_counts(200, "application/json", "{cdoc}") {{',
+                f'        Ok(v) => v.counts_phi().reveal("w03-{cid}"),',
+                f'        Err(_) => {{ assert(false); v2::DashboardCounts {{ http_status: 0, total_patients: -1, total_studies: -1, has_patients: false, has_studies: false }} }}',
+                '    };',
+                f'    assert(c_{cid}.total_patients == {tp} && c_{cid}.total_studies == {ts});',
+                f'    io::println(f"CNT {cid}={{c_{cid}.total_patients}}/{{c_{cid}.total_studies}}");',
+            ])
+            expected_lines.append(f"CNT {cid}={tp}/{ts}\n")
+            expected_audits.append(f"audit:w03-{cid}")
+
+        for cid, subj, pid, pname, bdate, sex, pref in detail_cases:
+            obj = {"patient_ref": pref, "patient_id": pid}
+            if pname is not None:
+                obj["patient_name"] = pname
+            if bdate is not None:
+                obj["birth_date"] = bdate
+            if sex is not None:
+                obj["sex"] = sex
+            ddoc = salus_escape(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+            sal_blocks.extend([
+                f'    let pol_{cid} = match v2::detail_policy_for_principal("{subj}") {{ Some(p) => p, None => {{ assert(false); v2::DetailFieldPolicy {{ allow_patient_name: false, allow_birth_date: false, allow_sex: false }} }} }};',
+            f'    match v2::decode_patient_detail(200, "application/json; charset=utf-8", "{ddoc}", &pol_{cid}) {{',
+            '        Err(_) => { assert(false); },',
+            f'        Ok(det_{cid}) => {{',
+            f'            let ep_{cid} = PatientId::new("{pid}");',
+            f'            let dp_{cid} = det_{cid}.patient_id();',
+            f'            assert(dp_{cid}.matches(&ep_{cid}));',
+            f'            let nb_{cid} = det_{cid}.patient_name_phi().map(|o| match o {{ Some(s) => text::byte_len(s), None => 0 }}).reveal("w03-{cid}-n");',
+            f'            let bb_{cid} = det_{cid}.birth_date_phi().map(|o| match o {{ Some(s) => text::byte_len(s), None => 0 }}).reveal("w03-{cid}-b");',
+            f'            let sb_{cid} = det_{cid}.sex_phi().map(|o| match o {{ Some(s) => text::byte_len(s), None => 0 }}).reveal("w03-{cid}-s");',
+            f'            io::println(f"DET {cid}=true:{{nb_{cid}}}:{{bb_{cid}}}:{{sb_{cid}}}");',
+            '        },',
+            '    }',
+            ])
+            exp_nb = len(pname.encode("utf-8")) if pname else 0
+            exp_bb = len(bdate.encode("utf-8")) if bdate else 0
+            exp_sb = len(sex.encode("utf-8")) if sex else 0
+            expected_lines.append(f"DET {cid}=true:{exp_nb}:{exp_bb}:{exp_sb}\n")
+            expected_audits.extend([f"audit:w03-{cid}-n", f"audit:w03-{cid}-b", f"audit:w03-{cid}-s"])
+
+        for s404_cid in ("T004", "T008", "T013", "T014", "T015", "T040", "T041", "T042", "T043"):
+            sal_blocks.extend([
+                f'    let r_{s404_cid} = v2::decode_patient_detail(404, "application/json", "{{\\"error\\":\\"not_found\\"}}", &pol_T003);',
+                f'    match r_{s404_cid} {{ Ok(_) => assert(false), Err(e) => assert(v2::kind_name(&e.kind) == "ErrorStatus" && e.http_status == 404) }}',
+            ])
+
+        sal_blocks.extend([
+            '    io::println("W03_EXT_ALL_OK");',
+            '}',
+        ])
+        expected_lines.append("W03_EXT_ALL_OK\n")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            self.assert_mir_native_release_and_asan(
+                tmp,
+                "w03_contracts_full.sal",
+                "\n".join(sal_blocks) + "\n",
+                "".join(expected_lines),
+                expected_audits=expected_audits,
+            )
+
+            neg_preamble = textwrap.dedent("""
+                module v45_ext_neg;
+                import salus.pacs.v2;
+                fn mk_cnt() -> v2::ProtectedDashboardCounts {
+                    match v2::decode_dashboard_counts(200, "application/json", "{\\"total_patients\\":2,\\"total_studies\\":3}") {
+                        Ok(v) => v,
+                        Err(_) => { assert(false); mk_cnt() }
+                    }
+                }
+                fn mk_det() -> v2::ProtectedPatientDetail {
+                    let pol = match v2::detail_policy_for_principal("UA") {
+                        Some(p) => p,
+                        None => { assert(false); v2::DetailFieldPolicy { allow_patient_name: false, allow_birth_date: false, allow_sex: false } }
+                    };
+                    match v2::decode_patient_detail(200, "application/json", "{\\"patient_ref\\":\\"pref_syn_01\\",\\"patient_id\\":\\"TEST-001\\",\\"patient_name\\":\\"SAMPLE^A\\",\\"birth_date\\":\\"20000101\\",\\"sex\\":\\"O\\"}", &pol) {
+                        Ok(d) => d,
+                        Err(_) => { assert(false); mk_det() }
+                    }
+                }
+            """).lstrip()
+            for name, body_line, err_code, needle, msg_frag in (
+                ("cnt_total_patients", "io::println(mk_cnt().total_patients_phi());", "E_PHI", "total_patients_phi()", "protected Phi<i64>"),
+                ("det_birth_date", "io::println(mk_det().birth_date_phi());", "E_PHI", "birth_date_phi()", "protected Phi<Option<str>>"),
+                ("det_sex", "log::info(mk_det().sex_phi());", "E_PHI", "sex_phi()", "protected Phi<Option<str>>"),
+                ("secret_bearer", 'let s = Secret::new("tok-secret"); io::println(s);', "E_PHI", "s);", "Secret<str>"),
+            ):
+                with self.subTest(neg=name):
+                    src = self.write_case(tmp, f"{name}.sal", f"{neg_preamble}\nfn main() {{\n    {body_line}\n}}\n")
+                    src_lines = src.read_text(encoding="utf-8").splitlines()
+                    matches = [
+                        (idx + 1, ln.index(needle) + 1)
+                        for idx, ln in enumerate(src_lines)
+                        if needle in ln
+                    ]
+                    self.assertEqual(len(matches), 1, f"{name}: expected 1 match for {needle!r}")
+                    exp_line, exp_col = matches[0]
+                    chk = self.run_salus("check", str(src))
+                    self.assertNotEqual(chk.returncode, 0, f"{name} passed check unexpectedly")
+                    self.assertIn(f"{src}:{exp_line}:{exp_col}: [{err_code}]", chk.stderr, chk.stderr)
+                    self.assertIn(msg_frag, chk.stderr, chk.stderr)
+                    self.assert_no_canaries(chk.stdout, chk.stderr)
 
 
 if __name__ == "__main__":

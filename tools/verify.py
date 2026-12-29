@@ -82,6 +82,7 @@ STAGE_PREREQUISITES = {
     "phase2c-box-vec-ptr-json": ("native-runtime",),
     "phase3-secret-phi-dogfooding": ("native-runtime",),
     "pacs-v2-decoder": ("native-runtime",),
+    "pacs-v2-client": ("native-runtime",),
     **{sid: ("sanitizer-build",) for sid in
        ("sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend", "sanitizer-engines")},
 }
@@ -208,6 +209,12 @@ REGRESSION_SUITES = {
         "stdlib/",
         "tests/run/declarative/",
         "tests/ui/declarative/",
+    ),
+    "pacs-v2-client": (
+        "tests/prototype/test_pacs_v2_client.py",
+        PROCESSOR,
+        "stdlib/",
+        "runtime/abi/",
     ),
     "ref-returns-and-concept-check": ("tests/prototype/test_ref_returns_and_concept_check.py", PROCESSOR),
     "safety-class-and-phi-map": ("tests/prototype/test_safety_class_and_phi_map.py", PROCESSOR),
@@ -584,7 +591,7 @@ CI_PROFILES = {
         "generic-destructor-debug-repl", "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
         "lang-ergonomics-and-combinators", "local-and-disjoint-borrows", "multi-param-generics",
         "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
-        "opus55-runtime-systems", "opus55-stdlib-pure", "pacs-v2-decoder", "ref-returns-and-concept-check",
+        "opus55-runtime-systems", "opus55-stdlib-pure", "pacs-v2-decoder", "pacs-v2-client", "ref-returns-and-concept-check",
         "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules", "stdlib-tui", "sync-collections",
         "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref", "g1-comparison", "suite-registry",
         "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
