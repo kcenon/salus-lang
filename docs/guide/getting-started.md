@@ -74,19 +74,19 @@ The same source file can be executed in three ways. All three must produce the s
 
 ```sh
 salus check hello.sal                 # Static checks only; exits 0 silently on success
-salus run hello.sal                   # Check then run with the AST interpreter
-salus run --engine mir hello.sal      # Check then run on the MIR VM
+salus run hello.sal                   # Check then run on the MIR VM (default)
+salus run --engine ast hello.sal      # Check then run with the AST interpreter
 salus build -o hello hello.sal        # Lower MIR via LLVM into a native executable (requires clang++)
 ./hello
 ```
 
 | Mode | When to use |
 |---|---|
-| `run` (AST) | Fastest way to try code. Supports all prototype syntax |
-| `run --engine mir` | Runs on the same execution engine used by the debugger and execution recordings |
+| `run` (MIR VM) | Default no-compile interpreter; runs on the same engine used by the debugger and execution recordings |
+| `run --engine ast` | Runs on the AST reference interpreter |
 | `build` | Produces a standalone executable that runs without the compiler or source. CPU jobs run on real worker threads |
 
-If a source file that passes `check` contains syntax not yet supported by the MIR lowering pass, `run --engine mir` and `build` report the location with `E_MIR`. In that case, use the AST interpreter.
+If a source file that passes `check` contains syntax not yet supported by the MIR lowering pass, `run`, `build`, and `debug` report the location with `E_MIR`. In that case, use `salus run --engine ast`.
 
 ## Reading Errors
 
@@ -136,7 +136,7 @@ fn divides_volume_by_time() {
 ```
 
 ```sh
-salus test rate.sal                   # Run on the AST interpreter
+salus test rate.sal                   # Run on the MIR VM (default)
 salus test --engines=both rate.sal    # Cross-check AST, MIR, and native outputs
 ```
 

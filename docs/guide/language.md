@@ -53,7 +53,7 @@ open: 4 of 8
 ```
 
 - `let` is immutable and `var` is mutable. Assigning to a `let` binding produces `E_TYPE` (`declare it with var`).
-- Types are annotated as `name: Type` and are usually inferred for local bindings. However, an untyped numeric literal defaults to `f64`, so annotate integer values with `: i32` (see [Integers and Floats](#integers-and-floats) below).
+- Types are annotated as `name: Type` and are usually inferred for local bindings. Unconstrained bare integer literals default to `i32`, while decimal or exponent literals default to `f64` (see [Integers and Floats](#integers-and-floats) below).
 - `if` is an expression that produces a value. Both branches must have the same type.
 
 ### Constants and Compile-Time Evaluation
@@ -96,7 +96,7 @@ fn main() {
 |---|---|---|
 | `i32` | Signed 32-bit integer | Default for integer arithmetic. Overflow and division by zero halt at runtime with `E_RUNTIME` |
 | `i8`, `i16`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize` | Other integer widths | Literal ranges are checked, and `i8`/`i16`/`i32` may serve as bounded range bases. `usize` is fixed to unsigned 64-bit (`size_t`) on supported POSIX targets and cannot be a range base or implicit array index. Lossless conversions use `as` (`i8 as i16`/`i32`/`i64`, `count as i64`, `count as f64`, `small as f32`). Allowed only when every value of the source type fits exactly in the target: up to `u16`/`i16` for `f32`, and up to `i32`/`u32` for `f64`. Potentially lossy conversions use `u8::try_from(value)` |
-| `f32`, `f64` | Single- and double-precision floats | Unconstrained numeric literals are `f64`. `let p: f32[%] = 98.0[%];` rounds directly from source text to binary32. Dynamic values of the two widths are never mixed implicitly |
+| `f32`, `f64` | Single- and double-precision floats | Unconstrained decimal/exponent literals and integer unit literals (e.g. `5[mg]`) default to `f64`. `let p: f32[%] = 98.0[%];` rounds directly from source text to binary32. Dynamic values of the two widths are never mixed implicitly |
 | `bool` | `true`, `false` | `&&` and `\|\|` short-circuit |
 | `char` | Unicode scalar value (`U+0000..=U+D7FF`, `U+E000..=U+10FFFF`) | Literals use `'a'`, escapes (`\0`, `\n`, `\r`, `\t`, `\'`, `\\`, `\u{...}`), and reject surrogates. `u8 as char` and `char as u32`/`u64`/`usize` widen losslessly. `char` is excluded from `extern "C"` signatures and `#[repr(C)]` pointers |
 | `str` | String value | Literals are `"..."`; interpolation is `f"..."` |
@@ -104,7 +104,7 @@ fn main() {
 
 ### Integers and Floats
 
-Numeric expressions without a type context evaluate as `f64`. Provide an `i32` context when you need integer division.
+Unconstrained bare integer literals default to `i32` and unify with a local integer or float type when constrained within a function body. Literals with a decimal point or exponent evaluate as `f64`.
 
 ```salus
 module numbers;
@@ -113,7 +113,7 @@ fn half(n: i32) -> i32 { n / 2 }
 
 fn main() {
     io::println(half(-7));      // `i32` division truncates toward zero
-    io::println(-7 / 2);        // Untyped literals default to `f64`
+    io::println(-7.0 / 2.0);    // Decimal literals default to `f64`
     let n: i32 = 10;
     io::println((7 / 2) + n);   // `i32` context from right-hand `n` propagates to left operand
     let wide: i64 = 3000000000;

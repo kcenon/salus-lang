@@ -1,0 +1,14 @@
+module local_int_float_inference_reject;
+
+fn c01() { let x = 7 % 2; let _f: f64 = x; } // expect-error: E_TYPE
+fn c02() { let x = 1 << 2; let _f: f32 = x; } // expect-error: E_TYPE
+fn c03() { let x = 1.5; let _n: i32 = x; } // expect-error: E_TYPE
+fn c04() { let x = -129; let _n: i8 = x; } // expect-error: E_TYPE
+fn c05() { let x = 500[ms]; let _d: Duration = x; } // expect-error: E_UNIT
+fn c06() { let r = 10[m] / 2[s]; let _a: f32[m/s] = r; let _b: f64[m/s] = r; } // expect-error: E_TYPE
+fn c07() { let _x = 2147483648; } // expect-error: E_TYPE
+fn c08() { let x = 5[mg]; let _n: i32 = x; } // expect-error: E_UNIT
+fn c09() { let x = 1.0[mg]; let _n: i32[mg] = x; } // expect-error: E_TYPE
+fn c10() { let x = 1; let _y = ~x; let _f: f64 = x; } // expect-error: E_TYPE
+
+fn main() {}

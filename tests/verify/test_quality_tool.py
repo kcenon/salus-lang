@@ -672,6 +672,75 @@ class QualityGate(unittest.TestCase):
             self.assertEqual(self.run_cli("--gate", "--coverage-json", cov_path, "--min-branch-coverage", bad)[0], 2)
         self.assertEqual(self.run_cli("--coverage-json", cov_path, "--json", cov_path)[0], 2)
 
+    def test_gate_enforces_full_tcb_and_per_file_coverage_floors(self):
+        cov_path = self.root / "coverage-full.json"
+        full_cov = coverage_report(HEAD, ["unit"], covered=80)
+        full_cov["files"] = [
+            {"file": "cli/cli_pkg.cpp", "lines": {"count": 100, "covered": 78}, "branches": {"count": 50, "covered": 32}},
+            {"file": "typeck/ownership.cpp", "lines": {"count": 100, "covered": 90}, "branches": {"count": 50, "covered": 41}},
+            {"file": "stdlib/salus/framing_shim.c", "lines": {"count": 10, "covered": 8}, "branches": {"count": 4, "covered": 3}},
+            {"file": "stdlib/salus/sqlite_shim.c", "lines": {"count": 10, "covered": 8}, "branches": {"count": 4, "covered": 3}},
+            {"file": "stdlib/salus/obs_audit_chain.c", "lines": {"count": 10, "covered": 8}, "branches": {"count": 4, "covered": 3}},
+            {"file": "stdlib/salus/pacs_part10.c", "lines": {"count": 10, "covered": 8}, "branches": {"count": 4, "covered": 3}},
+            {"file": "stdlib/salus/tls_http_tls.c", "lines": {"count": 10, "covered": 8}, "branches": {"count": 4, "covered": 3}},
+        ]
+        full_cov["not_measured"] = [{"file": "version.hpp", "reason": "no regions"}]
+        full_cov["shims"] = {"status": "passed", "files": full_cov["files"][2:]}
+        cov_path.write_text(json.dumps(full_cov), encoding="utf-8")
+
+        code, _, err = self.run_cli(
+            "--gate", "--coverage-json", cov_path, "--require-full-tcb",
+            "--min-file-line", "cli_pkg.cpp=75",
+            "--min-file-branch", "cli/cli_pkg.cpp=60",
+            "--min-file-branch", "ownership.cpp=80",
+        )
+        self.assertEqual(code, 0, err)
+
+        # Below per-file floor or missing file fails gate with exit code 1.
+        code, _, err = self.run_cli("--gate", "--coverage-json", cov_path, "--min-file-line", "cli_pkg.cpp=80")
+        self.assertEqual(code, 1)
+        self.assertIn("cli/cli_pkg.cpp line coverage", err)
+
+        code, _, err = self.run_cli("--gate", "--coverage-json", cov_path, "--min-file-branch", "ownership.cpp=85")
+        self.assertEqual(code, 1)
+        self.assertIn("typeck/ownership.cpp branch coverage", err)
+
+        code, _, err = self.run_cli("--gate", "--coverage-json", cov_path, "--min-file-line", "missing.cpp=50")
+        self.assertEqual(code, 1)
+        self.assertIn("missing file missing.cpp", err)
+
+        # Unmeasured .cpp fails --require-full-tcb.
+        with_omitted = json.loads(json.dumps(full_cov))
+        with_omitted["not_measured"].append({"file": "runtime/native_runtime.cpp", "reason": "omitted"})
+        cov_path.write_text(json.dumps(with_omitted), encoding="utf-8")
+        code, _, err = self.run_cli("--gate", "--coverage-json", cov_path, "--require-full-tcb")
+        self.assertEqual(code, 1)
+        self.assertIn("unmeasured TCB sources: runtime/native_runtime.cpp", err)
+
+        # Missing shims fails --require-full-tcb.
+        no_shims = json.loads(json.dumps(full_cov))
+        no_shims.pop("shims")
+        cov_path.write_text(json.dumps(no_shims), encoding="utf-8")
+        code, _, err = self.run_cli("--gate", "--coverage-json", cov_path, "--require-full-tcb")
+        self.assertEqual(code, 1)
+        self.assertIn("C99 shims not measured", err)
+
+        # Missing one C99 shim family fails --require-full-tcb.
+        missing_family = json.loads(json.dumps(full_cov))
+        missing_family["files"] = [r for r in missing_family["files"] if not r["file"].startswith("stdlib/salus/pacs_")]
+        cov_path.write_text(json.dumps(missing_family), encoding="utf-8")
+        code, _, err = self.run_cli("--gate", "--coverage-json", cov_path, "--require-full-tcb")
+        self.assertEqual(code, 1)
+        self.assertIn("missing C99 shim family pacs_bridge_shim", err)
+
+        # Malformed CLI arguments exit with code 2.
+        cov_path.write_text(json.dumps(full_cov), encoding="utf-8")
+        self.assertEqual(self.run_cli("--gate", "--require-full-tcb")[0], 2)
+        self.assertEqual(self.run_cli("--gate", "--min-file-line", "cli_pkg.cpp=75")[0], 2)
+        for bad in ("cli_pkg.cpp", "=75", "cli_pkg.cpp=", "cli_pkg.cpp=abc", "cli_pkg.cpp=-1", "cli_pkg.cpp=101"):
+            self.assertEqual(self.run_cli("--gate", "--coverage-json", cov_path, "--min-file-line", bad)[0], 2)
+            self.assertEqual(self.run_cli("--gate", "--coverage-json", cov_path, "--min-file-branch", bad)[0], 2)
+
 
 class EndToEnd(unittest.TestCase):
     def test_output_has_no_machine_specific_paths_and_unmeasured_stays_unmeasured(self):

@@ -1,0 +1,35 @@
+// engines: mir, native
+// expect-stdout: -1
+// expect-stdout: 23
+// expect-audit: rejected
+// expect-audit: accepted
+// expect-audit: caller
+module async_enum_owned_cleanup;
+
+struct Ticket {
+    label: str;
+    value: i32;
+    ~Ticket() { trace::audit(self.label); }
+}
+
+enum Reply {
+    Reject(Box<Ticket>),
+    Accept(Box<Ticket>),
+}
+
+// An early return and the ordinary return must each drop one moved ticket.
+// Only the accepted ticket survives a second suspension. The caller drops last.
+async fn consume(reply: Reply) -> i32 {
+    time::sleep_until(time::now() + 1).await;
+    let Reply::Accept(ticket) = reply else { return -1; };
+    time::sleep_until(time::now() + 1).await;
+    (*ticket).value
+}
+
+async fn main() {
+    let outer = Ticket { label: "caller", value: 0 };
+    let reject = Reply::Reject(Box::new(Ticket { label: "rejected", value: 19 }));
+    let accept = Reply::Accept(Box::new(Ticket { label: "accepted", value: 23 }));
+    io::println(consume(reject).await);
+    io::println(consume(accept).await);
+}

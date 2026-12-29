@@ -144,17 +144,100 @@ private:
         ~LocalDeclarations() { active = names.parent; }
     };
 
+    enum class InferFlavor { Int, UnitInt, Float };
+
+    struct InferVar {
+        std::uint32_t parent = 0; // 유니온-파인드 부모 ID다. 0이면 자신이 루트다.
+        std::uint32_t rank = 0;
+        std::optional<Type> concrete{};
+        bool float_var = false;
+        bool unit_int = false;
+        bool int_only = false;
+        bool bound_to_local = false;
+        bool quantity = false;
+        Unit unit{};
+        Kind default_kind = Kind::Int32;
+        Position origin{};
+        std::vector<std::uint32_t> sites{};
+    };
+
+    struct LiteralSite {
+        const Expr* expr = nullptr;     // 바깥 식(Number 또는 단항 `-`)이다.
+        const Expr* num_expr = nullptr; // 실제 숫자 리터럴 노드다.
+        bool negative = false;
+        InferFlavor flavor = InferFlavor::Int;
+        Unit unit{};
+        bool quantity = false;
+        std::uint32_t var = 0;
+    };
+
+    struct FloatWidthLink {
+        Type lhs;
+        Type rhs;
+        Type result;
+        Position pos{};
+    };
+
+    struct DeferredUnary {
+        const Expr* expr = nullptr;
+        Type operand;
+        std::string op;
+        Position pos{};
+    };
+
+    struct DeferredBinary {
+        const Expr* expr = nullptr;
+        Type lhs;
+        Type rhs;
+        Type result;
+        std::string op;
+        Position pos{};
+    };
+
+    struct DeferredCast {
+        const Expr* expr = nullptr;
+        const Expr* operand = nullptr;
+        Type source;
+        Type target;
+        std::optional<double> special{};
+    };
+
+    struct InferCtx {
+        std::vector<InferVar> vars{InferVar{}}; // 1-indexed 추론 변수 아레나다.
+        std::vector<LiteralSite> literal_sites;
+        std::vector<FloatWidthLink> float_width_links;
+        std::vector<DeferredUnary> deferred_unaries;
+        std::vector<DeferredBinary> deferred_binaries;
+        std::vector<DeferredCast> deferred_casts;
+        std::vector<const Expr*> recorded_exprs;
+        std::vector<const Statement*> recorded_locals;
+        std::vector<const Pattern*> recorded_patterns;
+        std::vector<ClosureInfo*> recorded_closures;
+        std::vector<StructInfo*> recorded_future_structs;
+        std::unordered_map<const VariantInfo*, const StructInfo*> variant_owners;
+        bool finalizing = false;
+        bool is_top_level = false;
+    };
+
+    struct InferScope {
+        Checker& checker;
+        InferCtx ctx{};
+        InferCtx* previous;
+        explicit InferScope(Checker& c) : checker(c), previous(std::exchange(c.infer_ctx_, &ctx)) {
+            ctx.is_top_level = previous == nullptr;
+        }
+        ~InferScope() { checker.infer_ctx_ = previous; }
+        bool is_top_level() const noexcept { return ctx.is_top_level; }
+    };
+
     // 현재 반복문을 대상으로 하는 break의 요약이다. `loop`만 `break 값`을 받고, 그 값들의 타입이 `loop` 식의 타입이 된다.
     struct LoopBreaks {
         bool any = false;                 // 이 반복문을 끝내는 break가 있다.
         bool takes_value = false;         // `loop`이다.
-        bool want_i32 = false;            // 값 문맥이 정수다.
-        bool expect_is_cast_hint = false; // 캐스트 목표가 전달한 암시적 기대 타입이다.
-        bool defer_only = false;          // 복합 break 예비 검사 중이다.
         const Type* expect = nullptr;     // `loop` 식이 놓인 자리의 기대 타입이다.
+        bool expect_is_cast_hint = false; // 기대 타입이 바깥 `as` 캐스트 대상에서 온 문맥 힌트일 뿐인가다.
         std::size_t level = 0;            // 본문 블록의 스코프 깊이다. 값이 본문 지역을 빌리면 안 된다.
         std::optional<Type> value{};      // 값 있는 break가 정한 타입이다.
-        std::vector<const Expr*> pending_literals{}; // 구체 break 타입 결정 뒤 검사할 순수 리터럴 값이다.
         std::optional<Position> bare{};   // 처음 만난 값 없는 break의 위치다.
         std::optional<Position> valued{}; // 처음 만난 값 있는 break의 위치다.
     };
@@ -172,7 +255,6 @@ private:
         const MethodTypeBinding* type_binding;
         ClosureCaptureContext* captures;
         LoopBreaks* loop;
-        const Type* cast_expect;
         int depth;
         bool contract;
         bool phi_map;
@@ -186,7 +268,7 @@ private:
               local_types(c.local_types_), local_functions(c.local_functions_),
               type_binding(std::exchange(c.type_binding_, c.body_type_binding(fn, is_closure || local_default))),
               captures(std::exchange(c.closure_captures_, nullptr)),
-              loop(std::exchange(c.loop_break_, nullptr)), cast_expect(std::exchange(c.cast_expect_, nullptr)),
+              loop(std::exchange(c.loop_break_, nullptr)),
               depth(std::exchange(c.scope_depth_, 0)),
               contract(std::exchange(c.in_contract_, false)), phi_map(std::exchange(c.in_phi_map_, false)),
               owns(std::exchange(c.uses_owned_, false)),
@@ -206,7 +288,6 @@ private:
             checker.type_binding_ = type_binding;
             checker.closure_captures_ = captures;
             checker.loop_break_ = loop;
-            checker.cast_expect_ = cast_expect;
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
             checker.in_phi_map_ = phi_map;
@@ -265,15 +346,14 @@ private:
         return nested || fn.local ? type_binding_ : nullptr;
     }
 
-    Type scoped_type(std::string_view name, Position pos) const {
+    const MethodTypeBinding* active_type_binding() const {
         const auto* binding = type_binding_;
-        if (binding && local_types_ && local_types_->find(binding->parameter)) binding = nullptr;
-        return parse_type(name, pos, named_type(), binding);
+        if (binding && local_types_ && local_types_->find(binding->parameter)) return nullptr;
+        return binding;
     }
 
-    Type resolve_type(const TypeRef& ref) const {
-        return scoped_type(ref.name, ref.pos);
-    }
+    Type resolve_type(const TypeExpr& ref) const { return resolve_type(ref, ref.pos, 0); }
+    Type resolve_type(const TypeExpr& expr, Position pos, int rank = 0) const;
 
     struct StructureFieldContext {
         const Checker& checker;
@@ -391,7 +471,7 @@ private:
     }
 
     bool is_constexpr_cast_target(const Type& target, const Expr& operand) const {
-        if (target.shared_structure || target.exclusive_structure || target.kind == Kind::Phi) return false;
+        if (target.is_borrowed_value() || target.kind == Kind::Phi) return false;
         switch (target.kind) {
         case Kind::Int8:
         case Kind::Int16:
@@ -421,10 +501,10 @@ private:
     }
 
     bool constexpr_cast(const Expr& e) const {
-        if (e.kind != Expr::Kind::Cast || e.args.size() != 1) return false;
-        if (is_bound_type_parameter(e.text)) return false;
+        if (e.kind != Expr::Kind::Cast || e.args.size() != 1 || !e.cast_type) return false;
+        if (e.cast_type->kind == TypeExpr::Kind::Named && is_bound_type_parameter(e.cast_type->base)) return false;
         try {
-            return is_constexpr_cast_target(scoped_type(e.text, e.pos), e.args.front());
+            return is_constexpr_cast_target(resolve_type(*e.cast_type, e.pos), e.args.front());
         } catch (const Diagnostic&) {
             return false;
         }
@@ -438,7 +518,7 @@ private:
                type.kind == Kind::Bool || type.kind == Kind::Char ||
                type.kind == Kind::Number || type.kind == Kind::Float32 ||
                type.kind == Kind::RangeValue || is_terminology_code(type.kind) ||
-               (type.kind == Kind::Text && !type.owned_text && !type.text_view);
+               (type.kind == Kind::Text && !type.owned_text);
     }
 
     void require_constexpr_statements(const std::vector<Statement>& body) const {
@@ -459,10 +539,27 @@ private:
 
     Type check_constant_value(const Expr& expr, const Scope& scope, const Type& expected) {
         const bool previous = std::exchange(checking_constant_value_, true);
+        InferScope infer_scope(*this);
         try {
-            const auto actual = check_expected(expr, scope, expected);
+            const Type actual = check_expected(expr, scope, expected);
+            bool unit_mismatch = false;
+            bool preserve_unit_mismatch_kind = false;
+            if (contains_infer_var(actual)) {
+                if (!try_unify(expected, actual, expr.pos, &unit_mismatch) &&
+                    unit_mismatch && actual.is_numeric_var() && !expected.is_numeric_var() &&
+                    (expected.kind == Kind::Float32 || expected.kind == Kind::Number ||
+                     expected.kind == Kind::Int32 || expected.kind == Kind::Int64)) {
+                    preserve_unit_mismatch_kind = true;
+                }
+            }
+            finalize_inference();
+            Type resolved = resolve_type_vars(actual);
+            if (preserve_unit_mismatch_kind) {
+                resolved.kind = expected.kind;
+                resolved.infer_var = 0;
+            }
             checking_constant_value_ = previous;
-            return actual;
+            return resolved;
         } catch (...) {
             checking_constant_value_ = previous;
             throw;
@@ -471,7 +568,7 @@ private:
 
     bool i32_constant_tree(const Expr& e) const {
         const auto& info = analysis_.exprs.at(&e);
-        if (info.type.kind != Kind::Int32) return false;
+        if (resolve_type_vars(info.type).kind != Kind::Int32) return false;
         if (info.i32_literal) return true;
         return (e.kind == Expr::Kind::Unary || e.kind == Expr::Kind::Binary) &&
             std::ranges::all_of(e.args, [&](const Expr& arg) { return i32_constant_tree(arg); });
@@ -533,7 +630,7 @@ private:
         const auto& leaf = (raw_leaf.kind == Kind::Phi && raw_leaf.element) ? leaf_type(*raw_leaf.element) : raw_leaf;
         // 셀마다 위치가 다시 시작한다. 지역 명목 타입이나 좌표 표지는 같은 철자와
         // 행·열이더라도 선언의 식별자를 공유하지 않는다. 중첩 Result는 이미 intern한 타입을 참조한다.
-        return {type_identity(payload), leaf.structure, leaf.frame.marker.get(), leaf.target.marker.get(), error};
+        return {type_identity(payload), leaf.struct_info(), leaf.frame.marker.get(), leaf.target.marker.get(), error};
     }
 
     static std::vector<GenericEnumKey> tuple_key(const std::vector<Type>& fields) {
@@ -545,44 +642,22 @@ private:
 
     const StructInfo& tuple_type(std::vector<Type> fields, Position pos) const;
 
-    static std::size_t type_comma(std::string_view args) {
-        int depth = 0;
-        for (std::size_t i = 0; i < args.size(); ++i) {
-            const char ch = args[i];
-            if (ch == ',' && depth == 0) return i;
-            if (ch == '<' || ch == '[' || ch == '(') ++depth;
-            if (ch == '>' || ch == ']' || ch == ')') --depth;
-        }
-        return args.npos;
-    }
-
-    const StructInfo* explicit_tuple(std::string_view args, Position pos) const;
-
-    // Result의 바깥 구분자만 찾는다. 안쪽 타입 인자와 단위의 표기를 보존한다.
-    const StructInfo* explicit_result(std::string_view args, Position pos) const {
-        const auto comma = type_comma(args);
-        const Type success = scoped_type(args.substr(0, comma), pos);
-        const Type error = comma == args.npos ? checked_error_type() :
-            scoped_type(args.substr(comma + 1), pos);
-        return explicit_result(success, error, pos);
-    }
-
     const StructInfo* explicit_result(const Type& success, const Type& error, Position pos) const;
 
     static bool storable_option_payload(const Type& payload) {
         const Type& leaf = leaf_type(payload);
-        return leaf.kind != Kind::Void && leaf.kind != Kind::Never && leaf.kind != Kind::CellRef &&
-            leaf.kind != Kind::Closure && leaf.kind != Kind::TaskScope && !leaf.text_view &&
-            !leaf.shared_structure && !leaf.exclusive_structure && !is_sync_guard(leaf) &&
+        return leaf.kind != Kind::Void && leaf.kind != Kind::Never &&
+            leaf.kind != Kind::Closure && leaf.kind != Kind::TaskScope &&
+            !leaf.is_borrowed() && !is_sync_guard(leaf) &&
             !unresolved_result(leaf);
     }
 
     const StructInfo& option_type(const Type& payload, Position pos) const;
 
-    const StructInfo* vector_type(std::string_view spelling, Position pos) const;
     const StructInfo* vector_type_of(const Type& element, Position pos) const;
 
     const StructInfo& arc_type(const Type& payload, Position pos) const;
+    const StructInfo& box_type(const Type& payload, Position pos) const;
     const StructInfo& mutex_type(const Type& payload, Position pos) const;
     const StructInfo& mutex_guard_type(const Type& payload, Position pos) const;
     const StructInfo& rwlock_type(const Type& payload, Position pos) const;
@@ -605,6 +680,8 @@ private:
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const;
+    const StructInfo* nominal_generic(const std::string& base, const std::vector<TypeExpr>& args, Position pos,
+                                      TypeLookup lookup = TypeLookup::Ordinary) const;
     const Type& resolve_type_alias(StructInfo& info, Position use_pos) const;
     const StructInfo* unwrap_alias_struct(const StructInfo* info, Position pos) const;
     void require_exported_alias_target_visible(const Type& type, Position at, const std::string& alias_name) const;
@@ -652,6 +729,8 @@ private:
     }
 
     void resolve_layout(StructInfo& info, int nesting) const;
+    void drain_indirection_layouts() const;
+    void propagate_cyclic_layout_traits() const;
     void finalize_deferred_destructors();
 
     void collect_fields(FieldLayout& layout, const std::vector<Parameter>& fields, const std::string& name) const {
@@ -671,13 +750,13 @@ private:
         if (pred(t)) return true;
         if (t.element && type_contains_matching(*t.element, pred, seen)) return true;
         if (!t.structure || !seen.insert(t.structure).second) return false;
-        if (t.structure->vector_element && type_contains_matching(*t.structure->vector_element, pred, seen))
+        if (const Type* vec_elem = t.structure->vector_element(); vec_elem && type_contains_matching(*vec_elem, pred, seen))
             return true;
-        if (t.structure->sync_payload && type_contains_matching(*t.structure->sync_payload, pred, seen))
+        if (const Type* sp = t.structure->sync_payload(); sp && type_contains_matching(*sp, pred, seen))
             return true;
-        if (t.structure->aliased_type && type_contains_matching(*t.structure->aliased_type, pred, seen))
+        if (const Type* aliased = t.structure->aliased_type(); aliased && type_contains_matching(*aliased, pred, seen))
             return true;
-        if (t.structure->bounded_range && type_contains_matching(t.structure->bounded_range->base, pred, seen))
+        if (const BoundedRange* br = t.structure->bounded_range(); br && type_contains_matching(br->base, pred, seen))
             return true;
         for (const Type& f : t.structure->fields)
             if (type_contains_matching(f, pred, seen)) return true;
@@ -730,7 +809,8 @@ private:
 
     void collect_signatures();
     static std::string impl_receiver_spelling(const ImplDecl& impl_decl);
-    void check_cloneable_type(const Type& t, Position pos, bool phi_context = false);
+    void check_cloneable_type(const Type& t, Position pos, bool phi_context = false,
+                              std::unordered_set<const StructInfo*>* seen = nullptr);
     bool match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& target,
                               std::vector<Type>& matched_out) const;
     std::vector<std::pair<std::string, Type>> resolve_impl_assoc_types(
@@ -779,7 +859,8 @@ private:
     }
 
     static bool unresolved_result(const Type& type) {
-        return is_checked_result(type) && type.structure->result_kind == StructInfo::ResultKind::Inferred;
+        const Type& r = type.referent();
+        return is_checked_result(r) && r.structure->is_inferred_result();
     }
 
     static bool bare_result_variant(std::string_view name) { return name == "Ok" || name == "Err"; }
@@ -813,9 +894,9 @@ private:
 
     void infer_result_from(const Type& expected, const Type& actual, Position at) {
         if (!unresolved_result(expected) || !is_checked_result(actual) || unresolved_result(actual)) return;
-        require_signature_type(result_error_type(*expected.structure), result_error_type(*actual.structure), at,
+        require_signature_type(result_error_type(*expected.struct_info()), result_error_type(*actual.struct_info()), at,
                                "inferred Result error type");
-        finish_result(result_success_type(*actual.structure), at);
+        finish_result(materialize_default(result_success_type(*actual.struct_info()), at), at);
     }
 
     // 서명과 먼저 확인한 식이 같은 임시 Result를 가리킨다. 그 레이아웃을 제자리에서
@@ -879,13 +960,12 @@ private:
     void check_return(Position pos, const std::vector<Expr>& values, const Scope& scope);
 
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
-                          bool want_i32, bool function_body = false,
-                          const Type* expect = nullptr, std::size_t* checked_prefix = nullptr,
-                          bool defer_tail_literal = false, bool* statements_exited = nullptr,
-                          const Expr* prelim_block_owner = nullptr);
+                          bool function_body = false, const Type* expect = nullptr,
+                          std::size_t* checked_prefix = nullptr);
 
     static bool is_owned_future(const Type& type) {
-        return type.kind == Kind::Struct && type.structure->owned_future;
+        const Type& r = type.referent();
+        return r.kind == Kind::Struct && r.structure->owned_future() != nullptr;
     }
 
     static const Pattern* whole_binding_pattern(const Statement& st, const Type& type) {
@@ -934,9 +1014,9 @@ private:
                  "`; choose a new name for a second binding in the same scope");
     }
 
-    Type binding_type(const Statement& st, const Scope& scope, bool want_i32);
+    Type binding_type(const Statement& st, const Scope& scope);
 
-    Type cell_reference_type(const TypeRef& ref) const;
+    Type cell_reference_type(const TypeExpr& ref) const;
 
     static bool cell_address(const Expr& e) {
         return e.kind == Expr::Kind::Unary && e.text == "&";
@@ -949,7 +1029,7 @@ private:
     static bool cell_alias(const Expr& e, const Scope& scope) {
         if (e.kind != Expr::Kind::Name) return false;
         const auto* binding = scope.find(e.text);
-        return binding && binding->kind == Kind::CellRef && !binding->captured_cell;
+        return binding && binding->is_cell_ref() && !binding->captured_cell;
     }
 
     bool cell_address(const Expr& e, const Scope& scope) {
@@ -985,14 +1065,14 @@ private:
 
     static void borrow_vector_element(Type& type, const FieldName& binding, std::size_t level);
 
-    // String과 &str은 둘 다 Kind::Text다. 일반 대입 가능성만 확인하면 명시적인
+    // String과 &str은 둘 다 텍스트다. 일반 대입 가능성만 확인하면 명시적인
     // 대여나 소유 복사가 필요한 변환까지 통과하므로 텍스트 표현도 대조한다.
     static void require_text_representation(const Type& expected, const Type& actual, Position pos) {
         const Type& want = leaf_type(expected);
         const Type& have = leaf_type(actual);
-        if (want.text_view && have.owned_text)
+        if (want.is_str_ref() && have.is_owned_text())
             fail(pos, "E_TYPE", "an owned String needs an explicit borrow to use it as &str. Use &owner or keep the String type");
-        if (want.owned_text && !have.text_loans.empty())
+        if (want.is_owned_text() && !have.text_loans.empty())
             fail(pos, "E_BORROW", "a borrowed string needs String::from to make an owned copy");
     }
 
@@ -1000,30 +1080,39 @@ private:
 
     Type check_shared_structure_argument(const Expr& e, const Scope& scope);
     Type check_exclusive_structure_argument(const Expr& e, const Scope& scope);
+    Type check_reborrow_chain(const Expr& borrow_expr, const Expr& deref_operand, const Scope& scope, bool is_mut);
+    Type resolve_ref_target_type(const TypeExpr& ref_expr, Position pos, bool exclusive) const;
+    Type resolve_fn_ptr_type(const TypeExpr& expr, Position pos, int rank) const;
+    Type check_fn_ptr_closure(const Expr& e, const Scope& outer, const Type& expect);
+    void check_fn_ptr_call_args(const Expr& e, const Scope& scope, const FnPtrSig& sig,
+                                std::size_t arg_offset, ExprInfo& info);
 
     static const Expr& field_root(const Expr& e) {
         const Expr* root = &e;
-        while (root->kind == Expr::Kind::Field) root = &root->args.front();
+        while (root->kind == Expr::Kind::Field ||
+               (root->kind == Expr::Kind::Unary && root->text == "*")) {
+            root = &root->args.front();
+        }
         return *root;
     }
 
     static const Expr& place_root(const Expr& e) {
         const Expr* root = &e;
-        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
+        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index ||
+               (root->kind == Expr::Kind::Unary && root->text == "*")) {
             root = &root->args.front();
+        }
         return *root;
     }
 
     static const BindingType* place_binding(const Expr& e, const Scope& scope) {
-        const Expr* root = &e;
-        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
-            root = &root->args.front();
-        return root->kind == Expr::Kind::Name ? scope.find(root->text) : nullptr;
+        const Expr& root = place_root(e);
+        return root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     }
 
     static bool shared_structure_place(const Expr& e, const Scope& scope) {
         const auto* binding = place_binding(e, scope);
-        return binding && binding->shared_structure;
+        return binding && binding->is_borrowed_value();
     }
 
     const Function* receiver_method(const Type& type, const std::string& name) const;
@@ -1066,8 +1155,8 @@ private:
         return specialize_method(declaration, std::move(one), call, definition_probe);
     }
 
-    const Function& specialize_explicit_method(const Function& declaration, const TypeRef& first,
-                                               const std::vector<TypeRef>& extras, Position call) {
+    const Function& specialize_explicit_method(const Function& declaration, const TypeExpr& first,
+                                               const std::vector<TypeExpr>& extras, Position call) {
         const auto tps = declaration.all_type_parameters();
         const std::size_t got = 1 + extras.size();
         if (got != tps.size()) {
@@ -1077,7 +1166,7 @@ private:
         }
         std::vector<Type> args;
         args.reserve(got);
-        auto check_one = [&](const TypeRef& ref, std::size_t idx) {
+        auto check_one = [&](const TypeExpr& ref, std::size_t idx) {
             Type argument = resolve_type(ref);
             if (argument.kind != Kind::Void && !storable_option_payload(argument))
                 fail(ref.pos, "E_TYPE", "a method type argument must be a storable value type or void");
@@ -1095,7 +1184,7 @@ private:
 
     void require_type_bound(const Function& declaration, std::size_t idx, const Type& arg, Position pos) const;
 
-    const Function& specialize_explicit_free(const Function& declaration, const std::vector<std::string>& raw_args,
+    const Function& specialize_explicit_free(const Function& declaration, const std::vector<TypeExpr>& type_args,
                                              Position call);
 
     // 02 §2.7 definition-site generic checking: concept-bounded and Quantity-bounded generics are
@@ -1104,8 +1193,8 @@ private:
     // Fn callback methods require a concrete closure argument and remain deferred until call sites.
     bool unspecialized_generic_method(const Function& fn) const {
         if (!fn.type_parameter || is_fn_callback_bound(fn)) return false;
-        return std::ranges::none_of(analysis_.method_instances,
-                                    [&](const auto& instance) { return instance->origin == &fn; });
+        const auto it = analysis_.method_instance_counts.find(&fn);
+        return it == analysis_.method_instance_counts.end() || it->second == 0;
     }
 
     bool has_bounded_generic_for_probe(const Function& fn) const {
@@ -1124,6 +1213,7 @@ private:
     };
 
     static void mention_text(std::string_view text, Mentions& m);
+    static void mention_type_expr(const TypeExpr& type, Mentions& m);
 
     static void mention_pattern(const Pattern& pattern, Mentions& m) {
         mention_text(pattern.path, m);
@@ -1198,12 +1288,12 @@ private:
 
     static bool borrowed_live_capture(const BindingType& binding, const Function& function) {
         return is_live_handle(binding.kind) && std::ranges::any_of(function.params, [&](const Parameter& parameter) {
-            return parameter.pos == binding.position && is_live_handle_borrow(parameter.type.name);
+            return parameter.pos == binding.position && parameter.type.is_live_handle_borrow();
         });
     }
 
     bool borrowed_async_capture(const BindingType& binding) const {
-        return binding.shared_structure || binding.text_view || !binding.text_loans.empty() ||
+        return binding.is_borrowed() || !binding.text_loans.empty() ||
             !is_owned(binding) || borrowed_live_capture(binding, *current_function_);
     }
 
@@ -1221,7 +1311,7 @@ private:
         if (!(text_observer(path) || path == "io::println" || path == "log::info" ||
               path == "trace::audit" || path == "String::from")) return false;
         if (associated_callee(path, call.pos)) return false;
-        const auto* owner = enum_owner(path, call.pos);
+        const auto* owner = enum_owner(path, call.pos, call.path_generic.get());
         if (owner && owner->variant_indices.contains(variant_name(path))) return false;
         return path != "String::from" || (!owner && !imported_module("String", path, call.pos));
     }
@@ -1264,7 +1354,7 @@ private:
         if (e.kind == Expr::Kind::Name) capture_contextual_none(*closure_captures_, {e.pos, e.text});
         else if (e.kind == Expr::Kind::Call) {
             const auto* outer = closure_captures_->outer.find(e.text);
-            if (outer && outer->kind == Kind::Closure) capture_contextual_none(*closure_captures_, {e.pos, e.text});
+            if (outer && outer->referent().kind == Kind::Closure) capture_contextual_none(*closure_captures_, {e.pos, e.text});
         }
     }
 
@@ -1333,7 +1423,7 @@ private:
     void require_signature_type(const Type& expected, const Type& actual, Position pos,
                                 const std::string& what) const;
 
-    static void require_displayable(const Type& t, Position pos, const std::string& what);
+    void require_displayable(const Type& t, Position pos, const std::string& what) const;
 
     static void require_positional(const Expr& e, const std::string& name) {
         if (!e.argument_labels.empty()) {
@@ -1377,26 +1467,36 @@ private:
             ? &candidate : nullptr;
     }
 
-    // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 정수
-    // 리터럴(및 그것만으로 된 리터럴 산술)은 i32 타입이 된다. 그 밖의
-    // 모든 식은 자기가 확정한 타입을 유지한다.
-    // 결합 식과 분기는 전체 기대 타입을 자식 문맥으로 전한다. 다른 식에는 리터럴에
-    // 필요한 기대 타입만 적용하며 이미 타입이 있는 값을 다른 폭으로 바꾸지 않는다.
-    Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
-                    const Type* expect = nullptr);
+    // 함수 본문 스코프 숫자 추론기 헬퍼다.
+    static bool allows_infer_kind(const InferVar& var, Kind kind) noexcept;
+    std::string format_display_type(const Type& raw, std::unordered_set<const StructInfo*>& seen) const;
+    std::uint32_t find_var(std::uint32_t id) const;
+    Type fresh_int_var(InferFlavor flavor, Unit unit, bool quantity, Position pos) const;
+    Type fresh_float_var(Unit unit, bool quantity, Position pos) const;
+    void mark_bound_to_local(const Type& type) const;
+    bool contains_infer_var(const Type& type) const;
+    Type resolve_type_vars(const Type& type) const;
+    Type default_type_of_var(std::uint32_t root) const;
+    Type materialize_type(const Type& type, Position pos, bool apply_default) const;
+    Type materialize_default(const Type& type, Position pos) const;
+    std::string display_type(const Type& type) const;
+    void set_var_int_only(std::uint32_t id, Position pos) const;
+    void set_var_float_only(std::uint32_t id) const;
+    void propagate_float_width(const Type& type, Kind float_kind, Position pos) const;
+    bool try_unify(const Type& expected, const Type& actual, Position pos, bool* unit_mismatch = nullptr) const;
+    void populate_literal_site(const LiteralSite& site, const Type& concrete) const;
+    void materialize_var_literals(std::uint32_t root, const Type& concrete) const;
+    void validate_unary_types(const Expr& e, const std::string& op, const Type& operand, Position pos);
+    Type validate_binary_types(const Expr& e, const std::string& op, Type left, Type right, Position pos,
+                               bool record_result);
+    void validate_cast_types(const Expr& e, const Expr& operand, const Type& source, const Type& target,
+                             std::optional<double> special, bool record_result);
+    void finalize_inference(Scope* persist_scope = nullptr);
 
-    Type retype_literal_expr(const Expr& e, bool want_i32, const Type* expect);
-
-    Type prelim_check_literal_tree(const Expr& e, const Scope& scope);
-
-    bool is_checked_diverging(const Expr& e) const;
-
-    bool is_retypable_integer_literal_tree(const Expr& e) const;
-
-    bool is_retypable_float_literal_tree(const Expr& e) const;
+    Type check_expr(const Expr& e, const Scope& scope, const Type* expect = nullptr);
 
     Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
-        return check_expr(e, scope, expected.kind == Kind::Int32, &expected);
+        return check_expr(e, scope, &expected);
     }
 
     static std::uint64_t unsigned_max(Kind kind) {
@@ -1415,7 +1515,7 @@ private:
 
     std::optional<Type> check_narrow_signed_literal(const Expr& e, const Type& expected);
 
-    Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type resolve_expr(const Expr& e, const Scope& scope, const Type* expect);
 
     // 성공 값은 피연산자의 Ok에서 꺼낸다. Err일 때는 같은 오류 값을 현재 함수의
     // 반환 레이아웃으로 다시 감싸므로 피연산자와 반환형의 성공 타입이 달라도 된다.
@@ -1432,11 +1532,11 @@ private:
 
     Type check_propagation(const Expr& e, const Scope& scope);
 
-    Type check_optional_chain(const Expr& e, const Scope& scope, bool want_i32, const Type* expect, bool outer_option);
+    Type check_optional_chain(const Expr& e, const Scope& scope, const Type* expect, bool outer_option);
 
-    Type check_coalesce(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_coalesce(const Expr& e, const Scope& scope, const Type* expect);
 
-    Type check_if(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_if(const Expr& e, const Scope& scope, const Type* expect);
 
     void require_result_pattern(const Pattern& p, const Type& type) const {
         if (p.kind == Pattern::Kind::Variant && bare_result_variant(p.path) && !is_checked_result(type))
@@ -1494,9 +1594,10 @@ private:
 
         PatternDomain(Type t, std::string enum_spelling, const Analysis& checked)
             : type(std::move(t)), spelling(std::move(enum_spelling)), analysis(checked) {
-            if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
-            else std::tie(low, high) = scalar_bounds(type.kind);
-            if (type.kind == Kind::Char) covered.add(0xD800, 0xDFFF);
+            const Type& val = type.referent();
+            if (is_enum(val)) high = static_cast<std::int32_t>(val.structure->variants.size()) - 1;
+            else std::tie(low, high) = scalar_bounds(val.kind);
+            if (val.kind == Kind::Char) covered.add(0xD800, 0xDFFF);
         }
 
         Row row(const Pattern* p, const VariantInfo& v) const {
@@ -1546,7 +1647,7 @@ private:
                 return uncovered(expand(candidate), matching, fields, work, depth + 1);
             };
             const Pattern* chosen = candidate[col];
-            const Type& subject = *types[col];
+            const Type& subject = types[col]->referent();
             if (is_enum(subject)) {
                 const auto test = [&](const VariantInfo& v) {
                     return specialize([&](const Pattern& p) { return &variant(&p) == &v; }, &v);
@@ -1631,7 +1732,7 @@ private:
             for (auto first = covered.first_missing(low, high); first; first = covered.first_missing(*first + 1, high)) {
                 const auto it = payloads.find(*first);
                 if (it == payloads.end()) return Gap{*first};
-                const auto& v = type.structure->variants.at(*first);
+                const auto& v = type.referent().structure->variants.at(*first);
                 const auto result = coverage(row(nullptr, v), it->second, v);
                 if (result != Coverage::Covered) return Gap{*first, result == Coverage::Unknown};
                 if (*first == high) break;
@@ -1641,13 +1742,14 @@ private:
 
         std::string witness(Gap gap) const {
             const auto value = gap.value;
-            if (is_enum(type)) {
-                const auto name = spelling + "::" + type.structure->variants.at(value).decl->name.name;
+            const Type& r = type.referent();
+            if (is_enum(r)) {
+                const auto name = spelling + "::" + r.structure->variants.at(value).decl->name.name;
                 const auto it = payloads.find(value);
                 return it != payloads.end() ? (gap.uncertain ? "all payloads of " : "a payload of ") + name : name;
             }
-            if (type.kind == Kind::Bool) return value ? "true" : "false";
-            if (type.kind == Kind::Char) {
+            if (r.kind == Kind::Bool) return value ? "true" : "false";
+            if (r.kind == Kind::Char) {
                 const auto cp = static_cast<std::uint32_t>(value);
                 if (cp >= 0x20 && cp <= 0x7E) {
                     if (cp == '\'' || cp == '\\') return std::string("'\\") + static_cast<char>(cp) + "'";
@@ -1661,18 +1763,18 @@ private:
                 }
                 return "'\\u{" + hex + "}'";
             }
-            if (type.kind == Kind::JobPriority)
+            if (r.kind == Kind::JobPriority)
                 return "task::Priority::" + std::string(job_priority_names.at(value));
-            if (type.kind == Kind::RoundingMode)
+            if (r.kind == Kind::RoundingMode)
                 return "RoundingMode::" + std::string(rounding_mode_names.at(value));
-            if (type.kind == Kind::Text) return "other strings";
+            if (r.kind == Kind::Text) return "other strings";
             return std::to_string(value);
         }
     };
 
     // 누락된 변형은 패턴을 쓴 파일의 표기로 알려 준다.
     PatternDomain domain_for(Type type, Position at) const {
-        std::string spelling = is_enum(type) ? spelled(*type.structure, at.file) : std::string();
+        std::string spelling = is_enum(type) ? spelled(*type.struct_info(), at.file) : std::string();
         return PatternDomain(std::move(type), std::move(spelling), analysis_);
     }
 
@@ -1701,10 +1803,8 @@ private:
     // 값 있는 break는 가장 가까운 반복문이 `loop`일 때만 쓴다. 한 `loop`의 break는 모두 값을 주거나 모두 주지 않는다.
     void check_break(const Expr& e, const Scope& scope, LoopBreaks& target);
 
-    void recheck_loop_breaks(const Expr& node, const Scope& scope, LoopBreaks& breaks);
-
     // `loop`은 break로만 끝난다. break가 없으면 발산하고, 값 없는 break만 있으면 void, 값 있는 break가 있으면 그 값의 타입이다.
-    Type check_loop(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_loop(const Expr& e, const Scope& scope, const Type* expect);
 
     Type check_while(const Expr& e, const Scope& scope);
 
@@ -1714,14 +1814,13 @@ private:
 
     Type check_pattern_let(const Statement& st, Scope& scope);
 
-    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect,
-                     bool defer_arms = false);
+    Type check_match(const Expr& e, const Scope& scope, const Type* expect);
 
-    Type check_number(const Expr& e, bool want_i32, bool want_f32);
+    Type check_number(const Expr& e, const Type* expect);
 
     // 변형 경로 `Enum::Variant`(경로를 쓴 소스의 열거형) 또는 `한정자::Enum::Variant`(그 소스가 직접 가져온
     // 모듈의 공개 열거형)의 열거형이다. 열거형 경로가 아니면 nullptr이다. 공개 열거형의 변형은 모두 공개다.
-    const StructInfo* enum_owner(const std::string& path, Position pos) const;
+    const StructInfo* enum_owner(const std::string& path, Position pos, const PathGeneric* pg = nullptr) const;
 
     const VariantInfo& lookup_variant(const StructInfo& owner, const std::string& path, Position pos) const {
         const auto it = owner.variant_indices.find(variant_name(path));
@@ -1746,7 +1845,7 @@ private:
     Type check_none(const Expr& e, const Scope& scope, const Type* expect) {
         if (!expect || !is_option(*expect))
             fail(e.pos, "E_TYPE", "`" + e.text + "` needs an expected Option type");
-        return check_variant(e, scope, *expect->structure, VariantForm::Unit);
+        return check_variant(e, scope, *expect->struct_info(), VariantForm::Unit);
     }
 
     bool is_builtin_none(const Expr& e, const Scope& scope) {
@@ -1767,8 +1866,7 @@ private:
             (selected && selected->kind == LinkedExport::Kind::Function);
     }
 
-    int option_literal_context(const Expr& e, const Scope& scope);
-    int result_literal_context(const Expr& e, const Scope& scope);
+    bool needs_variant_context(const Expr& e, const Scope& scope);
 
     Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false,
                     const Type* expect = nullptr, bool read = true);
@@ -1803,9 +1901,9 @@ private:
 
     Type check_result_constructor(const Expr& e, const Scope& scope, const Type* expect, const std::string& path);
 
-    Type check_some(const Expr& e, const Scope& scope, bool want_i32, const Type* expect, const std::string& path);
+    Type check_some(const Expr& e, const Scope& scope, const Type* expect, const std::string& path);
 
-    Type check_call(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_call(const Expr& e, const Scope& scope, const Type* expect);
 
     // 인자 목록은 소스 순서 그대로 두고 슬롯 대응만 만든다. 생략된 슬롯에는 선언에서
     // 검사한 기본식을 연결한다. 클로저 캡처의 숨은 슬롯은 이름 인자에서 접근할 수 없다.
@@ -1957,7 +2055,7 @@ private:
     // 역참조로 읽을 수 있는 복사 타입이다. 03-safety의 Copy 가운데 시제품이 대여한 패턴에서 묶는 스칼라
     // (bool, i32, i64, f32, f64와 단위 수량)만 받는다. 범위 타입과 그 밖의 값은 아직 받지 않는다.
     static bool dereferenceable_copy(const Type& type) {
-        if (type.shared_structure || type.text_view || type.owned_text || type.structure) return false;
+        if (type.is_borrowed() || type.owned_text || type.structure) return false;
         return type.kind == Kind::Bool || type.kind == Kind::Int32 || type.kind == Kind::Int64 ||
                type.kind == Kind::Float32 || type.kind == Kind::Number;
     }
@@ -1967,7 +2065,7 @@ private:
     // 타입(u8 등 다른 정수, 범위 타입, str)은 지원 범위 밖이므로 E_TYPE, 참조가 아닌 값도 E_TYPE이다.
     Type check_dereference(const Expr& e, const Scope& scope);
 
-    Type check_unary(const Expr& e, const Scope& scope, bool want_i32, const Type* expect = nullptr);
+    Type check_unary(const Expr& e, const Scope& scope, const Type* expect = nullptr);
 
     Type check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut, const Type* expect);
 
@@ -1977,7 +2075,7 @@ private:
 
     Type check_assign(const Expr& e, const Scope& scope);
 
-    Type check_binary(const Expr& e, const Scope& scope, bool want_i32, const std::string& op,
+    Type check_binary(const Expr& e, const Scope& scope, const std::string& op,
                       const Type* expect = nullptr);
 
     // 온도 점(아핀 단위: Cel 또는 [degF])이 관여하는 산술이다.
@@ -2014,6 +2112,7 @@ private:
     bool structures_collected_ = false;
     bool declarations_collected_ = false;
     mutable std::vector<StructInfo*> deferred_destructor_layouts_{};
+    mutable std::vector<StructInfo*> deferred_indirection_layouts_{};
     mutable std::unordered_set<const Structure*> active_structure_instances_;
     std::map<std::string, const Constant*> constants_;
     std::map<const Constant*, ExprInfo> constant_values_;
@@ -2029,11 +2128,11 @@ private:
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
     bool in_phi_map_ = false;
-    bool retyping_literal_tree_ = false;
     int unsafe_depth_ = 0;
     std::unordered_map<std::string, Signature> extern_functions_;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
     LoopBreaks* loop_break_ = nullptr; // break가 대상으로 하는 현재 루프다.
+    const Type* cast_expect_ = nullptr; // 바깥 `as T` 캐스트가 피연산자에 전달하는 문맥 타입이다.
     Callers callers_;
     std::unordered_set<const Function*> writes_output_;
     bool uses_owned_ = false;
@@ -2096,23 +2195,11 @@ private:
     bool in_closure_ = false;
     mutable bool checking_test_only_decl_ = false;
     FunctionSet test_only_locals_;
-    struct PrelimEnv {
-        const Scope* scope = nullptr;
-        const LocalTypes* local_types = nullptr;
-        const LocalFunctions* local_functions = nullptr;
-    };
-    std::vector<std::unique_ptr<Scope>> prelim_scope_arena_;
-    std::vector<std::unique_ptr<LocalTypes>> prelim_type_arena_;
-    std::vector<std::unique_ptr<LocalFunctions>> prelim_fn_arena_;
-    std::unordered_map<const Expr*, PrelimEnv> prelim_envs_;
-    PrelimEnv snapshot_prelim_env(const Scope& scope);
-
-    const Type* cast_expect_ = nullptr;
+    mutable InferCtx* infer_ctx_ = nullptr;
     Unit mm_;
 };
 
 inline void Checker::forget_expr(const Expr& e) {
-    prelim_envs_.erase(&e);
     for (const Expr& arg : e.args) forget_expr(arg);
     for (const Statement& st : e.body) forget_statement(st);
 }
@@ -2152,6 +2239,14 @@ inline void Checker::forget_function(const Function& fn) {
         if (def) forget_function(*def);
     }
     for (const Statement& st : fn.body) forget_statement(st);
+}
+
+inline MethodTypeBinding make_type_binding(const std::vector<FieldName>& params, const std::vector<Type>& arguments) {
+    MethodTypeBinding binding{params[0].name, arguments[0], {}};
+    for (std::size_t i = 1; i < params.size() && i < arguments.size(); ++i) {
+        binding.extra.emplace_back(params[i].name, arguments[i]);
+    }
+    return binding;
 }
 
 } // namespace salus::engine_detail

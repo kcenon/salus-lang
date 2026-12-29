@@ -42,7 +42,7 @@ jobs:
             echo "vsix=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(VERSION|LICENSE|NOTICE|TRADEMARKS\.md|THIRD-PARTY-NOTICES\.txt|editors/vscode/|compiler/prototype/cli/cli_lsp\.|compiler/prototype/mir/mir_debug\.|compiler/prototype/cli/cli_recording\.|\.github/workflows/vscode-vsix\.yml)'; then
+          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(VERSION|LICENSE|NOTICE|TRADEMARKS\.md|THIRD-PARTY-NOTICES\.txt|editors/vscode/|compiler/prototype/cli/(cli_lsp\.|lsp_)|compiler/prototype/mir/mir_debug\.|compiler/prototype/cli/cli_recording\.|\.github/workflows/vscode-vsix\.yml)'; then
             echo "vsix=true" >> "$GITHUB_OUTPUT"
           else
             echo "vsix=false" >> "$GITHUB_OUTPUT"

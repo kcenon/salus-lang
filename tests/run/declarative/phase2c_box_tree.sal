@@ -1,0 +1,44 @@
+// engines: mir, native
+// expect-stdout: tree=16:16
+// expect-stdout: box=42:42:42:99
+module phase2c_box_tree;
+
+enum Tree {
+    Leaf(i32),
+    Node(Box<Tree>, Box<Tree>),
+}
+
+fn clone_tree(t: &Tree) -> Tree {
+    match t {
+        Tree::Leaf(v) => Tree::Leaf(v),
+        Tree::Node(left, right) => Tree::Node(Box::new(clone_tree(&**left)), Box::new(clone_tree(&**right))),
+    }
+}
+
+fn sum_tree(t: &Tree) -> i32 {
+    match t {
+        Tree::Leaf(v) => v,
+        Tree::Node(left, right) => sum_tree(&**left) + sum_tree(&**right),
+    }
+}
+
+fn main() {
+    let t = Tree::Node(
+        Box::new(Tree::Node(Box::new(Tree::Leaf(3)), Box::new(Tree::Leaf(5)))),
+        Box::new(Tree::Leaf(8)),
+    );
+    let t2 = clone_tree(&t);
+    io::println(f"tree={sum_tree(&t)}:{sum_tree(&t2)}");
+
+    var b = Box::new(10);
+    *b = 42;
+    let b_clone = b.clone();
+    let r = &*b;
+    let first = *b;
+    let second = *r;
+    let cloned_val = *b_clone;
+    let mb: &mut Box<i32> = &mut b;
+    let ri: &mut i32 = &mut **mb;
+    *ri = 99;
+    io::println(f"box={first}:{second}:{cloned_val}:{*b}");
+}

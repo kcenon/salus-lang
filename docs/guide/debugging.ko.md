@@ -72,7 +72,7 @@ salus replay timeout.salrec --debug                         # 디버거에서 �
 ```
 
 ```text
-{"version":1,"engine":"ast","input":"empty","events":3}
+{"version":1,"engine":"mir","input":"empty","events":3}
 ```
 
 리플레이는 실행 전에 소스 코드와 입력이 기록과 일치하는지 확인하고, 실행 중에는 태스크 스케줄링과 가상 시계 틱(tick)이 일치하는지 검증하며, 종료 시에는 반환값이나 패닉 위치가 일치하는지 대조합니다.

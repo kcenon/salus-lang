@@ -1,0 +1,24 @@
+// engines: mir, native
+// claim: CL-04
+// rule: Phi<T> supports pure map and audited reveal, and PatientId supports normalized constant-time matching without reveal.
+// audit: clinical_claim_verification
+// out: true
+// out: false
+// out: ****42
+module cl04_accept;
+
+fn main() {
+    let pid_a = PatientId::new("  MRN-0042  ");
+    let pid_b = PatientId::new("MRN-0042");
+    let pid_c = PatientId::new("MRN-9999");
+    io::println(pid_a.matches(&pid_b));
+    io::println(pid_a.matches(&pid_c));
+
+    let raw: Phi<str> = Phi::new("MRN-0042");
+    let masked: Phi<str> = raw.map(|s| {
+        let n = text::byte_len(s);
+        let tail = text::slice(s, n - 2, n);
+        f"****{tail}"
+    });
+    io::println(masked.reveal("clinical_claim_verification"));
+}

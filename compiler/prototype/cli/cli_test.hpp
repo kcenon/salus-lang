@@ -17,6 +17,8 @@ struct TestCaseSummary {
     std::vector<std::string> verifies;
     std::optional<std::string> failure_code;
     std::optional<std::string> failure_message;
+    std::vector<std::string> engines;
+    std::optional<std::string> reason;
 };
 
 struct TestErrorSummary {
@@ -29,9 +31,12 @@ struct TestErrorSummary {
 struct ProjectTestReport {
     int exit_code = 0;
     std::string engines;
+    std::vector<std::string> engine_sets;
     std::size_t total = 0;
     std::size_t passed = 0;
     std::size_t failed = 0;
+    std::size_t unsupported = 0;
+    std::size_t without_ast = 0;
     std::size_t errors = 0;
     std::vector<TestCaseSummary> cases;
     std::vector<TestErrorSummary> error_list;

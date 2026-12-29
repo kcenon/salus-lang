@@ -14,6 +14,7 @@
 //   3  설정된 한계에서 검사하지 않은 분기가 남은 채 스케줄 탐색이 멈춤
 
 #include "mir.hpp"
+#include "mir_verify.hpp"
 #include "analysis.hpp"
 #include "cli_file.hpp"
 #include "cli_lsp.hpp"
@@ -144,14 +145,14 @@ constexpr std::string_view usage_text =
     "         default indent is 4 spaces; --indent-width accepts 1 to 16\n"
     "  repl   open a checked interactive session; type :help to list commands\n"
     "         --engine native compiles a scalar module graph on macOS/Linux; :reload replaces function bodies between calls\n"
-    "  test   run #[test] functions (default ast); both compares AST, MIR and native outcomes\n"
+    "  test   run #[test] functions (default mir); both compares AST, MIR and native outcomes\n"
     "         list or filter tests by name and verification ID; default path is the current directory\n"
     "         --project FILE.salproj runs only the given entry or checks source/directory with the project's module root\n"
     "  trace  check static implementation and test links, optionally against a requirements list\n"
     "         --impact compares committed Salus functions and lists linked IDs and tests to rerun\n"
     "  run    verify FILE, then execute its main function\n"
-    "         ast (default) supports the whole prototype. mir supports string interpolation, RAS/LPS geometry,\n"
-    "         channels, virtual timeouts and SeqCst atomics\n"
+    "         mir (default) executes checked MIR (the same engine used by debug and replay); ast selects the AST\n"
+    "         interpreter; native builds and runs a temporary executable via LLVM\n"
     "         --schedule receiver-first (default), sender-first, deadline-first, store-first or load-first\n"
     "         --explore-schedules searches task choices and prints a JSON report (exit 3 on a bound)\n"
     "         --max-schedules N (default 256) and --schedule-depth N (default 8) bound this search\n"
@@ -722,6 +723,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
         if (command.explore) {
             if (command.action == Action::RunAst) {
                 const auto analysis = salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
+                salus::detail::check_ast_program_supported(analysis);
                 if (analysis.live_io)
                     throw salus::Diagnostic{analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in schedule exploration"};
                 return explore_schedules(files, command, input, fingerprint, [&](const auto& opts, auto& sink) {
@@ -881,6 +883,10 @@ int compile(const std::string& path, const std::string& source, const Command& c
     } catch (const salus::Diagnostic& diagnostic) {
         std::cout.flush(); // 런타임 오류 전에 출력된 내용은 오류보다 앞에 남는다.
         report(salus::modules::path_of(files, diagnostic, path), diagnostic);
+    } catch (const salus::mir::VerificationFailure& failure) {
+        std::cout.flush();
+        const auto& resolved = (failure.error.pos.file < files.size()) ? files[failure.error.pos.file].path : path;
+        std::cerr << salus::mir::format_verification_failure(failure, resolved) << '\n';
     } catch (const std::exception& error) {
         std::cout.flush();
         std::cerr << "salus: internal error: " << error.what() << '\n';
@@ -1008,18 +1014,24 @@ int project_command(const std::string& path, const char* driver, bool verify,
     }
 
     std::optional<salus::mir::Module> entry_mir;
-    if (binary_path || project.runtime_backend == "kcenon") {
-        try {
-            auto mod = salus::mir::lower(entry_program, entry_analysis, false, false, std::nullopt);
-            if (entry_files.size() > 1) {
-                for (const auto& file : entry_files) mod.sources.push_back(file.path);
-            }
-            entry_mir = std::move(mod);
-        } catch (const salus::Diagnostic&) {
-            entry_mir.reset();
-        } catch (const std::exception&) {
-            entry_mir.reset();
+    try {
+        auto mod = salus::mir::lower(entry_program, entry_analysis, false, false, std::nullopt);
+        if (entry_files.size() > 1) {
+            for (const auto& file : entry_files) mod.sources.push_back(file.path);
         }
+        entry_mir = std::move(mod);
+    } catch (const salus::Diagnostic& diagnostic) {
+        report(salus::modules::path_of(entry_files, diagnostic, project.entry), diagnostic);
+        return exit_diagnosed;
+    } catch (salus::mir::VerificationFailure& failure) {
+        if (failure.sources.empty()) {
+            for (const auto& file : entry_files) failure.sources.push_back(file.path);
+            if (failure.sources.empty()) failure.sources.push_back(project.entry);
+        }
+        throw;
+    } catch (const std::exception& error) {
+        std::cerr << "salus: " << error.what() << '\n';
+        return exit_usage;
     }
 
     std::error_code norm_ec;
@@ -1958,7 +1970,7 @@ int main(int argc, char** argv) try {
                 }
             }
         }
-        settings.action = command == "run"     ? Action::RunAst
+        settings.action = command == "run"     ? Action::RunMir
                           : command == "build" ? Action::Build
                           : command == "debug" ? Action::Debug
                                                : Action::EmitLlvm;
@@ -2203,6 +2215,10 @@ int main(int argc, char** argv) try {
 } catch (const salus::project::LoadError& error) {
     report(error.file, error.diagnostic);
     return error.status;
+} catch (const salus::mir::VerificationFailure& failure) {
+    std::cout.flush();
+    std::cerr << salus::mir::format_verification_failure(failure) << '\n';
+    return exit_diagnosed;
 } catch (const std::exception& error) {
     std::cerr << "salus: " << error.what() << '\n';
     return exit_usage;

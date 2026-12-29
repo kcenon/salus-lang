@@ -9,6 +9,8 @@ extern "C" {
     fn salus_rt_audit_verify_chain(path: str) -> i32;
     fn salus_rt_audit_write_checkpoint(audit_path: str, checkpoint_path: str, hmac_key_hex: str) -> i32;
     fn salus_rt_audit_verify_with_checkpoint(audit_path: str, checkpoint_path: str, hmac_key_hex: str) -> i32;
+    fn salus_rt_audit_write_checkpoint_secret(audit_path: str, checkpoint_path: str, hmac_key_hex: &Secret<str>) -> i32;
+    fn salus_rt_audit_verify_with_checkpoint_secret(audit_path: str, checkpoint_path: str, hmac_key_hex: &Secret<str>) -> i32;
     fn salus_rt_audit_close(handle: i32) -> i32;
 }
 
@@ -89,6 +91,30 @@ export fn verify_with_checkpoint(audit_path: str, checkpoint_path: str, hmac_key
     }
 }
 
+/// Anchors an external HMAC-SHA256 checkpoint using a pinned `Secret<str>` key whose FFI buffer is wiped immediately (CL-43, CL-54).
+#[req("REQ-STD-AUDIT")]
+export fn write_checkpoint_secret(audit_path: str, checkpoint_path: str, hmac_key_hex: &Secret<str>) -> i32 {
+    if has_nul(audit_path) || has_nul(checkpoint_path) {
+        return -7;
+    }
+    #[safety("salus_rt_audit_write_checkpoint_secret validates paths, rejects embedded NUL in secret key, writes HMAC-signed checkpoint, and wipes the FFI key buffer")]
+    unsafe {
+        salus_rt_audit_write_checkpoint_secret(audit_path, checkpoint_path, hmac_key_hex)
+    }
+}
+
+/// Verifies `audit_path` against `checkpoint_path` using a pinned `Secret<str>` key whose FFI buffer is wiped immediately (CL-43, CL-54).
+#[req("REQ-STD-AUDIT")]
+export fn verify_with_checkpoint_secret(audit_path: str, checkpoint_path: str, hmac_key_hex: &Secret<str>) -> i32 {
+    if has_nul(audit_path) || has_nul(checkpoint_path) {
+        return -7;
+    }
+    #[safety("salus_rt_audit_verify_with_checkpoint_secret validates paths, rejects embedded NUL in secret key, verifies checkpoint, and wipes the FFI key buffer")]
+    unsafe {
+        salus_rt_audit_verify_with_checkpoint_secret(audit_path, checkpoint_path, hmac_key_hex)
+    }
+}
+
 #[req("REQ-STD-AUDIT")]
 export fn close(handle: i32) -> i32 {
     #[safety("salus_rt_audit_close closes file descriptor and releases audit handle slot")]
@@ -160,7 +186,7 @@ export struct DecisionRef {
     decision_id: str;
     job_id: str;
     job_version: i32;
-    target_patient: str;
+    target_patient: PatientId;
     order_version: i32;
     audit_ts_ms: i64;
 
@@ -174,7 +200,10 @@ export struct DecisionRef {
     export fn job_version(&self) -> i32 { self.job_version }
 
     #[req("REQ-STD-AUDIT")]
-    export fn target_patient(&self) -> str { self.target_patient }
+    export fn target_patient(&self) -> PatientId { self.target_patient.clone() }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn matches_patient(&self, pid: &PatientId) -> bool { self.target_patient.matches(pid) }
 
     #[req("REQ-STD-AUDIT")]
     export fn order_version(&self) -> i32 { self.order_version }
@@ -188,7 +217,7 @@ export struct PendingDecisionRef {
     decision_id: str;
     job_id: str;
     job_version: i32;
-    target_patient: str;
+    target_patient: PatientId;
     order_version: i32;
     reason: str;
     audit_ts_ms: i64;
@@ -203,7 +232,10 @@ export struct PendingDecisionRef {
     export fn job_version(&self) -> i32 { self.job_version }
 
     #[req("REQ-STD-AUDIT")]
-    export fn target_patient(&self) -> str { self.target_patient }
+    export fn target_patient(&self) -> PatientId { self.target_patient.clone() }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn matches_patient(&self, pid: &PatientId) -> bool { self.target_patient.matches(pid) }
 
     #[req("REQ-STD-AUDIT")]
     export fn order_version(&self) -> i32 { self.order_version }
@@ -223,14 +255,14 @@ export fn decide(
     decision_id: str,
     job_id: str,
     job_version: i32,
-    target_patient: str,
+    target_patient: PatientId,
     order_version: i32,
     ts_ms: i64
 ) -> Result<DecisionRef, AuditError> {
-    if has_nul(actor) || has_nul(decision_id) || has_nul(job_id) || has_nul(target_patient) {
+    if has_nul(actor) || has_nul(decision_id) || has_nul(job_id) {
         return Err(AuditError { code: -7, op: "decide_nul" });
     }
-    if is_blank(actor) || is_blank(decision_id) || is_blank(job_id) || is_blank(target_patient) ||
+    if is_blank(actor) || is_blank(decision_id) || is_blank(job_id) || target_patient.is_empty() ||
     job_version < 0 || order_version < 0 {
         return Err(AuditError { code: -1, op: "decide_invalid" });
     }
@@ -255,15 +287,15 @@ export fn decide_emergency(
     decision_id: str,
     job_id: str,
     job_version: i32,
-    target_patient: str,
+    target_patient: PatientId,
     order_version: i32,
     reason: str,
     ts_ms: i64
 ) -> Result<PendingDecisionRef, AuditError> {
-    if has_nul(actor) || has_nul(decision_id) || has_nul(job_id) || has_nul(target_patient) || has_nul(reason) {
+    if has_nul(actor) || has_nul(decision_id) || has_nul(job_id) || has_nul(reason) {
         return Err(AuditError { code: -7, op: "decide_emergency_nul" });
     }
-    if is_blank(actor) || is_blank(decision_id) || is_blank(job_id) || is_blank(target_patient) ||
+    if is_blank(actor) || is_blank(decision_id) || is_blank(job_id) || target_patient.is_empty() ||
     is_blank(reason) || job_version < 0 || order_version < 0 {
         return Err(AuditError { code: -1, op: "decide_emergency_invalid" });
     }
@@ -318,7 +350,7 @@ export fn apply_decision(
             reason: "initiated job cannot discard directly to Done without withdrawal",
         });
     }
-    if to_c == 12 && decision.target_patient != job.patient_id {
+    if to_c == 12 && !decision.target_patient.matches(&job.patient_id) {
         return Err(workflow::TransitionError {
             from_name: from_name,
             to_name: to_name,
@@ -383,7 +415,7 @@ export fn apply_emergency_decision(
             reason: "initiated job cannot discard directly to Done without withdrawal",
         });
     }
-    if to_c == 12 && pending.target_patient != job.patient_id {
+    if to_c == 12 && !pending.target_patient.matches(&job.patient_id) {
         return Err(workflow::TransitionError {
             from_name: from_name,
             to_name: to_name,

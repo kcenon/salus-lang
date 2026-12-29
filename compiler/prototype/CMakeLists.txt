@@ -85,14 +85,14 @@ function(salus_add_compiler_layer target_name)
   )
   target_link_libraries(${target_name} PUBLIC Threads::Threads)
   if(SALUS_ENABLE_COVERAGE)
-    # Match tools/coverage.py. The native driver links salus_rt into user programs
-    # without the LLVM profiling runtime, so only instrument the compiler itself.
-    target_compile_options(${target_name} PRIVATE -O0 -g -fprofile-instr-generate -fcoverage-mapping)
+    # Match tools/coverage.py.
+    target_compile_options(${target_name} PRIVATE -O0 -fprofile-instr-generate -fcoverage-mapping)
   endif()
 endfunction()
 
 salus_add_compiler_layer(salus_frontend_obj
   frontend/parse.cpp
+  frontend/parse_expr.cpp
   frontend/project.cpp
   frontend/modules.cpp
   frontend/format.cpp
@@ -104,17 +104,26 @@ salus_add_compiler_layer(salus_frontend_obj
 
 salus_add_compiler_layer(salus_typeck_obj
   typeck/ownership.cpp
+  typeck/ownership_liveness.cpp
   typeck/engine_types.cpp
   typeck/engine_interpreter.cpp
   typeck/engine_checker_decls.cpp
+  typeck/engine_checker_generics.cpp
+  typeck/engine_checker_concepts.cpp
+  typeck/engine_checker_safety.cpp
   typeck/engine_checker_expr.cpp
+  typeck/engine_checker_match.cpp
   typeck/engine_checker_calls.cpp
+  typeck/engine_checker_builtins.cpp
   typeck/engine.cpp
 )
 
 salus_add_compiler_layer(salus_mir_obj
   mir/mir_lower.cpp
+  mir/mir_lower_expr.cpp
   mir/mir_vm.cpp
+  mir/mir_vm_ops.cpp
+  mir/mir_verify.cpp
   mir/mir_breakpoints.cpp
   mir/reload_interface.cpp
   mir/mir_reload.cpp
@@ -128,6 +137,10 @@ salus_add_compiler_layer(salus_mir_obj
 
 salus_add_compiler_layer(salus_codegen_obj
   codegen/mir_llvm_support.cpp
+  codegen/mir_llvm_layout.cpp
+  codegen/mir_llvm_expr.cpp
+  codegen/mir_llvm_coro.cpp
+  codegen/mir_llvm_ffi.cpp
   codegen/mir_llvm.cpp
   codegen/native_build.cpp
 )
@@ -148,10 +161,13 @@ salus_add_compiler_layer(salus_cli_obj
   cli/cli_test.cpp
   cli/cli_trace.cpp
   cli/cli_impact.cpp
-  cli/cli_lsp.cpp
+  cli/lsp_protocol.cpp
+  cli/lsp_index.cpp
+  cli/lsp_handlers.cpp
   cli/cli_pkg.cpp
   cli/cli_report.cpp
   cli/cli_sbom.cpp
+  cli/cli_evidence.cpp
   cli/git_history.cpp
   cli/repl.cpp
 )
@@ -181,7 +197,7 @@ target_link_options(salus PRIVATE ${SALUS_INST_LINK_FLAGS})
 
 if(SALUS_ENABLE_COVERAGE)
   foreach(target salus_compiler_lib salus)
-    target_compile_options(${target} PRIVATE -O0 -g -fprofile-instr-generate -fcoverage-mapping)
+    target_compile_options(${target} PRIVATE -O0 -fprofile-instr-generate -fcoverage-mapping)
   endforeach()
   target_link_options(salus_compiler_lib PUBLIC -fprofile-instr-generate -fcoverage-mapping)
 endif()
@@ -225,6 +241,19 @@ target_compile_options(salus_rt PRIVATE
 target_link_libraries(salus_rt PUBLIC Threads::Threads)
 target_link_options(salus_rt PUBLIC ${SALUS_INST_LINK_FLAGS})
 
+if(SALUS_ENABLE_COVERAGE)
+  add_library(salus_rt_cov STATIC ${SALUS_RT_SOURCES})
+  set_target_properties(salus_rt_cov PROPERTIES OUTPUT_NAME salus_rt_cov)
+  target_include_directories(salus_rt_cov PUBLIC ${SALUS_LAYER_INCLUDE_DIRS})
+  target_compile_options(salus_rt_cov PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
+    -Wframe-larger-than=16384
+    $<$<NOT:$<BOOL:${MSVC}>>:-fPIC -ffp-contract=off>
+    $<$<COMPILE_LANGUAGE:CXX>:-O0 -fprofile-instr-generate -fcoverage-mapping>
+  )
+  target_link_libraries(salus_rt_cov PUBLIC Threads::Threads)
+endif()
+
 install(TARGETS salus
   RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
@@ -249,7 +278,7 @@ foreach(_salus_notice LICENSE NOTICE TRADEMARKS.md THIRD-PARTY-NOTICES.txt)
   endif()
 endforeach()
 
-set(SALUS_PKG_VERSION "0.2.0-alpha.4")
+set(SALUS_PKG_VERSION "0.3.0-alpha.1")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION")
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" _salus_version_raw)
   string(STRIP "${_salus_version_raw}" SALUS_PKG_VERSION)

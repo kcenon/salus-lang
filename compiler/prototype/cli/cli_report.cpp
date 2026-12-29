@@ -1272,17 +1272,19 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
         }
         bin_size = bin_bytes->size();
         bin_digest = salus::replay::source_digest(*bin_bytes);
-        if (req.entry_mir) {
-            backend_opts.kcenon_adapters = resolved_adapters;
-            try {
-                prov = cli_sub::collect_provenance_report(
-                    req.manifest_path, req.manifest.entry, req.entry_files, *req.entry_mir, *bin_bytes,
-                    backend_opts, "", req.driver, req.verify_reproducible, true, false, entry_display);
-                out.reproducible = prov->reproducible;
-            } catch (const std::exception& e) {
-                error_out = std::string("failed to collect provenance for verification report: ") + e.what();
-                return false;
-            }
+        if (!req.entry_mir) {
+            error_out = "missing lowered MIR for verification report provenance";
+            return false;
+        }
+        backend_opts.kcenon_adapters = resolved_adapters;
+        try {
+            prov = cli_sub::collect_provenance_report(
+                req.manifest_path, req.manifest.entry, req.entry_files, *req.entry_mir, *bin_bytes,
+                backend_opts, "", req.driver, req.verify_reproducible, true, false, entry_display);
+            out.reproducible = prov->reproducible;
+        } catch (const std::exception& e) {
+            error_out = std::string("failed to collect provenance for verification report: ") + e.what();
+            return false;
         }
     }
 
@@ -1351,11 +1353,56 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
          << ",\"report_format\":" << json_quoted(req.report_format) << '}';
     core << ",\"entry_check\":{\"status\":" << (req.entry_check_status == 0 ? "\"passed\"" : "\"failed\"")
          << ",\"exit_code\":" << req.entry_check_status << '}';
+    std::size_t executed_cases = 0;
+    for (const auto& c : req.test_report.cases) {
+        if (!c.engines.empty()) ++executed_cases;
+    }
+    auto format_engine_set_display = [](const std::string& csv) {
+        std::string out;
+        out.reserve(csv.size() + 4);
+        for (char ch : csv) {
+            if (ch == ',') out += ", ";
+            else out.push_back(ch);
+        }
+        return out;
+    };
+    auto format_case_engines = [](const std::vector<std::string>& engines) {
+        std::string out;
+        for (std::size_t j = 0; j < engines.size(); ++j) {
+            if (j) out += ", ";
+            out += engines[j];
+        }
+        return out;
+    };
+    std::string engine_sets_display;
+    if (req.test_report.engine_sets.empty()) {
+        engine_sets_display = "none";
+    } else {
+        for (std::size_t i = 0; i < req.test_report.engine_sets.size(); ++i) {
+            if (i) engine_sets_display += "; ";
+            engine_sets_display += format_engine_set_display(req.test_report.engine_sets[i]);
+        }
+    }
+    std::string counts_summary = std::to_string(req.test_report.passed) + " passed, " +
+                                 std::to_string(req.test_report.failed) + " failed";
+    if (req.test_report.unsupported > 0) {
+        counts_summary += ", " + std::to_string(req.test_report.unsupported) + " unsupported";
+    }
+    counts_summary += ", " + std::to_string(req.test_report.errors) + " errors";
+
     core << ",\"tests\":{\"engines\":" << json_quoted(req.test_report.engines)
+         << ",\"engine_sets\":[";
+    for (std::size_t i = 0; i < req.test_report.engine_sets.size(); ++i) {
+        if (i) core << ',';
+        core << json_quoted(req.test_report.engine_sets[i]);
+    }
+    core << ']'
+         << ",\"without_ast\":" << req.test_report.without_ast
          << ",\"exit_code\":" << req.test_report.exit_code
          << ",\"total\":" << req.test_report.total
          << ",\"passed\":" << req.test_report.passed
          << ",\"failed\":" << req.test_report.failed
+         << ",\"unsupported\":" << req.test_report.unsupported
          << ",\"errors\":" << req.test_report.errors
          << ",\"cases\":[";
     for (std::size_t i = 0; i < req.test_report.cases.size(); ++i) {
@@ -1364,7 +1411,14 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
         core << "{\"name\":" << json_quoted(c.name)
              << ",\"file\":" << json_quoted(norm.normalize(c.file))
              << ",\"line\":" << c.line
-             << ",\"status\":" << json_quoted(c.status);
+             << ",\"status\":" << json_quoted(c.status)
+             << ",\"engines\":[";
+        for (std::size_t j = 0; j < c.engines.size(); ++j) {
+            if (j) core << ',';
+            core << json_quoted(c.engines[j]);
+        }
+        core << ']';
+        if (c.reason) core << ",\"reason\":" << json_quoted(*c.reason);
         if (c.test_id) core << ",\"test_id\":" << json_quoted(*c.test_id);
         core << ",\"verifies\":[";
         for (std::size_t j = 0; j < c.verifies.size(); ++j) {
@@ -1410,9 +1464,8 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
            << "| Checks Scope | `" << checks_display << "` |\n"
            << "| Requirements | `" << (req.requirements_effective ? reqs_display : "none") << "` |\n"
            << "| Entry Check | `" << (req.entry_check_status == 0 ? "passed" : "failed") << "` |\n"
-           << "| Three-Engine Tests (`" << req.test_report.engines << "`) | `"
-           << req.test_report.passed << " passed, " << req.test_report.failed << " failed, "
-           << req.test_report.errors << " errors` |\n";
+           << "| Verification Tests (`" << engine_sets_display << "`) | `" << counts_summary << "` |\n"
+           << "| Cases Without AST Comparison | `" << req.test_report.without_ast << " / " << executed_cases << "` |\n";
         if (req.binary_path && bin_digest) {
             md << "| Linked Binary | `" << binary_display << "` (" << bin_size << " bytes, sha256 `" << *bin_digest << "`) |\n"
                << "| Reproducibility Check | `" << (prov ? prov->host_release_comparison : "skipped") << "` |\n";
@@ -1420,7 +1473,7 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
         md << "| Bundle Digest (SHA-256) | `" << bundle_digest << "` |\n\n";
 
         md << "## Test Cases\n\n"
-           << "| ID | Name | Location | Status | Verifies |\n|---|---|---|---|---|\n";
+           << "| ID | Name | Location | Engines | Status | Verifies |\n|---|---|---|---|---|---|\n";
         for (const auto& c : req.test_report.cases) {
             std::string ver;
             for (std::size_t j = 0; j < c.verifies.size(); ++j) {
@@ -1428,9 +1481,10 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
                 ver += "`" + md_escape(c.verifies[j]) + "`";
             }
             if (ver.empty()) ver = "-";
+            const std::string eng = format_case_engines(c.engines);
             md << "| `" << (c.test_id ? md_escape(*c.test_id) : "-") << "` | `" << md_escape(c.name) << "` | `"
-               << norm.normalize(c.file) << ":" << c.line << "` | `" << c.status << "` | "
-               << ver << " |\n";
+               << norm.normalize(c.file) << ":" << c.line << "` | " << (eng.empty() ? "-" : "`" + eng + "`")
+               << " | `" << c.status << "` | " << ver << " |\n";
         }
         md << '\n';
 
@@ -1468,10 +1522,11 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
              << "<div class=\"kpi-card\"><div class=\"kpi-label\">Overall Status</div><div class=\"kpi-val\">"
              << html_escape(overall_status) << "</div><div class=\"kpi-sub\">Entry check: "
              << (req.entry_check_status == 0 ? "passed" : "failed") << "</div></div>\n"
-             << "<div class=\"kpi-card\"><div class=\"kpi-label\">Three-Engine Tests</div><div class=\"kpi-val\">"
+             << "<div class=\"kpi-card\"><div class=\"kpi-label\">Verification Tests</div><div class=\"kpi-val\">"
              << req.test_report.passed << " / " << req.test_report.total << "</div><div class=\"kpi-sub\">Engines: <code>"
-             << html_escape(req.test_report.engines) << "</code> (" << req.test_report.failed << " failed, "
-             << req.test_report.errors << " errors)</div></div>\n"
+             << html_escape(engine_sets_display) << "</code> &middot; Without AST: <code>"
+             << req.test_report.without_ast << '/' << executed_cases << "</code> (" << req.test_report.failed
+             << " failed, " << req.test_report.errors << " errors)</div></div>\n"
              << "<div class=\"kpi-card\"><div class=\"kpi-label\">Traceability</div><div class=\"kpi-val\">"
              << trace_ver << " / " << req.trace_report.rows.size() << "</div><div class=\"kpi-sub\">"
              << req.trace_report.evidence_records_count << " evidence &middot; "
@@ -1491,11 +1546,9 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
         append_html_kv_row(html, "Checks Scope", checks_display, true);
         append_html_kv_row(html, "Requirements", req.requirements_effective ? reqs_display : "none", true);
         append_html_kv_row(html, "Entry Check", req.entry_check_status == 0 ? "passed" : "failed", true);
-        append_html_kv_row(html, "Three-Engine Tests",
-                           std::to_string(req.test_report.passed) + " passed, " +
-                               std::to_string(req.test_report.failed) + " failed, " +
-                               std::to_string(req.test_report.errors) + " errors (" + req.test_report.engines + ")",
-                           true);
+        append_html_kv_row(html, "Verification Tests", counts_summary + " (" + engine_sets_display + ")", true);
+        append_html_kv_row(html, "Cases Without AST Comparison",
+                           std::to_string(req.test_report.without_ast) + " / " + std::to_string(executed_cases), true);
         if (req.binary_path && bin_digest) {
             append_html_kv_row(html, "Linked Binary",
                                binary_display + " (" + std::to_string(bin_size) + " bytes, sha256 " + *bin_digest + ")",
@@ -1506,15 +1559,20 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
         html << "</tbody></table>\n</div>\n</section>\n";
 
         html << "<section>\n<h2>Test Cases</h2>\n<div class=\"table-wrap\">\n"
-             << "<table><thead><tr><th>ID</th><th>Name</th><th>Location</th><th>Status</th><th>Verifies</th></tr></thead><tbody>\n";
+             << "<table><thead><tr><th>ID</th><th>Name</th><th>Location</th><th>Engines</th><th>Status</th><th>Verifies</th></tr></thead><tbody>\n";
         for (const auto& c : req.test_report.cases) {
+            const std::string eng = format_case_engines(c.engines);
+            const char* badge_cls =
+                c.status == "passed" ? "badge-pass" : (c.status == "unsupported" ? "badge-info" : "badge-fail");
             html << "<tr><td><code>" << (c.test_id ? html_escape(*c.test_id) : "-") << "</code></td>"
                  << "<td><code>" << html_escape(c.name) << "</code></td>"
                  << "<td><code>" << html_escape(norm.normalize(c.file)) << ':' << c.line << "</code></td>"
-                 << "<td><span class=\"badge " << (c.status == "passed" ? "badge-pass" : "badge-fail")
-                 << "\">" << html_escape(c.status) << "</span>";
+                 << "<td>" << (eng.empty() ? "-" : "<code>" + html_escape(eng) + "</code>") << "</td>"
+                 << "<td><span class=\"badge " << badge_cls << "\">" << html_escape(c.status) << "</span>";
             if (c.failure_code) {
                 html << " <code>" << html_escape(*c.failure_code) << "</code>";
+            } else if (c.reason) {
+                html << ' ' << html_escape(*c.reason);
             }
             html << "</td><td>";
             if (c.verifies.empty()) {

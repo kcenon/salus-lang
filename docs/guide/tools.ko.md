@@ -76,8 +76,8 @@ salus check --library units.sal         # main이 없는 모듈을 검사한다
 ## 실행 방식 고르기
 
 ```sh
-salus run app.sal                       # AST 인터프리터
-salus run --engine mir app.sal          # MIR 인터프리터
+salus run app.sal                       # MIR 인터프리터 (기본값)
+salus run --engine ast app.sal          # AST 인터프리터
 salus run --input data.txt app.sal      # 표준 입력 대신 파일을 읽힌다
 salus run --trace-tasks app.sal         # 태스크 스케줄 이벤트를 표준 오류에 쓴다
 salus run --trace-result app.sal        # main의 반환값을 표준 오류에 쓴다
@@ -91,7 +91,7 @@ salus build -o app app.sal && ./app
 테스트는 인자가 없는 함수에 `#[test]` 어트리뷰트를 붙여 작성합니다. 동기·비동기 함수 모두 지원합니다. 정상 반환하면 통과하고, `assert`나 계약 위반으로 패닉이 발생하면 실패합니다. 테스트만 포함된 파일에는 `main` 함수가 없어도 됩니다.
 
 ```sh
-salus test examples/logic.sal                                   # AST에서 실행
+salus test examples/logic.sal                                   # MIR에서 실행 (기본값)
 salus test --engines=both examples/logic.sal                    # AST·MIR·네이티브 대조
 salus test --list examples/logic.sal                            # 이름과 위치만 본다
 salus test --filter zero_groups_skip_division examples/logic.sal
@@ -206,7 +206,7 @@ salus verify --report dist/vrep --report-format all --binary dist/app examples/t
 salus project examples/traceability.salproj                             # 해석된 경로를 JSON으로 본다
 ```
 
-`.salproj`에 `report`를 지정하거나 `--report DIR`을 전달하면 `salus build`가 `report_format`(`"json"`, `"markdown"`, `"html"`, 기본값 `"both"`[JSON+Markdown], 또는 `"all"`)에 따라 `build-report.json` / `build-report.md` 및 독립 실행형 오프라인 HTML(`build-report.html`)과 동반 파일(`audit.json`, `sbom.cdx.json`, `provenance.json`, `trace.json`)을 함께 생성합니다. 모든 기본·동반 산출물은 이식 가능한 상대 경로 및 `stdlib/salus/...` 표기와 프로젝트 대 표준 라이브러리 감사 카운트를 사용합니다(`--no-report`로 비활성화, `--verify-reproducible`로 호스트 `--release` 재현성 비교, `--strict-report`로 추적성·재현성 실패 시 빌드 실패 처리). `salus verify --report DIR`은 3-엔진 테스트 결과(`tests.json`)와 동반 산출물을 묶은 `verification-report.{json,md,html}`을 생성합니다. `verify`는 CI에서 한 줄로 실행하기 좋은 명령입니다. 시작 소스를 검사하고, `requirements`가 설정되어 있으면 연결 상태를 확인한 뒤 AST·MIR·네이티브 실행 엔진 간 테스트 결과를 비교합니다. 테스트가 하나도 없으면 `E_TEST_NONE` 오류로 실패합니다.
+`.salproj`에 `report`를 지정하거나 `--report DIR`을 전달하면 `salus build`가 `report_format`(`"json"`, `"markdown"`, `"html"`, 기본값 `"both"`[JSON+Markdown], 또는 `"all"`)에 따라 `build-report.json` / `build-report.md` 및 독립 실행형 오프라인 HTML(`build-report.html`)과 동반 파일(`audit.json`, `sbom.cdx.json`, `provenance.json`, `trace.json`)을 함께 생성합니다. 모든 기본·동반 산출물은 이식 가능한 상대 경로 및 `stdlib/salus/...` 표기와 프로젝트 대 표준 라이브러리 감사 카운트를 사용합니다(`--no-report`로 비활성화, `--verify-reproducible`로 호스트 `--release` 재현성 비교, `--strict-report`로 추적성·재현성 실패 시 빌드 실패 처리). `salus verify --report DIR`은 사례별로 실제로 실행된 엔진과 AST 비교 없이 실행된 사례 수를 기록한 테스트 결과(`tests.json`)와 동반 산출물을 묶어 `verification-report.{json,md,html}`을 생성합니다. `verify`는 CI에서 한 줄로 실행하기 좋은 명령입니다. 시작 소스를 검사하고, `requirements`가 설정되어 있으면 연결 상태를 확인한 뒤 각 사례가 지원하는 실행 엔진(기본 AST·MIR·네이티브) 간 테스트 결과를 비교합니다. 테스트가 하나도 없으면 `E_TEST_NONE` 오류로 실패합니다.
 
 ## 코드 포매팅
 

@@ -1,0 +1,164 @@
+// engines: both
+// expect-stdout: scalar:17:20:4.5:true:Z
+// expect-stdout: qty:15 mg
+// expect-stdout: text:hello world
+// expect-stdout: sum_pair:60
+// expect-stdout: opt_enum:22:30
+// expect-stdout: arr:9:99:3:42:5
+// expect-stdout: struct:5:12:hi
+// expect-stdout: fn:11:22:11:8:true:false:25
+// expect-stdout: async:107
+// expect-audit: old
+// expect-audit: new
+module work;
+
+enum Tag { One(i32), Two(i32, i32) }
+
+struct BoxPair {
+    a: i32;
+    label: str;
+}
+
+struct Holder {
+    v: i32;
+    cb: fn(i32) -> i32;
+}
+
+struct Tracked {
+    tag: str;
+    ~Tracked() { trace::audit(self.tag); }
+}
+
+struct AsyncCounter {
+    count: i32;
+    async fn bump(&mut self, delta: i32) -> i32 {
+        time::sleep_until(1).await;
+        self.count += delta;
+        self.count
+    }
+}
+
+fn add_mut(r: &mut i32, d: i32) {
+    let inner = &mut *r;
+    *inner += d;
+}
+
+fn read_ref(r: &i32) -> i32 { *r }
+
+fn pick_ref(a: &i32, b: &i32, left: bool) -> &i32 {
+    if left { a } else { b }
+}
+
+fn inc(x: i32) -> i32 { x + 1 }
+fn dbl(x: i32) -> i32 { x * 2 }
+
+fn apply_twice(f: fn(i32) -> i32, v: i32) -> i32 { f(f(v)) }
+fn apply_higher(op: fn(fn(i32) -> i32, i32) -> i32, f: fn(i32) -> i32, v: i32) -> i32 { op(f, v) }
+fn choose_fn(flag: bool) -> fn(i32) -> i32 { if flag { inc } else { dbl } }
+fn mutate_with(f: fn(&mut i32, i32), r: &mut i32, d: i32) { f(r, d); }
+
+fn swap_Tracked(r: &mut Tracked, tag: str) {
+    *r = Tracked { tag: tag };
+}
+
+fn bump_array(r: &mut [i32; 3], idx: i32, val: i32) -> i32 {
+    (*r)[idx] = val;
+    r.len()
+}
+
+fn bump_matrix(r: &mut [[i32; 2]; 2]) {
+    (*r)[1][0] = 42;
+}
+
+async fn main() {
+    // 1. Scalar & reborrowing + var ref rebinding
+    var a = 10;
+    var b = 20;
+    add_mut(&mut a, 7);
+    let ri: &i32 = pick_ref(&a, &b, true);
+    let _ = read_ref(&*ri);
+    let r_right: &i32 = pick_ref(&a, &b, false);
+    var f = 3.0;
+    let rf = &mut f;
+    *rf += 1.5;
+    var flag = false;
+    let rflag = &mut flag;
+    *rflag = true;
+    var ch = 'A';
+    let rch = &mut ch;
+    *rch = 'Z';
+    io::println(f"scalar:{*ri}:{*r_right}:{f}:{flag}:{ch}");
+
+    // 2. Unit quantity ref
+    var dose: i32[mg] = 10[mg];
+    let rd = &mut dose;
+    *rd += 5[mg];
+    io::println(f"qty:{dose}");
+
+    // 3. String ref
+    var s = String::from("hello");
+    let rs = &mut s;
+    *rs = String::from("hello world");
+    io::println(f"text:{s}");
+
+    // 4. Tuple & Option / custom Enum refs
+    var pair = (10, 50);
+    let rp = &mut pair;
+    let old_pair = *rp;
+    *rp = (old_pair.0 + 5, old_pair.1 - 5);
+    io::println(f"sum_pair:{pair.0 + pair.1}");
+
+    var opt: Option<i32> = Some(11);
+    let ro = &mut opt;
+    *ro = Some(22);
+    let ov = match *ro { Some(v) => v, None => 0 };
+    var tag = Tag::One(5);
+    let rt = &mut tag;
+    *rt = Tag::Two(10, 20);
+    let tv = match *rt { Tag::One(x) => x, Tag::Two(x, y) => x + y };
+    io::println(f"opt_enum:{ov}:{tv}");
+
+    // 5. Fixed array & nested array CoW refs
+    var arr = [1, 2, 3];
+    let len = bump_array(&mut arr, 1, 99);
+    let r9 = &mut arr[0];
+    *r9 = 9;
+    let ra: &[i32; 3] = &arr;
+    var row = [5, 6];
+    var mat = [row, row];
+    bump_matrix(&mut mat);
+    io::println(f"arr:{arr[0]}:{(*ra)[1]}:{len}:{mat[1][0]}:{row[0]}");
+
+    // 6. Struct refs (unboxed + boxed + destructor)
+    var h = Holder { v: 5, cb: inc };
+    let hv = h.v;
+    var bp = BoxPair { a: 10, label: "hi" };
+    let rbp = &mut bp;
+    (*rbp).a = 12;
+    let bp_copy = *rbp;
+    io::println(f"struct:{hv}:{bp_copy.a}:{bp_copy.label}");
+
+    {
+        var t = Tracked { tag: "old" };
+        swap_Tracked(&mut t, "new");
+    }
+
+    // 7. First-class fn pointers
+    let f1: fn(i32) -> i32 = inc;
+    let f2: fn(i32) -> i32 = |x| x + 10;
+    let fns: [fn(i32) -> i32; 2] = [inc, dbl];
+    let eq1 = f1 == fns[0];
+    let eq2 = f1 == f2;
+    var mut_n = 20;
+    mutate_with(add_mut, &mut mut_n, 5);
+    let r1 = apply_twice(f1, 9);
+    let r2 = apply_higher(apply_twice, f2, 2);
+    let r3 = h.cb(10);
+    let r4 = choose_fn(false)(4);
+    io::println(f"fn:{r1}:{r2}:{r3}:{r4}:{eq1}:{eq2}:{mut_n}");
+
+    // 8. Immediate .await on async fn(&mut self)
+    var ac = AsyncCounter { count: 100 };
+    let next = ac.bump(7).await;
+    io::println(f"async:{next}");
+}

@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-43",
+  "status": "tested",
+  "scope": "prototype-pinned-heap-secret: pinned heap SecretBox with move-only handle, compile-time ban on Copy/Clone/Arc/print/f-string/log/reveal, constant-time ct_eq via Monocypher crypto_verify, immediate FFI buffer zeroing via salus_secret_cstr_free, and -O3 release drop/panic wipe verified via quarantine hooks; OS swap/core-dump when RLIMIT_MEMLOCK denies mlock, process abort/SIGKILL skipping drop, and external copies out of scope",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-43",
+    "tests/prototype/test_phase3_secret_phi_dogfooding.py"
+  ],
+  "verified_at": "2026-12-28",
+  "approved_by": "kcenon"
+}

@@ -32,7 +32,7 @@ Check spelling, capitalization, and `import` statements. Functions from another 
 | Message | Cause and fix |
 |---|---|
 | `cannot assign to immutable binding … declare it with var` | Assigned to a `let` binding. Declare it with `var` |
-| `operator … needs two i32 operands … got f64 and i32` | Untyped numeric literals default to `f64`. Add a type annotation like `let n: i32 = 8;` |
+| `operator … needs two i32 operands … got f64 and i32` | Mixed an `i32` operand with a `f64` value or decimal literal (`1.0`). Convert intentionally (`as f64`) or keep both sides `i32` |
 | `unused Result; handle it or bind it with let _ =` | Discarded a `Result`. Handle it with `match` or `?`, or explicitly discard with `let _ = …;` |
 | ``unused Result bound to `saved` `` · `unused owned future bound to …` | Bound to a name and never read. Handle that binding with `match`, `?`, or `.await`. To discard intentionally, use `let _ = …;` instead of naming it |
 | ``unused Result in `pending` is overwritten`` · ``unused Result assigned to `pending` `` | A `Result` stored in a `var` was overwritten on some path without being read (first), or the last assigned value was never read before leaving the `var`'s declaring scope or exiting via `return`, `break`, or `continue` (second). Handle it with `match` or `?` on every branch before reassigning, or discard with `let _ = pending;`. Inside loops, read it before the next iteration's assignment. Owned futures report `unused owned future in …` and are handled with `.await` |
@@ -98,7 +98,11 @@ A value wrapped in `Phi::new(…)` was passed to `io::println`, `log::info`, `f"
 
 ### E_MIR — Not yet supported by the MIR lowering pass
 
-`check` and AST execution succeed, but `run --engine mir`, `build`, and `debug` cannot lower that construct yet. Use the AST interpreter (`salus run`), or rewrite the indicated construct into a supported form.
+`check` and AST execution succeed, but `run`, `build`, and `debug` cannot lower that construct yet. Use the AST interpreter (`salus run --engine ast`), or rewrite the indicated construct into a supported form.
+
+### E_AST — Outside the frozen AST interpreter feature set
+
+The AST interpreter is frozen at its bounded comparison feature set ([ADR-017](../adr/adr-017-execution-engine-consolidation.md)). `check`, default `salus run` (`--engine mir`), and `salus build` accept the construct, while `--engine ast` rejects it before any program output and default `salus repl` rejects the cell before committing it (preserving earlier bindings). Run with default `salus run` (`--engine mir`), `salus build`, or `salus repl --engine native`.
 
 ### E_PROFILE — Safety class profile rule violation
 

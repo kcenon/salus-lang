@@ -2,6 +2,7 @@
 #include "analysis.hpp"
 #include "cli_file.hpp"
 #include "mir.hpp"
+#include "mir_verify.hpp"
 #include "modules.hpp"
 #include "native_object.hpp"
 #include "project.hpp"
@@ -107,7 +108,7 @@ std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagno
 // 셀의 식, 파일 경로, 프로그램 입력은 콘솔 출력에 그대로 반영하지 않는다.
 void report(std::ostream& out, const Diagnostic& d, std::string_view where) {
     out << where << ':' << d.pos.line << ':' << d.pos.column << ": [" << d.code << "] ";
-    if (d.unused_binding) out << d.message;
+    if (d.unused_binding || d.code == "E_AST") out << d.message;
     else if (d.code == "E_RUNTIME") out << "execution failed; bindings cleared";
     else if (d.code == "E_NAME") out << "unknown or duplicate name";
     else if (d.code == "E_MOVE") out << "invalid use of ownership";
@@ -157,9 +158,10 @@ bool is_native_value(const detail::Type& type, bool allow_owned) {
     using detail::Kind;
     const auto* leaf = &type;
     while (leaf->kind == Kind::Array) leaf = leaf->element.get();
+    leaf = &leaf->referent();
     const auto kind = leaf->kind;
     if (kind == Kind::Phi) return !leaf->element || is_native_value(*leaf->element, allow_owned);
-    return (allow_owned && kind == Kind::Struct) ||
+    return (allow_owned && (kind == Kind::Struct || kind == Kind::Secret)) ||
            kind == Kind::Int32 || kind == Kind::Bool || kind == Kind::Text || kind == Kind::Number ||
            detail::is_terminology_code(kind) ||
            kind == Kind::Point || kind == Kind::Affine || kind == Kind::PatientId;
@@ -188,6 +190,9 @@ void check_native_cell_support(const Statement& cell, const detail::Analysis& an
             builtin == Builtin::TextParseI64Ok || builtin == Builtin::TextParseI64 ||
             builtin == Builtin::BoundedRangeFromStr ||
             builtin == Builtin::StringFrom || builtin == Builtin::VecNew || builtin == Builtin::ArcNew ||
+            builtin == Builtin::BoxNew || builtin == Builtin::SecretNew ||
+            builtin == Builtin::PatientIdNew || builtin == Builtin::PatientIdFromPhi ||
+            builtin == Builtin::PhiAggregateCount || builtin == Builtin::PhiAggregateSumI32 ||
             builtin == Builtin::FromAbsolute || builtin == Builtin::PointNew || builtin == Builtin::AffineFlip ||
             builtin == Builtin::PhiNew || builtin == Builtin::LogInfo || builtin == Builtin::TraceAudit;
         if ((!supported_type || !supported_call) &&
@@ -263,6 +268,8 @@ struct ActiveNativeCell {
     const detail::Analysis& checked;
     const mir::CallRequirements& calls;
     PureFunctions required_pure;
+    const mir::NativeReplLibrary* cell_library = nullptr;
+    std::map<std::pair<std::uint32_t, std::string_view>, mir::Index> cell_destructors{};
 };
 
 bool changes_required_effects(const detail::Effects& effects, const PureFunctions& required) {
@@ -270,7 +277,7 @@ bool changes_required_effects(const detail::Effects& effects, const PureFunction
                                   &effects.cell_writes, &effects.ffi, &effects.phi_reveals, &effects.phi_maps,
                                   &effects.assertions, &effects.debug_hooks, &effects.unsafe_blocks})
         for (const auto* fn : *functions)
-            if (!fn->local && required.contains({fn->pos.file, fn->name})) return true;
+            if ((!fn->local || fn->name.starts_with('~')) && required.contains({fn->pos.file, fn->name})) return true;
     return false;
 }
 
@@ -303,8 +310,15 @@ struct NativeModuleReadError : std::runtime_error { using std::runtime_error::ru
 using NativeDispatch = std::function<void(std::uint32_t, std::string_view, std::int32_t, bool,
                                           const mir::NativeReplValue*, std::uint64_t, mir::NativeReplValue*)>;
 void add_predicate_destructors(PureFunctions& result, const detail::Effects& effects) {
+    detail::FunctionSet destructors;
     for (const auto* fn : detail::reaching_callers(effects.callees, effects.predicate_targets))
-        if (fn->name.starts_with('~')) result.emplace(fn->pos.file, fn->name);
+        if (fn->name.starts_with('~')) {
+            result.emplace(fn->pos.file, fn->name);
+            destructors.insert(fn);
+        }
+    for (const auto* fn : detail::reaching_callers(effects.callees, destructors))
+        if (!fn->parameter_default && (!fn->local || fn->name.starts_with('~')))
+            result.emplace(fn->pos.file, fn->name);
 }
 
 struct NativeCallbacks {
@@ -572,10 +586,17 @@ struct NativeSession {
         if (direct) {
             result_type = *direct;
         } else {
-            auto code = mir::lower_repl_cell(cell, analysis);
+            mir::Module code = [&] {
+                try {
+                    return mir::lower_repl_cell(cell, analysis);
+                } catch (mir::VerificationFailure& failure) {
+                    if (failure.sources.empty()) failure.sources.push_back("cell");
+                    throw;
+                }
+            }();
             auto& entry = code.functions.front();
             for (const auto& instruction : entry.code) {
-                if (instruction.op != mir::Op::Call) continue;
+                if (instruction.op != mir::Op::Call || instruction.local_closure_call) continue;
                 const auto& target = code.functions[instruction.target];
                 if (!target.method_specialization) continue;
                 const auto index = specializations.at({target.pos.file, target.name});
@@ -587,21 +608,41 @@ struct NativeSession {
             if (type_only) {
                 // 네이티브 제약을 모두 메모리 안에서 검증한다. 컴파일러 프로세스를 시작하거나 파일을 쓰거나 효과를 일으키지 않는다.
                 std::ostringstream ir;
-                mir::emit_repl_llvm(code, ir, sanitize_native, true);
+                try {
+                    mir::emit_repl_llvm(code, ir, sanitize_native, true);
+                } catch (mir::VerificationFailure& failure) {
+                    if (failure.sources.empty()) failure.sources.push_back("cell");
+                    throw;
+                }
             } else {
                 staged_names = prompt.names;
                 if (declaration) staged_names.push_back(root.name);
                 returned.values.resize(staged_names.size() + 1);
-                const mir::NativeReplLibrary compiled(code, &callbacks, dispatch, write, read,
-                    native_repl_panic, native_repl_check_call, native_repl_new_object, native_repl_drop_object,
-                    sanitize_native, true);
-                ActiveNativeCell active{*this, cell, prompt.bindings, analysis, entry.call_requirements, {}};
+                const mir::NativeReplLibrary compiled = [&] {
+                    try {
+                        return mir::NativeReplLibrary(code, &callbacks, dispatch, write, read,
+                            native_repl_panic, native_repl_check_call, native_repl_new_object, native_repl_drop_object,
+                            sanitize_native, true);
+                    } catch (mir::VerificationFailure& failure) {
+                        if (failure.sources.empty()) failure.sources.push_back("cell");
+                        throw;
+                    }
+                }();
+                ActiveNativeCell active{*this, cell, prompt.bindings, analysis, entry.call_requirements, {},
+                                        &compiled, {}};
+                for (mir::Index i = 1; i < code.functions.size(); ++i) {
+                    const auto& fn = code.functions[i];
+                    if (fn.name.starts_with('~') && !fn.code.empty())
+                        active.cell_destructors.emplace(std::pair{fn.pos.file, std::string_view(fn.name)}, i);
+                }
                 add_pure_functions(active.required_pure, required_pure);
                 callbacks.active = &active;
                 const auto clear_cell = [](NativeCallbacks* context) { context->active = nullptr; };
                 const std::unique_ptr<NativeCallbacks, decltype(clear_cell)> active_scope(&callbacks, clear_cell);
                 // 셀의 깊이는 0으로 시작한다. 첫 프로그램 호출의 깊이는 1이다.
                 compiled.call(0, 0, prompt.frame.values.data() + 1, returned.values.data());
+                // 셀이 직접 반환한 소유 값은 셀 라이브러리와 활성 셀 문맥이 살아 있을 때 해제한다.
+                native_repl_drop_object(&callbacks, std::exchange(returned.values.front().object, nullptr), 0, 0);
             }
         }
         auto& result = returned.values.front();
@@ -610,7 +651,9 @@ struct NativeSession {
         if (type_only) output << (result_type == mir::Type::Unit ? "unit" : detail::type_spelling(result_detail)) << '\n';
         else if (declaration) output << root.name << " : " << detail::type_spelling(staged.types.locals.at(root.name)) << '\n';
         else if (show_result) {
-            if (result_type.kind != mir::Type::Array && result_type.kind != mir::Type::Struct &&
+            if (result_detail.kind == detail::Kind::Secret) {
+                output << "<secret>\n";
+            } else if (result_type.kind != mir::Type::Array && result_type.kind != mir::Type::Struct &&
                 detail::is_protected_type(result_detail)) {
                 output << "<masked>\n";
             } else if (result_type == mir::Type::I32) {
@@ -697,13 +740,15 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     diagnostics << "salus repl: native REPL is supported on macOS and Linux\n";
     return 2;
 #else
+    std::string source_path = path;
+    try {
     NativeCallbacks callbacks{input, output, diagnostics, {}};
     NativePrompt prompt;
     std::shared_ptr<const NativeSession> session;
+    std::vector<std::shared_ptr<const NativeSession>> retired_sessions;
     // 같은 import나 재수출 이름으로 중단점을 지울 수 있도록 설정할 때 입력한 이름을 보관한다.
     std::map<std::uint32_t, std::map<std::string, std::string, std::less<>>> breakpoints;
     std::vector<modules::File> files;
-    std::string source_path = path;
     static constexpr const char changed_graph[] = "module graph changed; use :load at the prompt";
     auto build = [&](const std::string& request, const NativeSession* previous) -> std::shared_ptr<const NativeSession> {
         files.clear();
@@ -759,7 +804,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         detail::MarkerIdentities markers;
         if (!analysis.inferred_results.empty()) {
             for (const auto& marker : analysis.local_structures) {
-                const auto& identity = marker->info.coordinate_marker;
+                const auto identity = marker->info.coordinate_marker();
                 if (identity) markers.emplace(identity->qualified_name, identity);
             }
         }
@@ -785,7 +830,17 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             if (changes_required_effects(effects, predicate->required_pure))
                 throw std::runtime_error("reload would change effects required by an active native predicate");
         // 새 판에서 소멸자가 있는 타입의 마지막 생성 식을 없앴어도 활성 프레임은 기존 값을 해제할 수 있다.
-        auto code = mir::lower(declarations, analysis, false, true);
+        auto code = [&] {
+            try {
+                return mir::lower(declarations, analysis, false, true);
+            } catch (mir::VerificationFailure& failure) {
+                if (failure.sources.empty()) {
+                    for (const auto& file : files) failure.sources.push_back(file.path);
+                    if (failure.sources.empty()) failure.sources.push_back(request);
+                }
+                throw;
+            }
+        }();
         if (previous && code.inferred_results != previous->module.inferred_results)
             throw std::runtime_error("inferred result type changed; use :load at the prompt");
         const auto confirm_requirements = [&](const mir::CallRequirements& calls) {
@@ -798,15 +853,20 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         if (callbacks.active) confirm_requirements(callbacks.active->calls);
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
-        auto candidate = std::make_shared<NativeSession>(
-            std::move(files), std::move(declarations), std::move(interfaces), std::move(analysis), std::move(effects), std::move(markers),
-            std::move(code),
-            &callbacks, dispatch_native_call, write_native_output, read_native_input, sanitize_native);
-        if (callbacks.active) callbacks.active->required_pure = std::move(required_pure);
-        if (callbacks.submitting)
-            callbacks.required_destructors.insert(candidate->predicate_destructors.begin(),
-                                                  candidate->predicate_destructors.end());
-        return candidate;
+        try {
+            auto candidate = std::make_shared<NativeSession>(
+                std::move(files), std::move(declarations), std::move(interfaces), std::move(analysis), std::move(effects), std::move(markers),
+                std::move(code),
+                &callbacks, dispatch_native_call, write_native_output, read_native_input, sanitize_native);
+            if (callbacks.active) callbacks.active->required_pure = std::move(required_pure);
+            if (callbacks.submitting)
+                callbacks.required_destructors.insert(candidate->predicate_destructors.begin(),
+                                                      candidate->predicate_destructors.end());
+            return candidate;
+        } catch (mir::VerificationFailure& failure) {
+            if (failure.sources.empty()) failure.sources.push_back(request);
+            throw;
+        }
     };
     auto report_load = [&](const std::exception& error) { diagnostics << "salus repl: " << error.what() << '\n'; };
     auto report_source = [&](const Diagnostic& d, const std::string& request, const NativeSession* previous) {
@@ -822,6 +882,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     auto reload = [&] {
         try {
             if (auto candidate = build(source_path, session.get())) {
+                if (callbacks.submitting && session) retired_sessions.push_back(session);
                 session = std::move(candidate);
                 diagnostics << "Native module reloaded.\n";
             } else diagnostics << "Native module unchanged.\n";
@@ -835,6 +896,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         try {
             auto candidate = build(request, nullptr);
             prompt.reset();
+            retired_sessions.clear();
             source_path.swap(request);
             session = std::move(candidate);
             breakpoints.clear();
@@ -897,9 +959,42 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         return true;
     };
     callbacks.destroy = [&](const native::DestructorIdentity& destructor, native::Object* self, std::int32_t depth) {
+        const auto key = std::pair{destructor.file, std::string_view(destructor.name)};
         const auto generation = session;
-        const auto index = generation->functions.at({destructor.file, destructor.name});
-        generation->library.destroy(index, depth, self);
+        if (const auto it = generation->functions.find(key); it != generation->functions.end()) {
+            generation->library.destroy(it->second, depth, self);
+            return;
+        }
+        if (const auto it = generation->specializations.find(key); it != generation->specializations.end()) {
+            generation->library.destroy(it->second, depth, self);
+            return;
+        }
+        for (auto rev = retired_sessions.rbegin(); rev != retired_sessions.rend(); ++rev) {
+            const auto old = *rev;
+            if (const auto it = old->specializations.find(key); it != old->specializations.end()) {
+                old->library.destroy(it->second, depth, self);
+                return;
+            }
+            if (const auto it = old->functions.find(key); it != old->functions.end()) {
+                old->library.destroy(it->second, depth, self);
+                return;
+            }
+        }
+        if (callbacks.active) {
+            if (const auto it = callbacks.active->loaded.specializations.find(key);
+                it != callbacks.active->loaded.specializations.end()) {
+                callbacks.active->loaded.library.destroy(it->second, depth, self);
+                return;
+            }
+            if (callbacks.active->cell_library) {
+                if (const auto it = callbacks.active->cell_destructors.find(key);
+                    it != callbacks.active->cell_destructors.end()) {
+                    callbacks.active->cell_library->destroy(it->second, depth, self);
+                    return;
+                }
+            }
+        }
+        throw std::out_of_range("missing native destructor: " + destructor.name);
     };
     callbacks.dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth, bool predicate,
                              const mir::NativeReplValue* args, std::uint64_t arity, mir::NativeReplValue* result) {
@@ -1011,6 +1106,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                 failure = std::current_exception();
             }
             callbacks.submitting = false;
+            retired_sessions.clear();
             if (callbacks.cleanup_failure) failure = std::exchange(callbacks.cleanup_failure, {});
             callbacks.required_destructors.clear();
             try {
@@ -1043,6 +1139,12 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         return 1;
     }
     return 0;
+    } catch (const mir::VerificationFailure& failure) {
+        output.flush();
+        const std::string_view fallback = failure.sources.empty() ? std::string_view(source_path) : std::string_view{};
+        diagnostics << mir::format_verification_failure(failure, fallback) << '\n';
+        return 1;
+    }
 #endif
 }
 

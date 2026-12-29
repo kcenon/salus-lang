@@ -179,4 +179,7 @@ std::optional<std::int64_t> json_get_int(std::string_view text, std::string_view
 std::optional<std::size_t> json_array_len(std::string_view text, std::string_view path);
 std::optional<std::vector<std::string>> json_object_keys(std::string_view text, std::string_view path);
 
+// Copies raw bytes from a live_io::Kind::Bytes resource and immediately zeroes its source buffer.
+bool extract_and_wipe_bytes(Resource* resource, std::vector<std::uint8_t>& out);
+
 } // namespace salus::live_io

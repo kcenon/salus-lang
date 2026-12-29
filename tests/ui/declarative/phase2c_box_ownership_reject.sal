@@ -1,0 +1,22 @@
+module work;
+
+struct Pair { a: Box<i32>; b: i32; }
+
+fn bad_box_uaf() {
+    let b = Box::new(10);
+    let b2 = b;
+    let _ = *b; // expect-error: E_MOVE use of moved value
+    let _ = *b2;
+}
+
+fn bad_move_out_of_deref() {
+    let b = Box::new(String::from("hi"));
+    let _s = *b;
+    let _s2 = *b; // expect-error: E_MOVE use of moved value
+}
+
+fn bad_partial_field_move_box(p: Box<Pair>) {
+    let _a = p.a; // expect-error: E_MOVE cannot move field 'p.a' out of Box
+}
+
+fn main() {}

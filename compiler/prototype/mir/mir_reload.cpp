@@ -1,4 +1,5 @@
 #include "mir_reload.hpp"
+#include "mir_verify.hpp"
 #include "cli_file.hpp"
 #include "recording.hpp"
 #include "reload_interface.hpp"
@@ -47,7 +48,8 @@ CodeRevision::CodeRevision(const Module& module, std::unique_ptr<Module> storage
     : owned(std::move(storage)), code(module), id(number), hash(std::move(digest)), rules(code) {
     for (const auto text : texts) columns.emplace_back(text);
     for (Index i = 0; i < code.functions.size(); ++i)
-        if (!code.functions[i].block_local)
+        if (!code.functions[i].block_local ||
+            (code.functions[i].method_specialization && code.functions[i].name.starts_with('~')))
             functions.emplace(std::pair{code.functions[i].pos.file, code.functions[i].name}, i);
     for (const auto& function : program.functions)
         if (function.is_async) asynchronous.emplace(function.pos.file, function.name);
@@ -185,6 +187,9 @@ ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* s
         auto result = publish(std::move(module), fresh, {*source}, hash, changed, site);
         if (result.status == "applied") declarations_ = std::move(fresh);
         return result;
+    } catch (VerificationFailure& failure) {
+        if (failure.sources.empty()) failure.sources.push_back(path_);
+        throw;
     } catch (const Diagnostic& d) {
         return {"compile", d.pos, d.code};
     }
@@ -248,6 +253,12 @@ ReloadResult LiveCode::prepare(const std::vector<std::optional<std::string>>& te
         out.program = std::move(fresh);
         out.parts = std::move(parts);
         return {"ready", {}, {}};
+    } catch (VerificationFailure& failure) {
+        if (failure.sources.empty()) {
+            for (const auto& file : files) failure.sources.push_back(file.path);
+            if (failure.sources.empty()) failure.sources.push_back(path_);
+        }
+        throw;
     } catch (const Unlisted&) {
         return {"modules", {}, {}};
     } catch (const Diagnostic& d) {
@@ -286,6 +297,9 @@ ReloadResult LiveCode::prepare_single(std::string text, const Program& base, Can
         out.files = {{path_, std::move(text), {}}};
         out.program = std::move(fresh);
         return {"ready", {}, {}};
+    } catch (VerificationFailure& failure) {
+        if (failure.sources.empty()) failure.sources.push_back(path_);
+        throw;
     } catch (const Diagnostic& d) {
         return {"compile", d.pos, d.code};
     }

@@ -23,7 +23,7 @@ python3 tools/verify.py
 | 검증할 동작 | 기대 결과 |
 |---|---|
 | 피보나치 재귀 | `match`로 기저 사례를 골라 연속 두 항을 구조체로 반환합니다. AST 실행 결과는 `fib(10) = 55`, `fib(46) = 1836311903`입니다. |
-| 정수 문맥 | 정수 나눗셈, 타입을 지정하지 않은 나눗셈, 오른쪽 피연산자가 `i32`인 덧셈이 차례로 `-3`, `-3.5`, `13`을 출력합니다. |
+| 정수 문맥 | 정수 나눗셈, 소수점 실수 나눗셈, 오른쪽 피연산자가 `i32`인 덧셈이 차례로 `-3`, `-3.5`, `13`을 출력합니다. |
 | 참·거짓 분기 | 같은 함수에 1과 0을 전달합니다. 각각 `then` 한 줄 뒤에 `return=1`, `else` 한 줄 뒤에 `return=-1`이 출력됩니다. |
 | 논리 연산 | 그룹 수가 0이면 나눗셈을 건너뜁니다. 0, 3, 6을 차례로 전달하면 `false`, `true`, `false`가 각각 한 줄에 출력됩니다. |
 | 패턴 분기 | 대기열 예제는 `empty`, `paused`, `ready`를 출력합니다. 마지막 패턴을 지운 사본에서는 `check`와 `run`이 4행 5열에서 누락값 `5`를 보고합니다. |
@@ -315,7 +315,7 @@ VS Code에서 **정의로 이동**은 직접 가져온 모듈의 재수출 이�
 
 #### 연결한 프로그램의 MIR 적중 추적
 
-`run --engine mir`, `build`, `emit-llvm`의 `--trace-mir`는 로컬 모듈을 연결한 프로그램(직접 준 파일과 `.salproj` 모두)에서 적중마다 파일을 함께 적는다. 표준 오류의 한 줄은 `hit ` 뒤에 한 줄짜리 JSON 객체가 오는 형식이며, 필드는 `point`, `file`, `path`, `line`, `column` 순서다. `file`은 연결 순서의 번호로 시작 소스가 0이고, 가져온 모듈은 import를 깊이 우선으로 처음 만난 순서대로 1부터 센다. 이 순서는 탐색 보고서의 `linked.sources`와 같다. `path`는 같은 위치의 실행 오류 진단이 쓰는 경로 그대로다. 상대 경로로 실행하면 상대 경로, `.salproj`로 실행하면 프로젝트가 정한 절대 경로가 된다. 경로의 따옴표·역슬래시·줄바꿈 같은 제어 문자는 JSON 이스케이프로 쓰고, 콜론·공백과 그 밖의 UTF-8 문자는 문자열 안에 그대로 둔다. 다만 `path`의 U+0085·U+2028·U+2029는 `\u0085`·`\u2028`·`\u2029`로 쓴다. 디코드한 경로는 원래 이름과 같고, 이 문자를 줄 끝으로 보는 도구(Python `str.splitlines()` 등)도 적중 하나를 한 줄로 읽는다. 따라서 줄 자체는 JSON이 아니고, 앞의 `hit ` 네 글자를 뗀 나머지가 늘 유효한 JSON 객체 하나다. 적중은 LF로 끝나므로 표준 오류는 LF로 나누어 읽는다. 같은 경로를 담은 진단 같은 사람용 줄에는 세 문자가 그대로 남는다. 파일 시스템이 UTF-8이 아닌 경로 바이트를 허용하면 `path`에 바이트의 소문자 16진 표기를 넣고 `"pathEncoding":"hex"`를 덧붙인다. 이 필드는 그때만 나온다.
+`run`(또는 `run --engine mir`), `build`, `emit-llvm`의 `--trace-mir`는 로컬 모듈을 연결한 프로그램(직접 준 파일과 `.salproj` 모두)에서 적중마다 파일을 함께 적는다. 표준 오류의 한 줄은 `hit ` 뒤에 한 줄짜리 JSON 객체가 오는 형식이며, 필드는 `point`, `file`, `path`, `line`, `column` 순서다. `file`은 연결 순서의 번호로 시작 소스가 0이고, 가져온 모듈은 import를 깊이 우선으로 처음 만난 순서대로 1부터 센다. 이 순서는 탐색 보고서의 `linked.sources`와 같다. `path`는 같은 위치의 실행 오류 진단이 쓰는 경로 그대로다. 상대 경로로 실행하면 상대 경로, `.salproj`로 실행하면 프로젝트가 정한 절대 경로가 된다. 경로의 따옴표·역슬래시·줄바꿈 같은 제어 문자는 JSON 이스케이프로 쓰고, 콜론·공백과 그 밖의 UTF-8 문자는 문자열 안에 그대로 둔다. 다만 `path`의 U+0085·U+2028·U+2029는 `\u0085`·`\u2028`·`\u2029`로 쓴다. 디코드한 경로는 원래 이름과 같고, 이 문자를 줄 끝으로 보는 도구(Python `str.splitlines()` 등)도 적중 하나를 한 줄로 읽는다. 따라서 줄 자체는 JSON이 아니고, 앞의 `hit ` 네 글자를 뗀 나머지가 늘 유효한 JSON 객체 하나다. 적중은 LF로 끝나므로 표준 오류는 LF로 나누어 읽는다. 같은 경로를 담은 진단 같은 사람용 줄에는 세 문자가 그대로 남는다. 파일 시스템이 UTF-8이 아닌 경로 바이트를 허용하면 `path`에 바이트의 소문자 16진 표기를 넣고 `"pathEncoding":"hex"`를 덧붙인다. 이 필드는 그때만 나온다.
 
 ```sh
 compiler/prototype/build/salus run --engine mir --trace-mir review/g2-coverage/linked/app.sal 2>&1 >/dev/null \
@@ -333,7 +333,7 @@ hit {"point":"mir.drop.normal","file":1,"path":"review/g2-coverage/linked/ward/l
 
 `unwind.sal`은 `ward/right.sal` 9행의 단언 적중, `ward/left.sal`에서 만든 값의 `mir.drop.unwind`, 소멸자 본문(`care/res.sal`)의 `mir.return`, 패닉 파일의 진단 `review/g2-coverage/linked/ward/right.sal:9:58: [E_RUNTIME] assertion failed` 순서로 끝난다. `tasks.sal`에서는 스케줄러가 고른 기한·잠들기·취소·원자 쓰기(`task.timer`, `task.cancel`, `task.seqcst-store`)가 `care/clock.sal`의 위치로, 시작 소스의 원자 읽기는 `file` 0으로 나온다. 생성된 네이티브 실행 파일은 같은 형식기로 바이트 단위까지 같은 줄을 쓰고, 경로를 실행 파일에 상수로 담으므로 소스를 옮기거나 지운 뒤에도 같다. `--trace-tasks`의 `task=` 줄, 감사, `--trace-result`, 표준 출력과 그 순서는 적중을 켜도 바뀌지 않는다. 적중을 켠 네이티브 실행 파일은 이전처럼 참조 실행기(`--job-workers 0`)만 받고, 적중 없이 빌드한 실행 파일은 기본 워커 수를 그대로 쓴다.
 
-`--schedule-path 경로 --expect-replay 식별값`과 함께 쓰면 MIR 실행과 고정 경로 빌드가 같은 적중을 쓰고, 가져온 모듈이 바뀌었으면 적중을 쓰기 전에 거부한다. `--explore-schedules --trace-mir`는 탐색 보고서 JSON 하나를 표준 출력에, 시도한 모든 실행의 적중을 표준 오류에 따로 쓴다. 로컬 모듈이 없거나 `std.io`처럼 내장 모듈만 가져온 프로그램은 이전 형식 `hit mir.arithmetic 3:27`을 바이트 그대로 쓴다. AST 실행기의 `--trace-mir`는 이전처럼 사용법 오류(종료 코드 2)다. 사전 등록한 단일 파일 16건(`measure.py`)과 별도로, 연결 사례 세 건은 `python3 -IB review/g2-coverage/linked.py`가 구분자 문자가 든 임시 디렉터리에서 두 엔진의 파일·지점·행·열·순서를 대조한다. [연결 사례](../review/g2-coverage/linked/app.sal) · [검사기](../review/g2-coverage/linked.py)
+`--schedule-path 경로 --expect-replay 식별값`과 함께 쓰면 MIR 실행과 고정 경로 빌드가 같은 적중을 쓰고, 가져온 모듈이 바뀌었으면 적중을 쓰기 전에 거부한다. `--explore-schedules --trace-mir`는 탐색 보고서 JSON 하나를 표준 출력에, 시도한 모든 실행의 적중을 표준 오류에 따로 쓴다. 로컬 모듈이 없거나 `std.io`처럼 내장 모듈만 가져온 프로그램은 이전 형식 `hit mir.arithmetic 3:27`을 바이트 그대로 쓴다. AST 실행기(`--engine ast`)의 `--trace-mir`는 이전처럼 사용법 오류(종료 코드 2)다. 사전 등록한 단일 파일 16건(`measure.py`)과 별도로, 연결 사례 세 건은 `python3 -IB review/g2-coverage/linked.py`가 구분자 문자가 든 임시 디렉터리에서 두 엔진의 파일·지점·행·열·순서를 대조한다. [연결 사례](../review/g2-coverage/linked/app.sal) · [검사기](../review/g2-coverage/linked.py)
 
 다음 경로는 아직 가져온 모듈의 파일을 구별하지 못하므로, 로컬 import가 있는 프로그램에 대해 `E_MODULE_UNSUPPORTED`로 거부한다. 다른 결과로 대신 실행하지 않는다.
 
@@ -344,7 +344,7 @@ hit {"point":"mir.drop.normal","file":1,"path":"review/g2-coverage/linked/ward/l
 
 로컬 모듈을 연결한 프로그램의 `run --explore-schedules` 보고서에는 `"linked":{"debugger":false,"sources":[…]}`가 붙고, 실패가 시작 소스에 있어도 `failure.file`에 실패한 파일을 적는다. `sources`는 적중의 `file` 번호 순서인 문자열 배열이다. 파일 시스템이 UTF-8이 아닌 경로 바이트를 허용하면 보고서도 엄격한 UTF-8 JSON으로 남도록 그 경로를 적중의 `pathEncoding`과 같은 소문자 16진 표기로 쓴다. 그런 `sources` 항목의 번호만 오름차순으로 `"hexSources":[1]`처럼 `linked`에 덧붙이고, `failure.file`이 16진이면 `"fileEncoding":"hex"`를 덧붙인다. 두 필드는 그때만 나오며, 유효한 UTF-8 경로만 있는 보고서와 단일 소스 보고서의 형식은 그대로다. VS Code의 탐색 목록은 16진 파일 이름을 원래 바이트로 되돌려 UTF-8이 아닌 바이트만 `\xff`처럼 보여 준다. 같은 경로와 식별값으로 MIR 실행을 재현하거나 네이티브 실행 파일에 고정하면 원래 파일의 위치로 같은 실패가 난다. 명령줄의 `salus debug`도 같은 경로·식별값을 받아 그 실패를 디버거에서 보여 준다([예제](#여러-파일-프로그램을-디버거로-따라가기)). 가져온 모듈이 바뀌면 식별값이 달라지므로 세 명령 모두 `salus: replay source has changed`로 거부한다.
 
-협상하지 않은 보고서의 `"debugger":false`는 이전 버전과 바이트가 같다. 그 값을 보고 탐색 결과를 디버거 없이 재현하는 이전 편집기 확장을 위한 것이다. 소스 목록 판 1을 이해하는 클라이언트는 `--fingerprint --debug-sources 1`(순서 무관)을 덧붙여 묻고, 연결한 프로그램의 보고서에서 `"linked":{"debugger":true,…}`를 받는다. 바뀌는 바이트는 그 값 하나이고 실행 횟수·결과·해시(fingerprint)·`failure`·진단·종료 코드(0·1·3)와 탐색 중 프로그램 출력·감사의 억제는 같다. 단일 소스 보고서는 협상해도 바이트가 같다. `true`는 보고서의 경로·해시(fingerprint)를 `salus debug --schedule-path 경로 --expect-replay 식별값 [--input FILE]`이 로더가 읽은 파일 묶음으로 고정해 재생한다는 약속이므로 늘 `--fingerprint`와 함께 쓴다. AST(기본 엔진)와 MIR 탐색은 같은 경로 토큰·결합 fingerprint·보고서를 내므로 어느 엔진으로 탐색해도 같은 MIR 디버거가 재생한다. `--fingerprint`가 없으면 `--debug-sources requires --fingerprint`, 탐색이 아니면 `--debug-sources requires --explore-schedules`, 판이 1이 아니면 `unsupported --debug-sources protocol (this salus supports 1)`, 반복하거나 값이 없으면 `unknown, incomplete or repeated option '--debug-sources'`이고 모두 종료 코드 2다. `debug`·`build`·`emit-llvm`은 이 옵션을 받지 않는다. 기록 메타데이터의 `replay R.salrec --info --debug-sources 1`은 같은 판 번호를 쓰는 별개의 문법이다. 현재 버전 이전의 컴파일러는 이 옵션을 소스를 읽기 전에 `salus: unknown, incomplete or repeated option '--debug-sources'`와 사용법, 빈 표준 출력, 종료 코드 2로 거부한다. VS Code 확장은 이 협상을 먼저 묻고, 그 거부일 때만 이전 `--fingerprint` 탐색으로 돌아간다. [편집기에서 열고 저장하기](../editors/vscode/README.ko.md#여러-파일-프로그램의-탐색-결과-디버그하고-저장하기)
+협상하지 않은 보고서의 `"debugger":false`는 이전 버전과 바이트가 같다. 그 값을 보고 탐색 결과를 디버거 없이 재현하는 이전 편집기 확장을 위한 것이다. 소스 목록 판 1을 이해하는 클라이언트는 `--fingerprint --debug-sources 1`(순서 무관)을 덧붙여 묻고, 연결한 프로그램의 보고서에서 `"linked":{"debugger":true,…}`를 받는다. 바뀌는 바이트는 그 값 하나이고 실행 횟수·결과·해시(fingerprint)·`failure`·진단·종료 코드(0·1·3)와 탐색 중 프로그램 출력·감사의 억제는 같다. 단일 소스 보고서는 협상해도 바이트가 같다. `true`는 보고서의 경로·해시(fingerprint)를 `salus debug --schedule-path 경로 --expect-replay 식별값 [--input FILE]`이 로더가 읽은 파일 묶음으로 고정해 재생한다는 약속이므로 늘 `--fingerprint`와 함께 쓴다. MIR(기본 엔진)과 AST 탐색은 같은 경로 토큰·결합 fingerprint·보고서를 내므로 어느 엔진으로 탐색해도 같은 MIR 디버거가 재생한다. `--fingerprint`가 없으면 `--debug-sources requires --fingerprint`, 탐색이 아니면 `--debug-sources requires --explore-schedules`, 판이 1이 아니면 `unsupported --debug-sources protocol (this salus supports 1)`, 반복하거나 값이 없으면 `unknown, incomplete or repeated option '--debug-sources'`이고 모두 종료 코드 2다. `debug`·`build`·`emit-llvm`은 이 옵션을 받지 않는다. 기록 메타데이터의 `replay R.salrec --info --debug-sources 1`은 같은 판 번호를 쓰는 별개의 문법이다. 현재 버전 이전의 컴파일러는 이 옵션을 소스를 읽기 전에 `salus: unknown, incomplete or repeated option '--debug-sources'`와 사용법, 빈 표준 출력, 종료 코드 2로 거부한다. VS Code 확장은 이 협상을 먼저 묻고, 그 거부일 때만 이전 `--fingerprint` 탐색으로 돌아간다. [편집기에서 열고 저장하기](../editors/vscode/README.ko.md#여러-파일-프로그램의-탐색-결과-디버그하고-저장하기)
 
 ```sh
 compiler/prototype/build/salus run --engine mir --schedule-path 경로 --expect-replay 식별값 app.sal
@@ -381,7 +381,7 @@ compiler/prototype/build/salus test --engines=both examples/logic.sal
 
 경로를 생략하면 현재 디렉터리 아래의 `.sal` 파일을 재귀적으로 검사한다. 각 파일이 가져온 로컬 모듈은 받은 디렉터리에서 찾는다. [모듈 뿌리 규칙](#여러-파일을-모듈로-나누어-호출하기) 파일 경로나 디렉터리를 지정해 범위를 줄이고 `--filter 이름`을 반복해 여러 테스트를 고를 수 있다. `--list`는 정적 검사 후 이름과 위치를 표시한다. `--json`으로 테스트별 상태와 오류 위치를 읽을 수 있다. 종료 코드는 통과 0, 테스트 실패·소스 오류·일치하는 테스트 없음 1, 도구나 인수 오류 2다. 목록 조회는 빈 목록도 반환한다. [VS Code에서 실행하기](../editors/vscode/README.ko.md#테스트-탐색기에서-실행하기)
 
-`salus test`는 `#[test]` 래퍼 없이 단일 파일 및 `<case>.case/main.sal` 디렉터리 형식의 선언적 테스트 픽스처도 실행합니다. 정적 오류 검증은 해당 줄 끝·단독 주석·모듈 상대 위치(`// expect-error: E_CODE[:COL] [in <relpath>:<line>[:<col>]] [부분문자열]`)로, 3-엔진 실행·입출력·종료 코드·패닉·감사 기록 검증은 단독 주석 `// stdin: LINE`, `// stdin-file: RELPATH`, `// expect-exit: N`, `// expect-stdout: LINE`, `// expect-stderr: LINE`, `// expect-stderr-contains: SUBSTR`, `// forbid-output: SUBSTR`, `// expect-audit: LINE`, `// expect-panic: [부분문자열]`, `// engines: ast|mir|native|both|list`로 지정하며, `// forbid-output:`은 `expect-error:`와 함께 진단 누출 방지에도 쓸 수 있습니다. [선언적 테스트 안내 및 동결 정책](../tests/ui/declarative/README.md)
+`salus test`는 `#[test]` 래퍼 없이 단일 파일 및 `<case>.case/main.sal` 디렉터리 형식의 선언적 테스트 픽스처도 실행합니다. 정적 오류 검증은 해당 줄 끝·단독 주석·모듈 상대 위치(`// expect-error: E_CODE[:COL] [in <relpath>:<line>[:<col>]] [부분문자열]`)로, 실행·입출력·종료 코드·패닉·감사 기록 검증은 단독 주석 `// stdin: LINE`, `// stdin-file: RELPATH`, `// expect-exit: N`, `// expect-stdout: LINE`, `// expect-stderr: LINE`, `// expect-stderr-contains: SUBSTR`, `// forbid-output: SUBSTR`, `// expect-audit: LINE`, `// expect-panic: [부분문자열]`, `// engines: ast|mir|native|both|list`로 지정하며, `// forbid-output:`은 `expect-error:`와 함께 진단 누출 방지에도 쓸 수 있습니다. `// engines:`는 항상 CLI `--engines` 선택(기본값 `mir`)과 교집합을 취하므로 일반 `salus test`는 `// engines: mir, native`·`// engines: both` 파일에서 C++ 드라이버를 요구하지 않으며, 지시어로 제외된 사례는 `E_TEST_NONE` 대신 `unsupported`로 보고하고(실행된 사례가 하나도 없으면 종료 코드 1, 다른 사례가 통과하면 0), `--json`은 사례별로 실제로 실행된 엔진을 기록합니다. [선언적 테스트 안내 및 동결 정책](../tests/ui/declarative/README.md)
 
 ## 요구사항과 테스트 연결 검사하기
 
@@ -521,7 +521,7 @@ salus> :quit
 
 모듈은 진입점 `main` 없이 열 수 있다. 네이티브 프롬프트는 호출, 산술과 불리언 연산, 비교, 보간 문자열(`f"…"`)을 포함하는 식을 받는다. 예를 들어 `adjust(1 + 1, !false) + adjust(4, false)`를 입력할 수 있다. 식은 모두 검사한 뒤 실행한다. `:type EXPR`은 현재 승인된 모듈과 프롬프트 바인딩을 기준으로 식을 검사하고 타입만 표시한다. 명령을 실행하거나 저장 파일을 다시 읽거나 Clang을 실행하지 않는다.
 
-프롬프트는 `i32`, `f64`와 `f64[단위]`, `bool`, 문자열과 보호 값, 좌표와 변환, 고정 길이 배열, `unit`을 반환하는 식을 처리한다. 예를 들어 `:type 1 + 2`는 `f64`를, `1 + 2`는 `3`을 표시한다. `:type 20[Cel] + 5[K]`는 `f64[Cel]`을, 식을 실행하면 `25 Cel`을 표시한다. `f64[1]`은 타입에 단위 표기가 남고 값은 접미사 없이 표시한다. 문자열과 보호 값의 결과는 `<masked>`로 표시한다. `unit`이나 세미콜론으로 끝나는 식은 결과를 표시하지 않는다. 세미콜론은 이미 실행한 입출력을 숨기지 않는다. 점과 좌표 변환도 결과로 표시한다. 모듈 함수의 인수 타입은 `i32`, `f64`와 `f64[단위]`, `bool`, `str`, `Phi<str>`, `PatientId`, `Point3`, `Affine`과 이러한 값의 고정 길이 배열이다. 반환 타입에는 `unit`도 쓸 수 있다. 구조체·열거형과 그 배열도 함수의 인수와 반환값으로 쓸 수 있다. 정수 범위는 반복문에 쓸 수 있다. 태스크는 이 모드의 범위 밖이다.
+프롬프트는 `i32`, `f64`와 `f64[단위]`, `bool`, 문자열과 보호 값, 좌표와 변환, 고정 길이 배열, `unit`을 반환하는 식을 처리한다. 예를 들어 `:type 1 + 2`는 `i32`를, `1 + 2`는 `3`을 표시한다. `:type 20[Cel] + 5[K]`는 `f64[Cel]`을, 식을 실행하면 `25 Cel`을 표시한다. `f64[1]`은 타입에 단위 표기가 남고 값은 접미사 없이 표시한다. 문자열과 보호 값의 결과는 `<masked>`로 표시한다. `unit`이나 세미콜론으로 끝나는 식은 결과를 표시하지 않는다. 세미콜론은 이미 실행한 입출력을 숨기지 않는다. 점과 좌표 변환도 결과로 표시한다. 모듈 함수의 인수 타입은 `i32`, `f64`와 `f64[단위]`, `bool`, `str`, `Phi<str>`, `PatientId`, `Point3`, `Affine`과 이러한 값의 고정 길이 배열이다. 반환 타입에는 `unit`도 쓸 수 있다. 구조체·열거형과 그 배열도 함수의 인수와 반환값으로 쓸 수 있다. 정수 범위는 반복문에 쓸 수 있다. 태스크는 이 모드의 범위 밖이다.
 
 `text::field`, `text::field_count`, `text::byte_len`, `text::contains_only`는 함수 본문과 프롬프트의 식에서 쓴다. [문자열 패턴으로 응답 분류하기](#문자열-패턴으로-응답-분류하기)
 
@@ -928,20 +928,20 @@ compiler/prototype/build/salus run "$salus_work/mass.sal"
 
 ## 부호 있는 32비트 정수로 계산하기
 
-함수의 매개변수와 반환 타입, 또는 `let`의 타입에 `i32`를 쓰면 10진 정수 리터럴과 사칙연산을 정수로 계산한다. 아래 프로그램은 저장소에서 바로 실행할 수 있다. [정수 예제](../examples/integers.sal)
+함수의 매개변수와 반환 타입, `let` 타입, 또는 제약 없는 정수 리터럴로 10진 정수와 사칙연산을 정수로 계산한다. 아래 프로그램은 저장소에서 바로 실행할 수 있다. [정수 예제](../examples/integers.sal)
 
 ```salus
 module integers;
 fn half(n: i32) -> i32 { n / 2 }
 fn main() {
     io::println(half(-7));
-    io::println(-7 / 2); // 문맥이 요구하는 정수 타입이 없어 -3.5가 출력된다.
+    io::println(-7.0 / 2.0); // 소수점 리터럴은 f64로 계산되어 -3.5가 출력된다.
     let n: i32 = 10;
     io::println((7 / 2) + n);
 }
 ```
 
-`compiler/prototype/build/salus run examples/integers.sal`을 실행하면 차례로 `-3`, `-3.5`, `13`이 나온다. 정수 나눗셈은 0 방향으로 절삭한다. 정수 타입을 지정하지 않은 숫자끼리의 식은 기존 시제품처럼 `f64`로 계산한다.
+`compiler/prototype/build/salus run examples/integers.sal`을 실행하면 차례로 `-3`, `-3.5`, `13`이 나온다. 정수 나눗셈은 0 방향으로 절삭한다. 제약이 없는 맨 정수 리터럴의 기본 타입은 `i32`이며, 소수점이나 지수가 있는 리터럴은 `f64`로 계산한다.
 
 이미 `i32`인 피연산자가 있으면 반대쪽 정수 리터럴 식도 같은 타입을 취한다. `let n: i32 = 10;` 뒤의 `(7 / 2) + n`은 `13`이다. `n as f64`는 값을 정확히 보존하고 `n as f64[mg]`는 그 값에 mg을 붙인다. 소수점 또는 지수가 있는 리터럴과 이미 `f64`로 바인딩한 값을 `i32`에 대입하면 `E_TYPE`이 나온다.
 

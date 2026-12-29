@@ -28,7 +28,7 @@
 - **단점**: `v0.2.0-alpha.1` 안정화 전 단독 메인테이너(`bus factor = 1`) 조건에서 예외 unwind·샌드박스·CSPRNG·TLS/DICOM C shim 검증 위험이 과도하게 커집니다.
 
 ### 선택지 B: 명시적 POSIX 전용 v0.x/v1 경계 및 fail-closed 진단 채택 (선택)
-지원되는 3개 POSIX 타깃 트리플을 v0.x/v1 공식 지원 대상으로 명문화하고, `macos-latest` 회귀 범위(`safety-pr`·`test_cli.py`·5종 C99 shim ASan/UBSan)와 `ubuntu-24.04` 및 타깃 승인 CI의 플랫폼별 실행 경계를 명확히 분리하며, Windows 호스트/타깃에 대해서는 CMake·전처리기·CLI `--target` 단계에서 즉시 fail-closed로 차단하고 네이티브 Windows 지원은 [#89](https://github.com/kcenon/salus-lang/issues/89)로 이연합니다.
+지원되는 3개 POSIX 타깃 트리플을 v0.x/v1 공식 지원 대상으로 명문화하고, macOS arm64 회귀 범위(`safety-pr`·`test_cli.py`·5종 C99 shim ASan/UBSan)와 `ubuntu-24.04` 및 타깃 승인 CI의 플랫폼별 실행 경계를 명확히 분리하며, Windows 호스트/타깃에 대해서는 CMake·전처리기·CLI `--target` 단계에서 즉시 fail-closed로 차단하고 네이티브 Windows 지원은 [#89](https://github.com/kcenon/salus-lang/issues/89)로 이연합니다.
 
 ## 결정
 
@@ -47,7 +47,7 @@
    - Windows 환경 사용자는 **WSL2** 또는 공식 Linux **Docker / Dev Container** 이미지(`linux/amd64`, `linux/arm64`)를 사용합니다.
 4. **플랫폼별 CI 검증 범위 명시 (동등성 과장 배제)**:
    - `ubuntu-24.04` (`Linux-x86_64`): 1차 전체 게이트(`safety-pr`, `test_cli.py`, `safety-pr-sanitizers` + `detect_leaks=1`, TSan/MSan/`prototype-quality`, `prototype-lint`, G3/G3b 워크플로, `vscode-vsix` + `editor.cjs`).
-   - `macos-latest` (`Darwin-arm64`): `safety-pr`, `test_perf_guarantees.py`, `test_cli.py`, 5종 C99 shim ASan/UBSan(`ASAN_OPTIONS=detect_leaks=0`), `macos-arm64-target-approval.yml`, `kcenon-live-link`를 실행하며, 컴파일러 ASan(`detect_leaks=1`), TSan, MSan, `prototype-quality`, PR VSIX 시험은 실행하지 않습니다.
+   - `Darwin-arm64` 검사는 검토한 같은 저장소의 `develop` 대상 PR과 `develop`에서 `main`으로 올리는 PR에서 일회성 로컬 macOS 가상 머신 세 대를 사용합니다. 첫 번째는 기본 빌드, 타깃 승인, `safety-pr`, `test_perf_guarantees.py`, CLI, 5종 C99 shim ASan/UBSan(`detect_leaks=0`), 네이티브 REPL을 검사합니다. 나머지 두 대는 라이브 연동과 패키지 검사를 맡습니다. `macos-arm64-target-approval.yml`은 소유자가 게시한 현재 병합 후보의 결과와 삭제 확인을 검증합니다. 호스팅 macOS는 `v*` 태그를 푸시할 때 릴리스 산출물 생성에만 사용합니다.
    - `ubuntu-24.04-arm` (`Linux-aarch64`): 4종 `linux-arm64-target-approval.yml`, `docker-multiarch.yml`, `release-multiplatform.yml`을 실행하며, `safety-pr`, `test_cli.py`, 컴파일러 새니타이저, PR VSIX 시험은 실행하지 않습니다.
 
 ## 결과

@@ -76,8 +76,8 @@ salus check --library units.sal         # Check a library module without main()
 ## Choosing an Execution Mode
 
 ```sh
-salus run app.sal                       # AST interpreter
-salus run --engine mir app.sal          # MIR interpreter
+salus run app.sal                       # MIR interpreter (default)
+salus run --engine ast app.sal          # AST interpreter
 salus run --input data.txt app.sal      # Read from file instead of stdin
 salus run --trace-tasks app.sal         # Log task schedule events to stderr
 salus run --trace-result app.sal        # Log main() return value to stderr
@@ -91,7 +91,7 @@ You can override the compiler used for native builds with the `SALUS_CLANGXX` en
 Mark a zero-argument function with `#[test]` to define a test. Both synchronous and asynchronous functions are supported. Returning normally passes; panicking on an assertion or contract fails. A file containing only tests does not need a `main` function.
 
 ```sh
-salus test examples/logic.sal                                   # Run on AST
+salus test examples/logic.sal                                   # Run on MIR (default)
 salus test --engines=both examples/logic.sal                    # Cross-check AST, MIR, and native
 salus test --list examples/logic.sal                            # List test names and locations
 salus test --filter zero_groups_skip_division examples/logic.sal
@@ -206,7 +206,7 @@ salus verify --report dist/vrep --report-format all --binary dist/app examples/t
 salus project examples/traceability.salproj                             # Emit resolved manifest paths as JSON
 ```
 
-When `report` is configured in `.salproj` or passed via `--report DIR`, `salus build` emits `build-report.json`, `build-report.md`, and/or self-contained offline `build-report.html` (according to `report_format`: `"json"`, `"markdown"`, `"html"`, `"both"` [default JSON+Markdown], or `"all"`) alongside companion `audit.json`, `sbom.cdx.json`, `provenance.json`, and `trace.json` files. All primary and companion artifacts use portable relative and `stdlib/salus/...` paths with project-vs-stdlib audit counts (`--no-report` disables generation, `--verify-reproducible` runs a host `--release` comparison, and `--strict-report` fails the build on traceability or reproducibility errors). Passing `--report DIR` to `salus verify` emits `verification-report.{json,md,html}` plus `tests.json` and the same companion artifacts. `verify` is convenient as a single-line CI check. It checks the entry source, verifies traceability links when `requirements` is set, and compares test results across AST, MIR, and native engines. If no tests are found, it fails with `E_TEST_NONE`.
+When `report` is configured in `.salproj` or passed via `--report DIR`, `salus build` emits `build-report.json`, `build-report.md`, and/or self-contained offline `build-report.html` (according to `report_format`: `"json"`, `"markdown"`, `"html"`, `"both"` [default JSON+Markdown], or `"all"`) alongside companion `audit.json`, `sbom.cdx.json`, `provenance.json`, and `trace.json` files. All primary and companion artifacts use portable relative and `stdlib/salus/...` paths with project-vs-stdlib audit counts (`--no-report` disables generation, `--verify-reproducible` runs a host `--release` comparison, and `--strict-report` fails the build on traceability or reproducibility errors). Passing `--report DIR` to `salus verify` emits `verification-report.{json,md,html}` plus `tests.json` and the same companion artifacts, recording the exact engines that ran per test case and how many cases ran without AST comparison. `verify` is convenient as a single-line CI check. It checks the entry source, verifies traceability links when `requirements` is set, and compares test results across each case's supported engines (AST, MIR, and native by default). If no tests are found, it fails with `E_TEST_NONE`.
 
 ## Formatting
 

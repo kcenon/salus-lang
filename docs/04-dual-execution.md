@@ -4,14 +4,14 @@
 
 ## 4.1 Overall Architecture
 
-In the current prototype, `salus run` selects the AST reference executor, `salus run --engine mir` selects the MIR interpreter, and `salus build -o` produces a native binary via LLVM. All three commands accept `.salproj`'s `entry`. `salus verify` cross-checks per-test output, audits, and return values or panics across all three engines over a specified scope. The diagram below depicts the product-stage debug and release modes. [Project usage](usage.md#sharing-programs-and-verification-materials-with-salproj) · [Observation points pinned by G2](prereg/g2-coverage.md)
+In the current prototype, `salus run` selects the MIR interpreter by default, `salus run --engine ast` selects the AST reference executor, and `salus build -o` produces a native binary via LLVM. All three commands accept `.salproj`'s `entry`. `salus verify` cross-checks per-test output, audits, and return values or panics across all three engines over a specified scope. The diagram below depicts the product-stage debug and release modes. [Project usage](usage.md#sharing-programs-and-verification-materials-with-salproj) · [Observation points pinned by G2](prereg/g2-coverage.md)
 
 ![Dual-Execution Pipeline & Differential Equivalence](images/diagrams/dual-execution-pipeline.svg)
 
 | Stage / Mode | Components | Verification & Runtime Role |
 |---|---|---|
 | Shared Front-End | Lexer → Parser → Sema (ownership, NLL borrows, units, LPS/RAS, PHI) → HIR → Checked MIR | Guarantees both engines start from identical statically verified semantics [CL-62] |
-| Interpreter Mode | `salus run`, `salus run --engine mir`, `salus repl`, `salus debug`, `salus replay` | DAP breakpoints, hot body reload, `--explore-schedules`, `constexpr fn`, mixed-mode native FFI |
+| Interpreter Mode | `salus run`, `salus run --engine ast`, `salus repl`, `salus debug`, `salus replay` | DAP breakpoints, hot body reload, `--explore-schedules`, `constexpr fn`, mixed-mode native FFI |
 | Native Compiled Mode | `salus build --release` (MIR opts → LLVM IR → ELF/Mach-O + `libsalus_rt.a`) | Zero DWARF/trace hooks [CL-01], PIE/ASLR/CFI hardening, priority CPU worker pool, signed release |
 | Differential Oracle Loop | `salus test --engines=both`, `--record` / `replay`, M1 UCUM & CT HU oracles | Confirms byte-identical stdout, audit logs, exit codes, and panic sites across AST, MIR, and Native |
 
@@ -28,7 +28,7 @@ Synchronous functions in the CLI prototype—including unit quantities and fixed
 
 Struct destructor bodies are also lowered to MIR functions. On normal exit, both engines execute the MIR drop instructions. On panic, the interpreter walks call frames backward to drop live owned values, while native code unwinds through LLVM landing pads that clean up the same owned slots before reporting the initial diagnostic. [Guard execution and tracing](usage.md#verifying-struct-ownership-and-drop-order)
 
-Async function call stacks and arguments passed to child tasks also survive across await points. The MIR executor allocates a fresh MIR frame per child, and the LLVM backend emits an entry function matching the child's argument types. Both engines and the default AST executor share the same cooperative scheduler ready queue and channel FIFO. The prototype preserves each started MIR or native task's stack on a host thread, lets only the single task chosen by the scheduler execute Salus code at a time, and reclaims channel and atomic-cell storage at program exit. [Measured comparison of two channel receive paths](prereg/g2-coverage.md#cross-checking-both-channel-receive-paths-from-the-same-binary)
+Async function call stacks and arguments passed to child tasks also survive across await points. The MIR executor allocates a fresh MIR frame per child, and the LLVM backend emits an entry function matching the child's argument types. Both engines and the AST reference executor share the same cooperative scheduler ready queue and channel FIFO. The prototype preserves each started MIR or native task's stack on a host thread, lets only the single task chosen by the scheduler execute Salus code at a time, and reclaims channel and atomic-cell storage at program exit. [Measured comparison of two channel receive paths](prereg/g2-coverage.md#cross-checking-both-channel-receive-paths-from-the-same-binary)
 
 When a deadline expires, the scheduler wakes the task's waiting operation. Both backends follow the cancellation path recorded in MIR to drop owned values in that scope cleanly. A timed scope returns `false` once child cleanup finishes, while cancellation belonging to an outer scope propagates to the caller. If an assertion fails during cleanup, that failure becomes the primary panic. [CL-39] `AtomicI32` loads and stores run under the same scheduler using C++ `memory_order_seq_cst`. [16-case measurement including virtual time and atomics](prereg/g2-coverage.md#full-16-case-measurement-including-virtual-time-and-atomics)
 
@@ -64,7 +64,7 @@ In the native worker pool, multiple workers execute independent computations con
 
 ### 4.4.2 Mixed Mode
 
-> **Prototype Capability Boundary (Pre-Alpha)**: Dynamic `extern "C"` dispatch from the AST/MIR interpreters (described below as a v1 mixed-mode target) is **not** enabled in the current prototype. Invoking an `extern "C"` function under `salus run` (AST or `--engine mir`) evaluates arguments and then fails closed cleanly with `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)`; use `salus build` for the 8 FFI-backed `stdlib/salus/` modules (`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`), while the 16 3-engine modules (9 pure + 7 built-in/`LiveIo` modules including `crypto`, `json`, and `tui`) remain 100% 3-engine compatible across all 24 `stdlib/salus/` modules.
+> **Prototype Capability Boundary (Pre-Alpha)**: Dynamic `extern "C"` dispatch from the AST/MIR interpreters (described below as a v1 mixed-mode target) is **not** enabled in the current prototype. Invoking an `extern "C"` function under `salus run` (MIR or `--engine ast`) evaluates arguments and then fails closed cleanly with `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)`; use `salus build` for the 8 FFI-backed `stdlib/salus/` modules (`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`), while the 16 3-engine modules (9 pure + 7 built-in/`LiveIo` modules including `crypto`, `json`, and `tui`) remain 100% 3-engine compatible across all 24 `stdlib/salus/` modules.
 
 - Heavy parts of the standard library—codecs, cryptography, `med.render`, and linear algebra—ship as precompiled native modules called by the interpreter over FFI.
 - As a result, volume rendering and JPEG 2000 decoding run at native speed even inside the interpreter; only **the user code currently being edited** runs slow.

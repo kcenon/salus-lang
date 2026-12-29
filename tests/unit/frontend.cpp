@@ -31,6 +31,8 @@
 #include "units.hpp"
 // reload_interface.hpp의 Function 선언은 AST 형식을 가리킨다.
 #include "mir.hpp"
+#include "mir_breakpoints.hpp"
+#include "mir_verify.hpp"
 #include "../fuzz/valid_programs.hpp"
 
 #include <algorithm>
@@ -3000,6 +3002,1739 @@ void test_stage4_features() {
                 "true", yes(anti_attach_ok));
 }
 
+void test_type_expr_ast() {
+    Table table("type_expr_ast",
+                "compiler/prototype/frontend/{syntax.hpp,parse.cpp}, mir/reload_interface.cpp");
+    using K = salus::TypeExpr::Kind;
+
+    const auto parsed = salus::parse(
+        "module u_type_expr;\n"
+        "struct Foo { x: i32; }\n"
+        "struct Box<T> { v: T; }\n"
+        "fn kinds(\n"
+        "    u0: (),\n"
+        "    u1: void,\n"
+        "    n0: i32,\n"
+        "    n1: task::Priority,\n"
+        "    q0: f64[mg],\n"
+        "    q1: i32[mL/h],\n"
+        "    r0: &str,\n"
+        "    r1: &Foo,\n"
+        "    r2: &mut Foo,\n"
+        "    r3: &mut Bytes,\n"
+        "    r4: &Cell<i32>,\n"
+        "    s0: &[i32],\n"
+        "    s1: &mut [u8],\n"
+        "    p0: *const u8,\n"
+        "    p1: *mut i32,\n"
+        "    a0: [f64[mg]; 3],\n"
+        "    t0: (i32,),\n"
+        "    t1: (i32, bool),\n"
+        "    g0: Vec<i32>,\n"
+        "    g1: Result<i32, Error>,\n"
+        "    g2: Point3<Lps>,\n"
+        "    g3: Affine<Ras, Lps>,\n"
+        "    g4: Code<Kcd<8>>,\n"
+        "    g5: Phi<str>,\n"
+        "    o0: i32?,\n"
+        "    o1: i32??,\n"
+        ") -> () {\n"
+        "    let _x: i32 = 1 as i32;\n"
+        "    let _v = Vec::<i32>::new();\n"
+        "    let _pt = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);\n"
+        "    let _b = Box::<i32> { v: 1 };\n"
+        "}\n"
+        "concept HasItem {\n"
+        "    type Item;\n"
+        "    fn get(&self) -> Self::Item;\n"
+        "}\n"
+        "struct Dummy { v: i32; }\n"
+        "impl HasItem for Dummy {\n"
+        "    type Item = m::Bar;\n"
+        "    fn get(&self) -> Self::Item { loop {} }\n"
+        "}\n"
+        "fn main() {}\n");
+
+    const auto& fn = parsed.functions.at(0);
+    const auto& ps = fn.params;
+    const bool unit_ok =
+        ps[0].type.kind == K::Unit && ps[0].type.name == "void" &&
+        ps[1].type.kind == K::Unit && ps[1].type.name == "void" &&
+        fn.result.kind == K::Unit && fn.result.name == "void";
+    table.check("type-expr/unit", "() and void parse to TypeExpr::Kind::Unit", "true", yes(unit_ok));
+
+    const auto& self_item = parsed.concepts.at(0).methods.at(0).result;
+    const auto& mod_bar = parsed.impls.at(0).associated_types.at(0).second;
+    const bool named_ok =
+        ps[2].type.kind == K::Named && ps[2].type.base == "i32" && ps[2].type.name == "i32" &&
+        ps[3].type.kind == K::Named && ps[3].type.base == "task::Priority" &&
+        self_item.kind == K::Named && self_item.base == "Self::Item" &&
+        mod_bar.kind == K::Named && mod_bar.base == "m::Bar";
+    table.check("type-expr/named", "primitives, qualified names, task::Priority, and Self::Item parse to Named",
+                "true", yes(named_ok));
+
+    const bool qty_ok =
+        ps[4].type.kind == K::Quantity && ps[4].type.base == "f64" && ps[4].type.unit == "mg" &&
+        ps[4].type.name == "f64[mg]" &&
+        ps[5].type.kind == K::Quantity && ps[5].type.base == "i32" && ps[5].type.unit == "mL/h" &&
+        ps[5].type.name == "i32[mL/h]";
+    table.check("type-expr/quantity", "quantity types parse to Kind::Quantity with preserved unit",
+                "true", yes(qty_ok));
+
+    const bool ref_ok =
+        ps[6].type.kind == K::Ref && !ps[6].type.is_mut && ps[6].type.is_str_ref() &&
+        !ps[6].type.is_shared_structure_param() &&
+        ps[7].type.kind == K::Ref && !ps[7].type.is_mut && ps[7].type.is_shared_structure_param() &&
+        ps[7].type.inner && ps[7].type.inner->base == "Foo" &&
+        ps[8].type.kind == K::Ref && ps[8].type.is_mut && ps[8].type.is_shared_structure_param() &&
+        ps[9].type.kind == K::Ref && ps[9].type.is_mut && ps[9].type.is_live_handle_borrow() &&
+        !ps[9].type.is_shared_structure_param() &&
+        ps[10].type.kind == K::Ref && !ps[10].type.is_mut && ps[10].type.is_shared_cell_ref() &&
+        !ps[10].type.is_shared_structure_param();
+    table.check("type-expr/ref-predicates", "Ref nodes and structural predicates classify borrows accurately",
+                "true", yes(ref_ok));
+
+    const bool slice_ptr_ok =
+        ps[11].type.kind == K::Slice && !ps[11].type.is_mut && ps[11].type.is_slice() &&
+        !ps[11].type.is_mutable_slice() && ps[11].type.inner && ps[11].type.inner->base == "i32" &&
+        ps[12].type.kind == K::Slice && ps[12].type.is_mut && ps[12].type.is_slice() &&
+        ps[12].type.is_mutable_slice() && ps[12].type.inner && ps[12].type.inner->base == "u8" &&
+        ps[13].type.kind == K::RawPtr && !ps[13].type.is_mut && ps[13].type.name == "*const u8" &&
+        ps[14].type.kind == K::RawPtr && ps[14].type.is_mut && ps[14].type.name == "*mut i32";
+    table.check("type-expr/slice-and-raw-ptr", "Slice and RawPtr parse into structured nodes",
+                "true", yes(slice_ptr_ok));
+
+    const bool array_tuple_ok =
+        ps[15].type.kind == K::Array && ps[15].type.array_length == "3" &&
+        ps[15].type.name == "[f64[mg];3]" && ps[15].type.inner &&
+        ps[15].type.inner->kind == K::Quantity && ps[15].type.inner->unit == "mg" &&
+        ps[16].type.kind == K::Tuple && ps[16].type.args.size() == 1 && ps[16].type.name == "(i32,)" &&
+        ps[17].type.kind == K::Tuple && ps[17].type.args.size() == 2 && ps[17].type.name == "(i32,bool)";
+    table.check("type-expr/array-and-tuple", "Array and Tuple parse with canonical names and child TypeExprs",
+                "true", yes(array_tuple_ok));
+
+    const bool generic_opt_ok =
+        ps[18].type.kind == K::Generic && ps[18].type.base == "Vec" && ps[18].type.args.size() == 1 &&
+        ps[19].type.kind == K::Generic && ps[19].type.base == "Result" && ps[19].type.args.size() == 2 &&
+        ps[20].type.kind == K::Generic && ps[20].type.base == "Point3" && ps[20].type.args[0].base == "Lps" &&
+        ps[21].type.kind == K::Generic && ps[21].type.base == "Affine" &&
+        ps[21].type.args.size() == 2 && ps[21].type.name == "Affine<Ras,Lps>" &&
+        ps[22].type.kind == K::Generic && ps[22].type.base == "Code" &&
+        ps[22].type.args[0].kind == K::Generic && ps[22].type.args[0].base == "Kcd" &&
+        ps[22].type.args[0].args[0].base == "8" &&
+        ps[23].type.kind == K::Generic && ps[23].type.base == "Phi" && ps[23].type.args[0].base == "str" &&
+        ps[24].type.kind == K::Optional && ps[24].type.name == "Option<i32>" &&
+        ps[24].type.inner && ps[24].type.inner->base == "i32" &&
+        ps[25].type.kind == K::Optional && ps[25].type.name == "Option<Option<i32>>" &&
+        ps[25].type.inner && ps[25].type.inner->kind == K::Optional;
+    table.check("type-expr/generics-and-optional", "Generic and Optional parse recursively with canonical spelling",
+                "true", yes(generic_opt_ok));
+
+    const auto& body = fn.body;
+    const auto& cast_expr = body.at(0).values.at(0);
+    const auto& vec_expr = body.at(1).values.at(0);
+    const auto& pt_expr = body.at(2).values.at(0);
+    const auto& box_expr = body.at(3).values.at(0);
+    const bool expr_type_ok =
+        cast_expr.cast_type && cast_expr.cast_type->kind == K::Named && cast_expr.cast_type->base == "i32" &&
+        vec_expr.path_generic && vec_expr.path_generic->base == "Vec" &&
+        vec_expr.path_generic->rest == "::new" && vec_expr.path_generic->args.size() == 1 &&
+        vec_expr.path_generic->args[0].base == "i32" &&
+        pt_expr.path_generic && pt_expr.path_generic->base == "Point3" &&
+        pt_expr.path_generic->rest == "::new" && pt_expr.path_generic->args[0].base == "Lps" &&
+        box_expr.path_generic && box_expr.path_generic->base == "Box" &&
+        box_expr.path_generic->rest.empty() && box_expr.path_generic->args[0].base == "i32";
+    table.check("type-expr/cast-and-path-generic", "Expr::cast_type and Expr::path_generic preserve parsed types",
+                "true", yes(expr_type_ok));
+
+    const salus::Position p0{1, 1, 0};
+    const auto fn_ty = salus::TypeExpr::fn_ptr(
+        p0, {salus::TypeExpr::named(p0, "i32"), salus::TypeExpr::named(p0, "str")},
+        salus::TypeExpr::named(p0, "bool"));
+    const auto fn_void = salus::TypeExpr::fn_ptr(p0, {}, salus::TypeExpr::unit_type(p0));
+    const bool fn_ptr_ok =
+        fn_ty.kind == K::FnPtr && fn_ty.args.size() == 2 && fn_ty.inner &&
+        fn_ty.inner->base == "bool" && fn_ty.name == "fn(i32, str) -> bool" &&
+        fn_void.kind == K::FnPtr && fn_void.args.empty() && fn_void.name == "fn()";
+    table.check("type-expr/fn-ptr-ast", "TypeExpr::fn_ptr formats canonical function pointer spellings",
+                "true", yes(fn_ptr_ok));
+
+    table.check("reload/optional-vs-option-and-unit-vs-void",
+                "T? vs Option<T> and () vs void are structurally identical for hot reload",
+                "compatible {}",
+                reload("module m;\nfn f(x: i32?) -> () {}\nfn main() {}\n",
+                       "module m;\nfn f(x: Option<i32>) -> void {}\nfn main() {}\n"));
+}
+
+void test_type_id_core() {
+    Table table("type_id_core",
+                "compiler/prototype/typeck/{analysis.hpp,ownership.hpp,engine_types.cpp}");
+    using namespace salus::detail;
+
+    TypeInterner interner;
+    const salus::Unit u_mg = salus::parse_unit("mg", Position{});
+    const TypeId i32_a = interner.prim(Kind::Int32);
+    const TypeId i32_b = interner.prim(Kind::Int32);
+    const TypeId f64_bare = interner.prim(Kind::Number);
+    const TypeId f64_dimless = interner.prim(Kind::Number, salus::Unit{}, true);
+    const TypeId f64_mg_a = interner.prim(Kind::Number, u_mg, true);
+    const TypeId f64_mg_b = interner.prim(Kind::Number, u_mg, true);
+    const TypeId pt_lps = interner.prim(Kind::Point, salus::Unit{}, false, false, Frame::Lps);
+    const TypeId pt_ras = interner.prim(Kind::Point, salus::Unit{}, false, false, Frame::Ras);
+    const bool prim_ok =
+        i32_a.valid() && i32_a == i32_b && f64_mg_a == f64_mg_b &&
+        f64_bare != f64_dimless && f64_dimless != f64_mg_a && pt_lps != pt_ras &&
+        interner.borrow_kind(i32_a) == BorrowKind::None &&
+        interner.peel_ref(i32_a) == i32_a;
+    table.check("type-id/interner-prim", "Prim nodes deduplicate identically and distinguish units/frames",
+                "true", yes(prim_ok));
+
+    const TypeId str_id = interner.prim(Kind::Text);
+    const TypeId ref_sh_a = interner.ref(Mutability::Shared, str_id);
+    const TypeId ref_sh_b = interner.ref(Mutability::Shared, str_id);
+    const TypeId ref_mut = interner.ref(Mutability::Mutable, str_id);
+    const bool ref_ok =
+        ref_sh_a == ref_sh_b && ref_sh_a != ref_mut &&
+        interner.is_ref(ref_sh_a) && interner.is_ref(ref_mut) &&
+        interner.borrow_kind(ref_sh_a) == BorrowKind::Shared &&
+        interner.borrow_kind(ref_mut) == BorrowKind::Mutable &&
+        interner.peel_ref(ref_sh_a) == str_id && interner.peel_ref(ref_mut) == str_id;
+    table.check("type-id/interner-ref", "Ref(Mut, TypeId) interns canonical shared/mutable borrows",
+                "true", yes(ref_ok));
+
+    const TypeId bool_id = interner.prim(Kind::Bool);
+    const TypeId sl_sh = interner.slice(Mutability::Shared, i32_a);
+    const TypeId sl_mut = interner.slice(Mutability::Mutable, i32_a);
+    const TypeId ptr_c = interner.raw_ptr(Mutability::Shared, bool_id);
+    const TypeId ptr_m = interner.raw_ptr(Mutability::Mutable, bool_id);
+    const bool slice_ptr_ok =
+        sl_sh != sl_mut && interner.is_slice(sl_sh) &&
+        interner.borrow_kind(sl_sh) == BorrowKind::Shared &&
+        interner.borrow_kind(sl_mut) == BorrowKind::Mutable &&
+        ptr_c != ptr_m && interner.is_raw_ptr(ptr_c) &&
+        interner.borrow_kind(ptr_c) == BorrowKind::None &&
+        interner.slice(Mutability::Shared, i32_b) == sl_sh &&
+        interner.raw_ptr(Mutability::Mutable, bool_id) == ptr_m;
+    table.check("type-id/interner-slice-raw-ptr", "Slice and RawPtr nodes intern with mutability",
+                "true", yes(slice_ptr_ok));
+
+    const TypeId arr_a = interner.array(i32_a, 3, 1);
+    const TypeId arr_b = interner.array(i32_b, 3, 1);
+    const TypeId arr_c = interner.array(i32_a, 4, 1);
+    const TypeId tup_a = interner.tuple({i32_a, bool_id});
+    const TypeId tup_b = interner.tuple({i32_b, bool_id});
+    const TypeId fn_a = interner.fn_ptr({i32_a, ref_sh_a}, bool_id);
+    const TypeId fn_b = interner.fn_ptr({i32_b, ref_sh_b}, bool_id);
+    const TypeId fn_c = interner.fn_ptr({i32_a}, bool_id);
+    const bool comp_ok =
+        arr_a == arr_b && arr_a != arr_c &&
+        tup_a == tup_b && fn_a == fn_b && fn_a != fn_c &&
+        interner.get(fn_a)->ctor == TypeCtor::FnPtr;
+    table.check("type-id/interner-array-tuple-fnptr", "Array, Tuple, and FnPtr intern structurally",
+                "true", yes(comp_ok));
+
+    StructInfo dummy_a;
+    StructInfo dummy_b;
+    const ClosureInfo* dummy_clos_a = reinterpret_cast<const ClosureInfo*>(std::uintptr_t{0x1000});
+    const ClosureInfo* dummy_clos_b = reinterpret_cast<const ClosureInfo*>(std::uintptr_t{0x2000});
+    const TypeId nom_a = interner.nominal(&dummy_a);
+    const TypeId nom_b = interner.nominal(&dummy_a);
+    const TypeId nom_c = interner.nominal(&dummy_b);
+    const TypeId wrap_phi = interner.builtin_wrapper(BuiltinWrapperKind::Phi, {str_id});
+    const TypeId wrap_vec = interner.builtin_wrapper(BuiltinWrapperKind::Vec, {i32_a});
+    const TypeId clos_a = interner.closure(dummy_clos_a);
+    const TypeId clos_b = interner.closure(dummy_clos_b);
+    const bool nom_ok =
+        nom_a == nom_b && nom_a != nom_c &&
+        wrap_phi != wrap_vec &&
+        interner.builtin_wrapper(BuiltinWrapperKind::Vec, {i32_b}) == wrap_vec &&
+        clos_a != clos_b && interner.closure(dummy_clos_a) == clos_a &&
+        interner.get(nom_a)->ctor == TypeCtor::Nominal &&
+        interner.get(wrap_phi)->ctor == TypeCtor::BuiltinWrapper &&
+        interner.get(clos_a)->ctor == TypeCtor::Closure;
+    table.check("type-id/interner-nominal-wrapper-closure",
+                "Nominal, BuiltinWrapper, and Closure constructors intern canonically",
+                "true", yes(nom_ok));
+
+    const auto parsed = salus::parse(
+        "module u_type_id;\n"
+        "struct Item { value: i32; }\n"
+        "fn take(a: &Item, b: &mut Item, c: &str, d: &[i32], e: &mut [i32]) -> &Item { a }\n"
+        "fn read_cell(c: &Cell<i32>) -> i32 { c.get() }\n"
+        "fn main() {\n"
+        "    let x = Item { value: 1 };\n"
+        "    var y = Item { value: 2 };\n"
+        "    let a0 = [1 as i32; 2];\n"
+        "    var a1 = [1 as i32; 2];\n"
+        "    let r = take(&x, &mut y, \"ok\", &a0, &mut a1);\n"
+        "    let c = Cell::new(3 as i32);\n"
+        "    let _cv = read_cell(&c);\n"
+        "    let bare = 1;\n"
+        "    let _u = r.value;\n"
+        "    let _b = bare;\n"
+        "}\n");
+    const Analysis analysis = analyze(parsed);
+    const auto& take_fn = parsed.functions.at(0);
+    const auto& take_sig = analysis.signatures.at(&take_fn);
+    const auto& p0 = take_sig.params.at(0);
+    const auto& p1 = take_sig.params.at(1);
+    const auto& p2 = take_sig.params.at(2);
+    const auto& p3 = take_sig.params.at(3);
+    const auto& p4 = take_sig.params.at(4);
+    const auto& res = take_sig.result;
+    const bool sig_ok =
+        p0.is_ref() && p0.is_borrowed_value() && !p0.is_exclusive_borrow() && p0.type_id.valid() &&
+        p1.is_ref() && p1.is_exclusive_borrow() && p1.type_id.valid() && p1.type_id != p0.type_id &&
+        analysis.types.peel_ref(p1.type_id) == analysis.types.peel_ref(p0.type_id) &&
+        p2.is_ref() && p2.is_str_ref() && !p2.is_borrowed_value() && p2.is_text() && p2.type_id.valid() &&
+        p3.is_slice() && !p3.is_mutable_slice() && p3.borrow_kind() == BorrowKind::Shared &&
+        p4.is_slice() && p4.is_mutable_slice() && p4.borrow_kind() == BorrowKind::Mutable &&
+        p4.type_id != p3.type_id &&
+        res.type_id == p0.type_id;
+    table.check("type-id/analyze-signatures",
+                "Analyzed signatures populate interned TypeIds with unified Ref and Slice",
+                "true", yes(sig_ok));
+
+    const auto& main_fn = parsed.functions.at(2);
+    const salus::Statement& let_r = main_fn.body.at(4);
+    const salus::Statement& let_bare = main_fn.body.at(7);
+    const Type& r_type = analysis.locals.at(&let_r);
+    const Type& bare_type = analysis.locals.at(&let_bare);
+    const bool locals_ok =
+        r_type.type_id == res.type_id && r_type.is_borrowed_value() && !r_type.is_exclusive_borrow() &&
+        bare_type.type_id.valid() && bare_type.kind == Kind::Int32 && !bare_type.quantity;
+    table.check("type-id/analyze-locals-and-exprs",
+                "Analyzed locals receive canonical TypeIds and match signature borrows",
+                "true", yes(locals_ok));
+
+    const auto& cell_fn = parsed.functions.at(1);
+    const Type& cell_ref_p = analysis.signatures.at(&cell_fn).params.at(0);
+    const TypeNode* cell_ref_node = analysis.types.get(cell_ref_p.type_id);
+    const TypeNode* cell_inner_node = cell_ref_node ? analysis.types.get(cell_ref_node->inner) : nullptr;
+    const bool cell_ok =
+        cell_ref_p.is_ref() && cell_ref_p.is_cell_ref() && !cell_ref_p.is_borrowed_value() &&
+        cell_ref_node && cell_ref_node->ctor == TypeCtor::Ref &&
+        cell_inner_node && cell_inner_node->ctor == TypeCtor::BuiltinWrapper &&
+        cell_inner_node->wrapper == BuiltinWrapperKind::Cell;
+    table.check("type-id/analyze-cell-ref",
+                "&Cell<i32> unifies under Ref(Shared, BuiltinWrapper(Cell))",
+                "true", yes(cell_ok));
+
+    const auto scalar_ref_ok = salus::parse(
+        "module u;\nfn add1(x: &i32) -> i32 { *x + 1 }\nfn bump(x: &mut i32) { *x += 1; }\nfn main() {}\n");
+    const auto scalar_ref_analysis = analyze(scalar_ref_ok);
+    table.check("type-id/scalar-ref-params-accepted",
+                "General &i32 and &mut i32 parameters are accepted in Phase 2B",
+                "true", yes(!scalar_ref_analysis.functions.empty()));
+
+    const std::string field_ref_diag = attempt([&] {
+        const auto bad = salus::parse("module u;\nstruct Bad { x: &i32; }\nfn main() {}\n");
+        static_cast<void>(analyze(bad));
+        return std::string("accepted");
+    });
+    table.check("type-id/reject-struct-field-ref",
+                "Struct field &i32 rejection is preserved",
+                "2:17: [E_TYPE] a shared structure reference is only allowed as a function or method parameter",
+                field_ref_diag);
+
+    table.check("type-id/preserve-bare-int-default",
+                "Bare integer literal defaults to i32 (Kind::Int32) in Phase 2B",
+                "true", yes(bare_type.kind == Kind::Int32 && !bare_type.quantity));
+}
+
+void test_struct_meta_and_spec_cache() {
+    Table table("struct_meta_and_spec_cache",
+                "compiler/prototype/typeck/{analysis.hpp,engine_types.cpp,engine_checker_decls.cpp,engine.cpp}");
+    using namespace salus::detail;
+
+    const auto p_nominal = salus::parse(
+        "module u_meta;\n"
+        "struct Item { value: i32; }\n"
+        "struct SensorFrame;\n"
+        "type Dose = i32 in 0..=100;\n"
+        "type ItemAlias = Item;\n"
+        "fn helper(_p: Point3<SensorFrame>, _d: Dose, a: ItemAlias) -> i32 { a.value }\n"
+        "async fn make_future() -> i32 { let fut = async move { 1 as i32 }; fut.await }\n"
+        "fn main() {\n"
+        "    struct LocalFrame;\n"
+        "    let lf = Point3::<LocalFrame>::new(0.0[mm], 0.0[mm], 0.0[mm]);\n"
+        "    let v: Vec<i32> = Vec::<i32>::new();\n"
+        "    let o: Option<i32> = Option::Some(1 as i32);\n"
+        "    let res: Result<i32> = Result::Ok(1 as i32);\n"
+        "    let tup = (1 as i32, true);\n"
+        "    let arc_val = Arc::new(1 as i32);\n"
+        "    let mtx = Mutex::new(1 as i32);\n"
+        "    let rwl = RwLock::new(1 as i32);\n"
+        "    let _lf = lf;\n"
+        "    let _v = v;\n"
+        "    let _o = o;\n"
+        "    let _ = res;\n"
+        "    let _t = tup;\n"
+        "    let _a = arc_val;\n"
+        "    let _m = mtx;\n"
+        "    let _w = rwl;\n"
+        "}\n");
+    const Analysis meta_analysis = analyze(p_nominal);
+
+    const StructInfo& item_st = meta_analysis.structures.at("Item");
+    const bool nominal_ok =
+        item_st.is_nominal() && !item_st.is_builtin_or_special() &&
+        !item_st.is_vector() && !item_st.is_tuple() && !item_st.is_arc() &&
+        !item_st.is_option() && !item_st.is_result() && !item_st.is_sync() &&
+        item_st.sync_kind() == SyncKind::None && !item_st.sync_payload() &&
+        !item_st.vector_element() && !item_st.owned_future() &&
+        !item_st.bounded_range() && !item_st.aliased_type() &&
+        !item_st.coordinate_marker_ptr() && !item_st.standard_frame();
+    table.check("struct-meta/nominal", "User nominal struct carries NominalMeta with all special accessors null",
+                "true", yes(nominal_ok));
+
+    const StructInfo& sensor_st = meta_analysis.structures.at("SensorFrame");
+    const StructInfo* local_frame_st = nullptr;
+    for (const auto& ls : meta_analysis.local_structures) {
+        if (ls && ls->info.coordinate_marker_ptr() && ls->info.coordinate_marker_ptr()->local) {
+            local_frame_st = &ls->info;
+            break;
+        }
+    }
+    const bool frame_ok =
+        !sensor_st.is_nominal() && sensor_st.is_builtin_or_special() &&
+        sensor_st.frame_meta() != nullptr && sensor_st.coordinate_marker_ptr() != nullptr &&
+        !sensor_st.coordinate_marker_ptr()->local && !sensor_st.standard_frame() &&
+        local_frame_st != nullptr && !local_frame_st->is_nominal() &&
+        local_frame_st->coordinate_marker_ptr()->local;
+    table.check("struct-meta/frame-marker", "Coordinate markers populate FrameMarkerMeta distinctly from nominal",
+                "true", yes(frame_ok));
+
+    const StructInfo& dose_st = meta_analysis.structures.at("Dose");
+    const bool range_ok =
+        !dose_st.is_nominal() && dose_st.bounded_range() != nullptr &&
+        dose_st.bounded_range()->base.kind == Kind::Int32 &&
+        !dose_st.is_vector() && !dose_st.aliased_type();
+    table.check("struct-meta/bounded-range", "Range types populate BoundedRange in StructMeta",
+                "true", yes(range_ok));
+
+    const StructInfo& alias_st = meta_analysis.structures.at("ItemAlias");
+    const bool alias_ok =
+        !alias_st.is_nominal() && alias_st.alias_meta() != nullptr &&
+        alias_st.is_alias_resolved() && !alias_st.is_alias_resolving() &&
+        alias_st.aliased_type() != nullptr && alias_st.aliased_type()->structure == &item_st;
+    table.check("struct-meta/type-alias", "Type aliases populate TypeAliasMeta in StructMeta",
+                "true", yes(alias_ok));
+
+    const auto& main_fn = p_nominal.functions.at(2);
+    const StructInfo* vec_st = meta_analysis.locals.at(&main_fn.body.at(2)).structure;
+    const StructInfo* opt_st = meta_analysis.locals.at(&main_fn.body.at(3)).structure;
+    const StructInfo* res_st = meta_analysis.locals.at(&main_fn.body.at(4)).structure;
+    const StructInfo* tup_st = meta_analysis.locals.at(&main_fn.body.at(5)).structure;
+    const bool wrappers_ok =
+        vec_st && !vec_st->is_nominal() && vec_st->is_vector() &&
+        vec_st->vector_element() && vec_st->vector_element()->kind == Kind::Int32 &&
+        opt_st && !opt_st->is_nominal() && opt_st->is_option() &&
+        res_st && !res_st->is_nominal() && res_st->is_result() && res_st->is_concrete_result() &&
+        tup_st && !tup_st->is_nominal() && tup_st->is_tuple();
+    table.check("struct-meta/vec-option-result-tuple",
+                "Vec, Option, Result, and Tuple hold isolated StructMeta alternatives",
+                "true", yes(wrappers_ok));
+
+    const StructInfo* arc_st = meta_analysis.locals.at(&main_fn.body.at(6)).structure;
+    const StructInfo* mtx_st = meta_analysis.locals.at(&main_fn.body.at(7)).structure;
+    const StructInfo* rwl_st = meta_analysis.locals.at(&main_fn.body.at(8)).structure;
+    const bool sync_ok =
+        arc_st && !arc_st->is_nominal() && arc_st->is_arc() &&
+        mtx_st && !mtx_st->is_nominal() && mtx_st->is_sync() &&
+        mtx_st->sync_kind() == SyncKind::Mutex && mtx_st->sync_payload() &&
+        mtx_st->sync_payload()->kind == Kind::Int32 &&
+        rwl_st && !rwl_st->is_nominal() && rwl_st->sync_kind() == SyncKind::RwLock;
+    table.check("struct-meta/arc-and-sync", "Arc, Mutex, and RwLock hold ArcMeta / SyncMeta in StructMeta",
+                "true", yes(sync_ok));
+
+    const StructInfo* future_st = nullptr;
+    for (const auto& cl : meta_analysis.closures) {
+        if (cl && cl->future.has_value()) {
+            future_st = &cl->future->info;
+            break;
+        }
+    }
+    const bool future_ok =
+        future_st != nullptr && !future_st->is_nominal() &&
+        future_st->owned_future_meta() != nullptr && future_st->owned_future() != nullptr;
+    table.check("struct-meta/owned-future", "async move storage populates OwnedFutureMeta in StructMeta",
+                "true", yes(future_ok));
+
+    const auto p_spec = salus::parse(
+        "module u_spec;\n"
+        "fn id<T>(x: T) -> T { x }\n"
+        "fn unused<T>(x: T) -> T { x }\n"
+        "fn main() {\n"
+        "    let _a = id::<i32>(1 as i32);\n"
+        "    let _b = id::<i32>(2 as i32);\n"
+        "    let _c = id::<f64>(1.0);\n"
+        "    let _d = id::<String>(String::from(\"s\"));\n"
+        "    let _e = id::<f64[mg]>(1.0[mg]);\n"
+        "    let _f = id::<f64[g]>(1.0[g]);\n"
+        "}\n");
+    Analysis spec_analysis = analyze(p_spec);
+    const salus::Function& id_fn = p_spec.functions.at(0);
+    const salus::Function& unused_fn = p_spec.functions.at(1);
+    const TypeId tid_i32 = spec_analysis.types.prim(Kind::Int32);
+    const TypeId tid_f64 = spec_analysis.types.prim(Kind::Number);
+    const TypeId tid_mg = spec_analysis.types.prim(Kind::Number, salus::parse_unit("mg", Position{}), true);
+    const TypeId tid_g = spec_analysis.types.prim(Kind::Number, salus::parse_unit("g", Position{}), true);
+    const auto it_i32 = spec_analysis.method_instance_cache.find(MethodSpecKey{&id_fn, {tid_i32}});
+    const auto it_f64 = spec_analysis.method_instance_cache.find(MethodSpecKey{&id_fn, {tid_f64}});
+    const auto it_mg = spec_analysis.method_instance_cache.find(MethodSpecKey{&id_fn, {tid_mg}});
+    const auto it_g = spec_analysis.method_instance_cache.find(MethodSpecKey{&id_fn, {tid_g}});
+    const bool spec_ok =
+        spec_analysis.method_instances.size() == 5 &&
+        spec_analysis.method_instance_counts.at(&id_fn) == 5 &&
+        !spec_analysis.method_instance_counts.contains(&unused_fn) &&
+        it_i32 != spec_analysis.method_instance_cache.end() &&
+        it_f64 != spec_analysis.method_instance_cache.end() &&
+        it_mg != spec_analysis.method_instance_cache.end() &&
+        it_g != spec_analysis.method_instance_cache.end() &&
+        it_i32->second->origin == &id_fn &&
+        it_i32->second != it_f64->second &&
+        it_mg->second != it_g->second;
+    table.check("spec-cache/dedup-and-typeid-keys",
+                "method_instance_cache deduplicates identical TypeId tuples and separates distinct units/types",
+                "true", yes(spec_ok));
+
+    const auto p_rec_ok = salus::parse(
+        "module u_rec_ok;\n"
+        "struct Echo { fn fixed<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed::<i32>(n - 1) } } }\n"
+        "fn main() { let e = Echo {}; let _v = e.fixed::<i32>(2); }\n");
+    const std::string rec_same_ok = attempt([&] {
+        const Analysis a = analyze(p_rec_ok);
+        return a.method_instances.size() == 1 ? std::string("accepted") : std::string("wrong-count");
+    });
+    const std::string rec_mismatch_diag = attempt([&] {
+        const auto bad = salus::parse(
+            "module u_rec_bad;\n"
+            "struct Echo { fn fixed<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed::<i32>(n - 1) } } }\n"
+            "fn main() { let e = Echo {}; let _first = e.fixed::<i32>(1); let _second = e.fixed::<String>(1); }\n");
+        static_cast<void>(analyze(bad));
+        return std::string("accepted");
+    });
+    table.check("spec-cache/recursive-reuse-and-mismatch",
+                "Same-type recursion hits cache while cached mismatched recursion fails with E_TYPE",
+                "accepted|2:79: [E_TYPE] recursive method specialization must reuse the same type argument",
+                rec_same_ok + "|" + rec_mismatch_diag);
+
+    TypeInterner trunc_interner;
+    const TypeId t0 = trunc_interner.prim(Kind::Int32);
+    const TypeId t1 = trunc_interner.prim(Kind::Bool);
+    const std::size_t mark = trunc_interner.size();
+    const TypeId t_arr = trunc_interner.array(t0, 4, 1);
+    const TypeId t_ref = trunc_interner.ref(Mutability::Shared, t1);
+    const std::size_t grown = trunc_interner.size();
+    trunc_interner.truncate(mark + 100);
+    const std::size_t after_noop = trunc_interner.size();
+    trunc_interner.truncate(mark);
+    const std::size_t after_trunc = trunc_interner.size();
+    const TypeId t_arr2 = trunc_interner.array(t0, 4, 1);
+    const TypeId t_ref2 = trunc_interner.ref(Mutability::Shared, t1);
+    const bool trunc_ok =
+        mark == 2 && grown == 4 && after_noop == 4 && after_trunc == 2 &&
+        t_arr == t_arr2 && t_ref == t_ref2 && trunc_interner.size() == 4 &&
+        trunc_interner.prim(Kind::Int32) == t0;
+    table.check("spec-cache/type-interner-truncate",
+                "TypeInterner::truncate cleanly drops rolled-back entries and allows re-interning",
+                "true", yes(trunc_ok));
+}
+
+void test_local_int_float_inference() {
+    Table table("local_int_float_inference",
+                "compiler/prototype/typeck/{engine_checker.hpp,engine_checker_expr.cpp,engine_checker_decls.cpp,engine_checker_calls.cpp}");
+    using namespace salus::detail;
+
+    const auto no_infer_leak = [](const Analysis& a) {
+        for (const auto& [_, ei] : a.exprs) {
+            if (ei.type.is_numeric_var()) return false;
+        }
+        for (const auto& [_, lt] : a.locals) {
+            if (lt.is_numeric_var() || (lt.kind != Kind::Void && lt.kind != Kind::Never && !lt.type_id.valid()))
+                return false;
+        }
+        for (const auto& [_, pi] : a.patterns) {
+            for (const auto& b : pi.bindings) {
+                if (b.type.is_numeric_var()) return false;
+            }
+        }
+        for (const auto& [_, sig] : a.signatures) {
+            if (sig.result.is_numeric_var()) return false;
+            for (const auto& p : sig.params) {
+                if (p.is_numeric_var()) return false;
+            }
+        }
+        return true;
+    };
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_defaults;\n"
+            "fn main() {\n"
+            "    let x = 1;\n"
+            "    let a = [1, 2, 3];\n"
+            "    let d = -7 / 2;\n"
+            "    let hx = 0xff;\n"
+            "    let _used = (x, a[0], d, hx);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const Type& tx = a.locals.at(&body.at(0));
+        const Type& ta = a.locals.at(&body.at(1));
+        const Type& td = a.locals.at(&body.at(2));
+        const Type& thx = a.locals.at(&body.at(3));
+        const bool ok = no_infer_leak(a) &&
+            tx.kind == Kind::Int32 && !tx.quantity &&
+            ta.kind == Kind::Array && ta.element && ta.element->kind == Kind::Int32 && ta.length == 3 &&
+            td.kind == Kind::Int32 && thx.kind == Kind::Int32;
+        table.check("infer/unconstrained-int-i32",
+                    "Unconstrained bare integers default to i32 / [i32; 3]",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_bounds;\n"
+            "fn main() {\n"
+            "    let x8 = -128;\n"
+            "    let y8: i8 = x8;\n"
+            "    let x32 = -2147483648;\n"
+            "    let y32: i32 = x32;\n"
+            "    let x64 = -9223372036854775808;\n"
+            "    let y64: i64 = x64;\n"
+            "    let _u = (y8, y32, y64);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Int8 &&
+            a.locals.at(&body.at(2)).kind == Kind::Int32 &&
+            a.locals.at(&body.at(4)).kind == Kind::Int64;
+        const std::string bad_i8 = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let x = -129; let _y: i8 = x; }\n"));
+            return std::string("accepted");
+        });
+        table.check("infer/negative-literal-bounds",
+                    "Negative literal propagation checks min bounds of i8, i32, and i64",
+                    "true", yes(ok && bad_i8.find("[E_TYPE]") != std::string::npos));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_flow;\n"
+            "fn pick(flag: bool) -> (u8, u16, u64, f32) {\n"
+            "    let x = 1;\n"
+            "    let y = if flag { x } else { 2 };\n"
+            "    let z: u16 = y;\n"
+            "    let k = loop { if flag { break 4; } break 5; };\n"
+            "    let m: u64 = k;\n"
+            "    let t = (255, 1.5);\n"
+            "    let pair: (u8, f32) = t;\n"
+            "    (pair.0, z, m, pair.1)\n"
+            "}\n"
+            "fn main() { let _ = pick(true); }\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::UInt16 &&
+            a.locals.at(&body.at(1)).kind == Kind::UInt16 &&
+            a.locals.at(&body.at(3)).kind == Kind::UInt64 &&
+            a.locals.at(&body.at(5)).structure &&
+            a.locals.at(&body.at(5)).structure->fields.at(0).kind == Kind::UInt8 &&
+            a.locals.at(&body.at(5)).structure->fields.at(1).kind == Kind::Float32;
+        table.check("infer/cross-stmt-branch-loop-tuple",
+                    "Constraints unify across let, if-else, loop break, and tuples",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_wrappers;\n"
+            "fn res() -> Result<i64> { Ok(42) }\n"
+            "fn main() {\n"
+            "    let opt = Some(7);\n"
+            "    let typed_opt: Option<i16> = opt;\n"
+            "    var v: Vec<i64> = Vec::<i64>::new();\n"
+            "    v.push(10);\n"
+            "    let folded: i64 = v.fold(0, |acc, x| acc + x);\n"
+            "    let r = res();\n"
+            "    let _ = (typed_opt, folded, r);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(1).body;
+        const Type& opt_t = a.locals.at(&body.at(0));
+        const Type& fold_t = a.locals.at(&body.at(4));
+        const bool ok = no_infer_leak(a) &&
+            opt_t.structure && opt_t.structure->variants.at(0).fields.at(0).kind == Kind::Int16 &&
+            fold_t.kind == Kind::Int64;
+        table.check("infer/option-result-vec-fold",
+                    "Numeric vars unify through Option, Result, and Vec.fold closures",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_float;\n"
+            "fn main() {\n"
+            "    let a = 1.5;\n"
+            "    let b = 2e3;\n"
+            "    let c = 5.0[mg];\n"
+            "    let d = 3.25[mg];\n"
+            "    let d32: f32[mg] = d;\n"
+            "    let _ = (a, b, c, d32);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Number &&
+            a.locals.at(&body.at(1)).kind == Kind::Number &&
+            a.locals.at(&body.at(2)).kind == Kind::Number && a.locals.at(&body.at(2)).quantity &&
+            a.locals.at(&body.at(3)).kind == Kind::Float32 && a.locals.at(&body.at(3)).quantity;
+        const std::string bad_int = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let a = 1.5; let _b: i32 = a; }\n"));
+            return std::string("accepted");
+        });
+        table.check("infer/float-literals-and-rejects",
+                    "FloatVar defaults to f64, adapts to f32, and rejects integer targets",
+                    "true", yes(ok && bad_int.find("[E_TYPE]") != std::string::npos));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_unit_int;\n"
+            "fn main() {\n"
+            "    let def_mg = 5[mg];\n"
+            "    let i32_src = 5[mg];\n"
+            "    let i32_dst: i32[mg] = i32_src;\n"
+            "    let dur: Duration = 5[s];\n"
+            "    let _ = (def_mg, i32_dst, dur);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Number && a.locals.at(&body.at(0)).quantity &&
+            a.locals.at(&body.at(1)).kind == Kind::Int32 && a.locals.at(&body.at(1)).quantity &&
+            a.locals.at(&body.at(3)).kind == Kind::Int64 && a.locals.at(&body.at(3)).quantity;
+        const std::string bad_dur = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let s = 5[s]; let _d: Duration = s; }\n"));
+            return std::string("accepted");
+        });
+        table.check("infer/unit-int-duration-rules",
+                    "Integer unit literals default to f64[U], adapt to i32[U]/direct Duration, and block indirect Duration scaling",
+                    "true", yes(ok && bad_dur.find("[E_UNIT]") != std::string::npos));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_float_width_link;\n"
+            "fn main() {\n"
+            "    let m = 10[m];\n"
+            "    let s = 2[s];\n"
+            "    let v = m / s;\n"
+            "    let v32: f32[m/s] = v;\n"
+            "    let def_w = 10[m] / 2[s];\n"
+            "    let _ = (v32, def_w);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Float32 &&
+            a.locals.at(&body.at(1)).kind == Kind::Float32 &&
+            a.locals.at(&body.at(2)).kind == Kind::Float32 &&
+            a.locals.at(&body.at(4)).kind == Kind::Number;
+        table.check("infer/unit-mul-div-float-width-link",
+                    "Unit multiplication/division propagates f32 backwards via FloatWidthLink",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_cast_separate;\n"
+            "fn main() {\n"
+            "    let x = 1;\n"
+            "    let y = x as f64;\n"
+            "    let _ = (x, y);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Int32 &&
+            a.locals.at(&body.at(1)).kind == Kind::Number;
+        table.check("infer/cast-preserves-local-i32",
+                    "Explicit `x as f64` keeps unconstrained local `x` as i32",
+                    "true", yes(ok));
+    }
+
+    {
+        const std::string bad_mod = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let x = 7 % 2; let _f: f64 = x; }\n"));
+            return std::string("accepted");
+        });
+        const std::string bad_bit = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let x = 1 << 2; let _f: f32 = x; }\n"));
+            return std::string("accepted");
+        });
+        const std::string bad_not = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let x = 1; let y = ~x; let _f: f64 = y; }\n"));
+            return std::string("accepted");
+        });
+        table.check("infer/int-only-rejects-float",
+                    "Remainder and bitwise ops mark IntVar int_only and reject float unification",
+                    "true",
+                    yes(bad_mod.find("[E_TYPE]") != std::string::npos &&
+                        bad_bit.find("[E_TYPE]") != std::string::npos &&
+                        bad_not.find("[E_TYPE]") != std::string::npos));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_mixed_arith;\n"
+            "fn main() {\n"
+            "    let x = 1 + 2.0;\n"
+            "    let a = 1;\n"
+            "    let b = a + 2.0;\n"
+            "    let z: f32 = 1 + 2.0;\n"
+            "    let _ = (x, b, z);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Number &&
+            a.locals.at(&body.at(1)).kind == Kind::Number &&
+            a.locals.at(&body.at(2)).kind == Kind::Number &&
+            a.locals.at(&body.at(3)).kind == Kind::Float32;
+        table.check("infer/mixed-int-float-arithmetic",
+                    "Bare IntVar without int_only unifies cleanly with FloatVar/f32/f64",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_no_leak;\n"
+            "fn main() {\n"
+            "    let x = -7 / 2;\n"
+            "    let f = |n: i32| { let k = 3; n + k };\n"
+            "    let r: Result<i64> = Ok(42);\n"
+            "    let a = [1, 2];\n"
+            "    let y = match r { Ok(v) => v, Err(_) => 0 };\n"
+            "    let _ = (x, f(1), a[0], y);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        table.check("infer/zero-leak-to-analysis",
+                    "No IntVar or FloatVar remains in Analysis after check",
+                    "true", yes(no_infer_leak(a)));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_parity;\n"
+            "fn main() {\n"
+            "    let x = -7 / 2;\n"
+            "    let a = [10, 20, 30];\n"
+            "    let y = 1 + 2.0;\n"
+            "    let d: f32[m/s] = 10[m] / 2[s];\n"
+            "    io::println(x);\n"
+            "    io::println(a[1]);\n"
+            "    io::println(y);\n"
+            "    io::println(d);\n"
+            "}\n");
+        salus::check(p);
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(p, ast_out, audit);
+        salus::mir::run(salus::mir::lower(p), mir_out, audit, nullptr, {});
+        const std::string want = "-3\n20\n3\n5 m/s\n";
+        table.check("infer/ast-mir-parity",
+                    "AST and MIR VM execute local int/float inference identically",
+                    "true", yes(ast_out.str() == want && mir_out.str() == want));
+    }
+}
+
+void test_mir_verify() {
+    Table table("mir_verify", "compiler/prototype/mir/{mir_verify.hpp,mir_verify.cpp}");
+    using namespace salus::mir;
+
+    const auto mk_instr = [](Op op, Index dst = none, std::vector<Index> args = {},
+                             Index target = 0, std::int64_t integer = 0, std::string text = {}) {
+        Instruction ins{};
+        ins.op = op;
+        ins.dst = dst;
+        ins.args = std::move(args);
+        ins.target = target;
+        ins.integer = integer;
+        ins.text = std::move(text);
+        return ins;
+    };
+    const auto mk_ref = [](Module& m, Type elem, bool is_mut) {
+        RefShape r{};
+        r.element = elem;
+        r.is_mut = is_mut;
+        const Index id = m.refs.size();
+        m.refs.push_back(r);
+        return Type{Type::Ref, id};
+    };
+    const auto mk_slice = [](Module& m, Type elem, bool is_mut) {
+        SliceShape s{};
+        s.element = elem;
+        s.is_mut = is_mut;
+        const Index id = m.slices.size();
+        m.slices.push_back(s);
+        return Type{Type::Slice, id};
+    };
+    const auto mk_array = [](Module& m, Type elem, std::int64_t length) {
+        ArrayShape a{};
+        a.element = elem;
+        a.length = length;
+        const Index id = m.arrays.size();
+        m.arrays.push_back(a);
+        return Type{Type::Array, id};
+    };
+    const auto mk_owned_struct = [](Module& m, std::vector<Type> fields = {Type::I32},
+                                    std::optional<Type> vec_elem = std::nullopt) {
+        StructShape st{};
+        st.fields = std::move(fields);
+        if (vec_elem) {
+            st.vector_element = *vec_elem;
+            st.fields.clear();
+        } else {
+            st.is_arc = true;
+        }
+        const Index id = m.structures.size();
+        m.structures.push_back(std::move(st));
+        return Type{Type::Struct, id};
+    };
+    const auto single_fn_module = [](Function fn) {
+        Module m{};
+        m.entry = 0;
+        m.functions.push_back(std::move(fn));
+        return m;
+    };
+    const auto rule_of = [](const Module& m) -> std::string {
+        const auto err = verify(m);
+        return err ? err->rule : std::string("OK");
+    };
+
+    // 1. V1 structural checks: slot bounds, jump bounds, missing terminator, Call arity, MakeStruct variant/fields.
+    {
+        Function bad_slot{};
+        bad_slot.name = "bad_slot";
+        bad_slot.slots = {Type::I32};
+        bad_slot.code = {mk_instr(Op::Copy, 0, {99}), mk_instr(Op::Return)};
+
+        Function bad_jump{};
+        bad_jump.name = "bad_jump";
+        bad_jump.code = {mk_instr(Op::Jump, none, {}, 5)};
+
+        Function no_term{};
+        no_term.name = "no_term";
+        no_term.slots = {Type::I32};
+        no_term.code = {mk_instr(Op::Integer, 0)};
+
+        Module call_m{};
+        Function callee{};
+        callee.name = "callee";
+        callee.parameters = 1;
+        callee.slots = {Type::I32};
+        callee.code = {mk_instr(Op::Return)};
+        Function bad_call{};
+        bad_call.name = "bad_call";
+        bad_call.code = {mk_instr(Op::Call, none, {}, 1), mk_instr(Op::Return)};
+        call_m.entry = 0;
+        call_m.functions = {std::move(bad_call), std::move(callee)};
+
+        Module variant_m{};
+        StructShape enum_sh{};
+        enum_sh.variants = {{Type::I32}, {}};
+        variant_m.structures.push_back(enum_sh);
+        Function bad_enum{};
+        bad_enum.name = "bad_enum";
+        bad_enum.slots = {Type{Type::Struct, 0}, Type::I32};
+        bad_enum.code = {mk_instr(Op::MakeStruct, 0, {}, 0, 2), mk_instr(Op::Return)};
+        variant_m.entry = 0;
+        variant_m.functions.push_back(std::move(bad_enum));
+
+        const std::string got =
+            rule_of(single_fn_module(bad_slot)) + "|" + rule_of(single_fn_module(bad_jump)) + "|" +
+            rule_of(single_fn_module(no_term)) + "|" + rule_of(call_m) + "|" + rule_of(variant_m);
+        table.check("v1/structural-rejections",
+                    "V1 rejects out-of-range slot, bad jump target, missing terminator, Call arity, and bad variant tag",
+                    "V1|V1|V1|V1|V1", got);
+    }
+
+    // 2. V2 type checks: Branch, Binary, Scale, DurationFromSeconds, FloatMin, IntUnitConvert, Ref strengthening.
+    {
+        Function br{};
+        br.name = "br";
+        br.slots = {Type::I32};
+        br.code = {mk_instr(Op::Integer, 0),
+                   [&] { auto i = mk_instr(Op::Branch, none, {0}, 1); i.otherwise = 2; return i; }(),
+                   mk_instr(Op::Return), mk_instr(Op::Return)};
+
+        Function bin{};
+        bin.name = "bin";
+        bin.slots = {Type::I32, Type::F64, Type::I32};
+        bin.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Float, 1),
+                    mk_instr(Op::Binary, 2, {0, 1}, 0, 0, "+"), mk_instr(Op::Return)};
+
+        Function scale{};
+        scale.name = "scale";
+        scale.slots = {Type::I32, Type::I32};
+        scale.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Scale, 1, {0}), mk_instr(Op::Return)};
+
+        Function dur_bad{};
+        dur_bad.name = "dur_bad";
+        dur_bad.slots = {Type::F64, Type::F64};
+        dur_bad.code = {mk_instr(Op::Float, 0), mk_instr(Op::DurationFromSeconds, 1, {0}), mk_instr(Op::Return)};
+
+        Function fmin_bad_arity{};
+        fmin_bad_arity.name = "fmin_arity";
+        fmin_bad_arity.slots = {Type::F64, Type::F64};
+        fmin_bad_arity.code = {mk_instr(Op::Float, 0), mk_instr(Op::FloatMin, 1, {0}), mk_instr(Op::Return)};
+
+        Function fmin_bad_type{};
+        fmin_bad_type.name = "fmin_type";
+        fmin_bad_type.slots = {Type::I32, Type::F64, Type::F64};
+        fmin_bad_type.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Float, 1),
+                              mk_instr(Op::FloatMin, 2, {0, 1}), mk_instr(Op::Return)};
+
+        Function fmin_ok{};
+        fmin_ok.name = "fmin_ok";
+        fmin_ok.slots = {Type::F64, Type::F64, Type::F64};
+        fmin_ok.code = {mk_instr(Op::Float, 0), mk_instr(Op::Float, 1),
+                        mk_instr(Op::FloatMin, 2, {0, 1}), mk_instr(Op::Return)};
+
+        Function iuc_ok{};
+        iuc_ok.name = "iuc_ok";
+        iuc_ok.slots = {Type::I32, Type::I32, Type::Bool, Type::I32};
+        iuc_ok.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Integer, 1),
+                       mk_instr(Op::IntUnitConvertOk, 2, {0, 1}),
+                       mk_instr(Op::IntUnitConvertValue, 3, {0, 1}), mk_instr(Op::Return)};
+
+        Function iuc_bad_mode{};
+        iuc_bad_mode.name = "iuc_bad";
+        iuc_bad_mode.slots = {Type::I32, Type::F64, Type::Bool};
+        iuc_bad_mode.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Float, 1),
+                             mk_instr(Op::IntUnitConvertOk, 2, {0, 1}), mk_instr(Op::Return)};
+
+        Function parse_f32_ok{};
+        parse_f32_ok.name = "parse_f32_ok";
+        parse_f32_ok.slots = {Type::Text, Type::F32};
+        parse_f32_ok.code = {mk_instr(Op::String, 0), mk_instr(Op::TextParseIntValue, 1, {0}, 0, 5),
+                             mk_instr(Op::Return)};
+
+        Function parse_f32_bad{};
+        parse_f32_bad.name = "parse_f32_bad";
+        parse_f32_bad.slots = {Type::Text, Type::I32};
+        parse_f32_bad.code = {mk_instr(Op::String, 0), mk_instr(Op::TextParseIntValue, 1, {0}, 0, 5),
+                              mk_instr(Op::Return)};
+
+        Function widen_char_ok{};
+        widen_char_ok.name = "widen_char_ok";
+        widen_char_ok.slots = {Type::U8, Type::Char, Type::U32};
+        widen_char_ok.code = {mk_instr(Op::Integer, 0), mk_instr(Op::WidenUnsigned, 1, {0}),
+                              mk_instr(Op::WidenUnsigned, 2, {1}), mk_instr(Op::Return)};
+
+        Function widen_bad{};
+        widen_bad.name = "widen_bad";
+        widen_bad.slots = {Type::I32, Type::U8};
+        widen_bad.code = {mk_instr(Op::Integer, 0), mk_instr(Op::WidenUnsigned, 1, {0}), mk_instr(Op::Return)};
+
+        Module ref_str_m{};
+        const Type sh = mk_ref(ref_str_m, Type::I32, false);
+        const Type mu = mk_ref(ref_str_m, Type::I32, true);
+        Function ref_bad{};
+        ref_bad.name = "ref_bad";
+        ref_bad.parameters = 1;
+        ref_bad.slots = {sh, mu};
+        ref_bad.code = {mk_instr(Op::Copy, 1, {0}), mk_instr(Op::Return)};
+        ref_str_m.entry = 0;
+        ref_str_m.functions.push_back(std::move(ref_bad));
+
+        const std::string got =
+            rule_of(single_fn_module(br)) + "|" + rule_of(single_fn_module(bin)) + "|" +
+            rule_of(single_fn_module(scale)) + "|" + rule_of(single_fn_module(dur_bad)) + "|" +
+            rule_of(single_fn_module(fmin_bad_arity)) + "|" + rule_of(single_fn_module(fmin_bad_type)) + "|" +
+            rule_of(single_fn_module(fmin_ok)) + "|" + rule_of(single_fn_module(iuc_ok)) + "|" +
+            rule_of(single_fn_module(iuc_bad_mode)) + "|" + rule_of(single_fn_module(parse_f32_ok)) + "|" +
+            rule_of(single_fn_module(parse_f32_bad)) + "|" + rule_of(single_fn_module(widen_char_ok)) + "|" +
+            rule_of(single_fn_module(widen_bad)) + "|" + rule_of(ref_str_m);
+        table.check("v2/op-type-checks",
+                    "V2 rejects Branch/Binary/Scale/DurationFromSeconds/FloatMin/IntUnitConvert/TextParse/Widen/Ref errors and accepts valid forms",
+                    "V2|V2|V2|V2|V1|V2|OK|OK|V2|OK|V2|OK|V2|V2", got);
+    }
+
+    // 3. V2 positive: &mut [T] -> &[T] and &mut T -> &T weakening accepted.
+    {
+        Module m{};
+        const Type mu_sl = mk_slice(m, Type::I32, true);
+        const Type sh_sl = mk_slice(m, Type::I32, false);
+        const Type mu_r = mk_ref(m, Type::I32, true);
+        const Type sh_r = mk_ref(m, Type::I32, false);
+        Function fn{};
+        fn.name = "weaken";
+        fn.parameters = 2;
+        fn.slots = {mu_sl, mu_r, sh_sl, sh_r};
+        fn.code = {mk_instr(Op::Copy, 2, {0}), mk_instr(Op::Copy, 3, {1}), mk_instr(Op::Return)};
+        m.entry = 0;
+        m.functions.push_back(std::move(fn));
+        table.check("v2/mut-to-shared-weakening",
+                    "V2 accepts weakening &mut [T] -> &[T] and &mut T -> &T",
+                    "OK", rule_of(m));
+    }
+
+    // 4. V3 uninitialized slot read rejected.
+    {
+        Function fn{};
+        fn.name = "uninit";
+        fn.parameters = 1;
+        fn.slots = {Type::Bool, Type::I32, Type::I32};
+        auto br = mk_instr(Op::Branch, none, {0}, 1);
+        br.otherwise = 3;
+        fn.code = {
+            br,
+            mk_instr(Op::Integer, 1),
+            mk_instr(Op::Jump, none, {}, 3),
+            mk_instr(Op::Copy, 2, {1}),
+            mk_instr(Op::Return),
+        };
+        table.check("v3/uninit-read-rejected",
+                    "V3 rejects reading a slot initialized on only one incoming path",
+                    "V3", rule_of(single_fn_module(fn)));
+    }
+
+    // 5. V3 positive edge cases: 0-slot loop{}, Drop of conditionally initialized owner, 0..1 loop move.
+    {
+        Function empty_loop{};
+        empty_loop.name = "empty_loop";
+        empty_loop.code = {mk_instr(Op::Jump, none, {}, 0)};
+
+        Module cond_drop_m{};
+        const Type st = mk_owned_struct(cond_drop_m);
+        Function cond_drop{};
+        cond_drop.name = "cond_drop";
+        cond_drop.parameters = 2;
+        cond_drop.slots = {Type::Bool, Type::I32, st};
+        cond_drop.owners = {2};
+        auto br = mk_instr(Op::Branch, none, {0}, 1);
+        br.otherwise = 3;
+        cond_drop.code = {
+            br,
+            mk_instr(Op::MakeStruct, 2, {1}),
+            mk_instr(Op::Jump, none, {}, 3),
+            mk_instr(Op::Drop, none, {2}),
+            mk_instr(Op::Return),
+        };
+        cond_drop_m.entry = 0;
+        cond_drop_m.functions.push_back(std::move(cond_drop));
+
+        const auto p_once = salus::parse(
+            "module u_once_move;\n"
+            "struct Item { x: String; ~Item() { trace::audit(self.x); } }\n"
+            "fn consume(v: Item) {}\n"
+            "fn main() {\n"
+            "    let a = Item { x: String::from(\"ok\") };\n"
+            "    for i in 0..1 { consume(a); }\n"
+            "}\n");
+        const Module once_m = lower(p_once);
+
+        const std::string got = rule_of(single_fn_module(empty_loop)) + "|" + rule_of(cond_drop_m) + "|" +
+                                rule_of(once_m);
+        table.check("v3/edge-cases-accepted",
+                    "V3 handles 0-slot loop{}, Drop of conditionally uninit slot, and single-iter 0..1 move",
+                    "OK|OK|OK", got);
+    }
+
+    // 6. V4 live owner at Return and CancelReturn rejected.
+    {
+        Module m_ret{};
+        const Type st = mk_owned_struct(m_ret);
+        Function f_ret{};
+        f_ret.name = "leak_ret";
+        f_ret.parameters = 1;
+        f_ret.slots = {Type::I32, st};
+        f_ret.owners = {1};
+        f_ret.code = {mk_instr(Op::MakeStruct, 1, {0}), mk_instr(Op::Return)};
+        m_ret.entry = 0;
+        m_ret.functions.push_back(std::move(f_ret));
+
+        Module m_cancel = m_ret;
+        m_cancel.functions[0].name = "leak_cancel";
+        m_cancel.functions[0].code.back() = mk_instr(Op::CancelReturn);
+
+        table.check("v4/live-owner-at-return-rejected",
+                    "V4 rejects returning or cancelling while an owning slot holds a live value",
+                    "V4|V4", rule_of(m_ret) + "|" + rule_of(m_cancel));
+    }
+
+    // 7. V4 positive ownership transfers via CopyToOwner, Call, Return, RepeatArray(len=1 vs 0), StoreField, VecPush.
+    {
+        Module m{};
+        const Type elem = mk_owned_struct(m);
+        const Type vec_t = mk_owned_struct(m, {}, elem);
+        const Type outer = mk_owned_struct(m, {elem});
+        const Type arr1 = mk_array(m, elem, 1);
+        const Type arr0 = mk_array(m, elem, 0);
+
+        Function sink{};
+        sink.name = "sink";
+        sink.parameters = 1;
+        sink.slots = {elem};
+        sink.owners = {0};
+        sink.code = {mk_instr(Op::Drop, none, {0}), mk_instr(Op::Return)};
+
+        Function make_ret{};
+        make_ret.name = "make_ret";
+        make_ret.slots = {Type::I32, elem};
+        make_ret.owners = {1};
+        make_ret.result = elem;
+        make_ret.code = {mk_instr(Op::Integer, 0), mk_instr(Op::MakeStruct, 1, {0}),
+                         mk_instr(Op::Return, none, {1})};
+
+        Function caller{};
+        caller.name = "caller";
+        caller.slots = {
+            Type::I32, elem, elem, outer, arr1, elem, arr0, vec_t, elem
+        };
+        caller.owners = {1, 2, 3, 4, 5, 6, 7, 8};
+        caller.code = {
+            mk_instr(Op::Integer, 0),
+            mk_instr(Op::MakeStruct, 1, {0}),
+            mk_instr(Op::Copy, 2, {1}),                  // CopyToOwner transfers 1 -> 2
+            mk_instr(Op::Call, none, {2}, 0),            // Call transfers 2 into sink's owner param
+            mk_instr(Op::Call, 1, {}, 1),                // Call receives returned owner
+            mk_instr(Op::MakeStruct, 3, {1}),            // MakeStruct consumes 1
+            mk_instr(Op::Drop, none, {3}),
+            mk_instr(Op::MakeStruct, 1, {0}),
+            mk_instr(Op::RepeatArray, 4, {1}),           // RepeatArray len 1 transfers 1 -> 4
+            mk_instr(Op::Drop, none, {4}),
+            mk_instr(Op::MakeStruct, 5, {0}),
+            mk_instr(Op::RepeatArray, 6, {5}),           // RepeatArray len 0 does not transfer 5
+            mk_instr(Op::Drop, none, {5}),               // so 5 still needs Drop
+            mk_instr(Op::Drop, none, {6}),
+            mk_instr(Op::MakeStruct, 1, {0}),
+            mk_instr(Op::MakeStruct, 3, {1}),
+            mk_instr(Op::MakeStruct, 8, {0}),
+            mk_instr(Op::StoreField, none, {3, 8}),      // StoreField transfers 8 -> 3
+            mk_instr(Op::Drop, none, {3}),
+            mk_instr(Op::MakeStruct, 7, {}),
+            mk_instr(Op::MakeStruct, 8, {0}),
+            mk_instr(Op::VecPush, none, {7, 8}),         // VecPush transfers 8 -> 7
+            mk_instr(Op::Drop, none, {7}),
+            mk_instr(Op::Return),
+        };
+        m.entry = 2;
+        m.functions = {std::move(sink), std::move(make_ret), std::move(caller)};
+        table.check("v4/ownership-transfers-accepted",
+                    "V4 accepts CopyToOwner, Call, Return, RepeatArray(len=1 vs 0), StoreField, and VecPush",
+                    "OK", rule_of(m));
+    }
+
+    // 8. V5 Drop targeting unregistered slot rejected.
+    {
+        Module m{};
+        const Type st = mk_owned_struct(m);
+        Function f_owned{};
+        f_owned.name = "unreg_owned";
+        f_owned.slots = {Type::I32, st};
+        f_owned.code = {mk_instr(Op::Integer, 0), mk_instr(Op::MakeStruct, 1, {0}),
+                        mk_instr(Op::Drop, none, {1}), mk_instr(Op::Return)};
+
+        Function f_scalar{};
+        f_scalar.name = "unreg_scalar";
+        f_scalar.slots = {Type::I32};
+        f_scalar.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Drop, none, {0}), mk_instr(Op::Return)};
+
+        table.check("v5/unregistered-drop-rejected",
+                    "V5 rejects Op::Drop targeting a slot not in Function::owners",
+                    "V5|V5", rule_of([&] {
+                        Module c = m;
+                        c.entry = 0;
+                        c.functions.push_back(std::move(f_owned));
+                        return c;
+                    }()) + "|" + rule_of(single_fn_module(f_scalar)));
+    }
+
+    // 9. All 4 real lowering paths (default, debug, retain_destructors, repl_cell) verify clean.
+    {
+        const std::string got = attempt([&] {
+            const auto prog = salus::parse(
+                "module u_four_paths;\n"
+                "struct Res { tag: i32; ~Res() { trace::audit(\"drop\"); } }\n"
+                "fn bump(r: &mut i32) -> i32 { *r += 1; *r }\n"
+                "fn main() {\n"
+                "    let r = Res { tag: 1 };\n"
+                "    var xs = Vec::<i32>::new();\n"
+                "    xs.push(4);\n"
+                "    var x: i32 = 2;\n"
+                "    let y = bump(&mut x);\n"
+                "    let _m = 1.0.min(2.0);\n"
+                "    let _d = Duration::from_secs_f64(1.5, round: Nearest);\n"
+                "    let _s = 100.0[mg] as f64[g];\n"
+                "    let m1: i32[mg] = 1000[mg];\n"
+                "    let m2: i32[mg] = 1500[mg];\n"
+                "    let _c = m1.checked_convert::<i32[g]>();\n"
+                "    let _rc = m2.round_convert::<i32[g]>(RoundingMode::HalfEven);\n"
+                "    io::println(r.tag + xs[0] + y);\n"
+                "}\n");
+            salus::detail::Effects effects;
+            const auto analysis = salus::detail::analyze(prog, true, nullptr, &effects);
+            const Module m_def = lower(prog, false);
+            const Module m_dbg = lower(prog, true);
+            const Module m_ret = lower(prog, analysis, true, true);
+
+            salus::Statement repl_stmt = salus::parse_repl_cell("1 + 2");
+            repl_stmt.kind = salus::Statement::Kind::Tail;
+            salus::Function repl_cell{};
+            repl_cell.pos = repl_cell.result.pos = repl_stmt.pos;
+            repl_cell.name = "<repl>";
+            repl_cell.body.push_back(std::move(repl_stmt));
+            salus::detail::CellBindings staged;
+            const auto repl_analysis = salus::detail::analyze_repl_cell(prog, effects, repl_cell, staged);
+            const Module m_repl = lower_repl_cell(repl_cell, repl_analysis);
+
+            return rule_of(m_def) + "|" + rule_of(m_dbg) + "|" +
+                   rule_of(m_ret) + "|" + rule_of(m_repl);
+        });
+        table.check("lower/four-paths-zero-violations",
+                    "default, debug, retain_destructors, and repl_cell lowerings all pass mir::verify",
+                    "OK|OK|OK|OK", got);
+    }
+
+    // 9b. Used and unused generic struct destructors lower cleanly across all 4 paths (#608).
+    {
+        const std::string got = attempt([&] {
+            const auto prog = salus::parse(
+                "module u_generic_dtor_four_paths;\n"
+                "export struct UsedGuard<T> { export v: T; ~UsedGuard() { io::println(1); } }\n"
+                "export struct UnusedGuard<T> { export v: T; ~UnusedGuard() { io::println(2); } }\n"
+                "fn main() {\n"
+                "    let g = UsedGuard::<i32> { v: 7 };\n"
+                "    io::println(g.v);\n"
+                "}\n");
+            salus::detail::Effects effects;
+            const auto analysis = salus::detail::analyze(prog, true, nullptr, &effects);
+            const Module m_def = lower(prog, false);
+            const Module m_dbg = lower(prog, true);
+            const Module m_ret = lower(prog, analysis, true, true);
+
+            salus::Statement repl_stmt = salus::parse_repl_cell("{ let g = UnusedGuard::<i32> { v: 9 }; g.v }");
+            repl_stmt.kind = salus::Statement::Kind::Tail;
+            salus::Function repl_cell{};
+            repl_cell.pos = repl_cell.result.pos = repl_stmt.pos;
+            repl_cell.name = "<repl>";
+            repl_cell.body.push_back(std::move(repl_stmt));
+            salus::detail::CellBindings staged;
+            const auto repl_analysis = salus::detail::analyze_repl_cell(prog, effects, repl_cell, staged);
+            const Module m_repl = lower_repl_cell(repl_cell, repl_analysis);
+            const bool has_cell_dtor = std::ranges::any_of(m_repl.functions, [](const Function& fn) {
+                return fn.name == "~UnusedGuard::<i32>" && !fn.code.empty();
+            });
+
+            return rule_of(m_def) + "|" + rule_of(m_dbg) + "|" +
+                   rule_of(m_ret) + "|" + rule_of(m_repl) + "|" + (has_cell_dtor ? "dtor" : "missing");
+        });
+        table.check("lower/generic-struct-destructor-four-paths",
+                    "used and unused generic struct destructors pass mir::verify across all 4 lowering paths",
+                    "OK|OK|OK|OK|dtor", got);
+    }
+
+    // 9c. Phase 2C Box<T>, nested Vec<T>, and raw pointer / slice ops pass mir::verify and reject malformed IR (#591).
+    {
+        const std::string got = attempt([&] {
+            const auto prog = salus::parse(
+                "module u_phase2c_verify;\n"
+                "enum Tree { Leaf(i32), Node(Box<Tree>, Box<Tree>) }\n"
+                "fn main() {\n"
+                "    let t = Tree::Node(Box::new(Tree::Leaf(1)), Box::new(Tree::Leaf(2)));\n"
+                "    var vv = Vec::<Vec<i32>>::new();\n"
+                "    var row = Vec::<i32>::new();\n"
+                "    row.push(7);\n"
+                "    vv.push(row);\n"
+                "    var arr: [i32; 2] = [3, 4];\n"
+                "    let pc = ptr::from_ref(&arr[0]);\n"
+                "    let pm = ptr::from_mut(&mut arr[1]);\n"
+                "    let n = ptr::null::<i32>();\n"
+                "    #[safety(\"unit verify raw ptr ops\")]\n"
+                "    unsafe {\n"
+                "        *pm = *pc + 1;\n"
+                "        let len2: usize = 2;\n"
+                "        let s = slice::from_raw_parts(pc, len2);\n"
+                "        io::println(s[0] + vv[0][0]);\n"
+                "    }\n"
+                "    let _ = n.is_null();\n"
+                "    let _ = t;\n"
+                "}\n");
+            salus::detail::Effects effects;
+            const auto analysis = salus::detail::analyze(prog, true, nullptr, &effects);
+            const Module m_def = lower(prog, false);
+            const Module m_dbg = lower(prog, true);
+            const Module m_ret = lower(prog, analysis, true, true);
+
+            Function bad_null{};
+            bad_null.name = "bad_null";
+            bad_null.slots = {Type::I32};
+            bad_null.code = {mk_instr(Op::RawPtrNull, 0), mk_instr(Op::Return)};
+
+            Function bad_write{};
+            bad_write.name = "bad_write";
+            bad_write.slots = {Type::I32, Type::I32};
+            bad_write.code = {mk_instr(Op::Integer, 0), mk_instr(Op::Integer, 1),
+                              mk_instr(Op::RawPtrWrite, none, {0, 1}), mk_instr(Op::Return)};
+
+            Function bad_slice{};
+            bad_slice.name = "bad_slice";
+            bad_slice.slots = {Type::RawPtr, Type::I32, Type::Bool};
+            bad_slice.code = {mk_instr(Op::RawPtrNull, 0), mk_instr(Op::Integer, 1),
+                              mk_instr(Op::SliceFromRawParts, 2, {0, 1}), mk_instr(Op::Return)};
+
+            return rule_of(m_def) + "|" + rule_of(m_dbg) + "|" + rule_of(m_ret) + "|" +
+                   rule_of(single_fn_module(bad_null)) + "|" +
+                   rule_of(single_fn_module(bad_write)) + "|" +
+                   rule_of(single_fn_module(bad_slice));
+        });
+        table.check("lower/phase2c-box-vec-rawptr-verify",
+                    "Phase 2C Box<T>, nested Vec<T>, and RawPtr/SliceFromRawParts pass mir::verify and reject bad IR",
+                    "OK|OK|OK|V2|V2|V2", got);
+    }
+
+    // 9d. Phase 3 pinned Secret<T>, normalized PatientId, and cohort Phi aggregation ops pass mir::verify and reject bad IR (#592).
+    {
+        const std::string got = attempt([&] {
+            const auto prog = salus::parse(
+                "module u_phase3_verify;\n"
+                "fn main() {\n"
+                "    let s1 = Secret::new(\"alpha\");\n"
+                "    let s2 = Secret::new(\"alpha\");\n"
+                "    let _ = s1.ct_eq(&s2);\n"
+                "    let _ = s1.byte_len();\n"
+                "    let _ = s1.is_empty();\n"
+                "    let _ = s1.try_mlock();\n"
+                "    let p1 = PatientId::new(\"  MRN-7  \");\n"
+                "    let phi = Phi::new(\"MRN-7\");\n"
+                "    let p2 = PatientId::from_phi(&phi);\n"
+                "    let _ = p1.matches(&p2);\n"
+                "    let _ = p1.is_empty();\n"
+                "    let c = loinc!(\"2345-7\");\n"
+                "    let _ = c.as_str();\n"
+                "    let vals: [Phi<i32>; 2] = [Phi::new(10), Phi::new(20)];\n"
+                "    let _ = Phi::aggregate_count(&vals, 2);\n"
+                "    let _ = Phi::aggregate_sum_i32(&vals, 2);\n"
+                "}\n");
+            salus::detail::Effects effects;
+            const auto analysis = salus::detail::analyze(prog, true, nullptr, &effects);
+            const Module m_def = lower(prog, false);
+            const Module m_dbg = lower(prog, true);
+            const Module m_ret = lower(prog, analysis, true, true);
+
+            Function bad_secret{};
+            bad_secret.name = "bad_secret";
+            bad_secret.slots = {Type::I32, Type::I32};
+            bad_secret.code = {mk_instr(Op::Integer, 0), mk_instr(Op::SecretByteLen, 1, {0}), mk_instr(Op::Return)};
+
+            Function bad_pid{};
+            bad_pid.name = "bad_pid";
+            bad_pid.slots = {Type::I32, Type::Bool};
+            bad_pid.code = {mk_instr(Op::Integer, 0), mk_instr(Op::PatientIdIsEmpty, 1, {0}), mk_instr(Op::Return)};
+
+            return rule_of(m_def) + "|" + rule_of(m_dbg) + "|" + rule_of(m_ret) + "|" +
+                   rule_of(single_fn_module(bad_secret)) + "|" +
+                   rule_of(single_fn_module(bad_pid));
+        });
+        table.check("lower/phase3-secret-patientid-verify",
+                    "Phase 3 Secret<T>, PatientId, and cohort Phi ops pass mir::verify and reject bad IR",
+                    "OK|OK|OK|V2|V2", got);
+    }
+
+    // 10. Deterministic single-instruction mutation harness over lowered MIR modules.
+    {
+        const std::string got = attempt([&] {
+            const std::vector<std::string> corpus_sources = {
+                "module mut_owner;\n"
+                "struct Own { v: i32; ~Own() { trace::audit(\"o\"); } }\n"
+                "fn main() { let o = Own { v: 1 }; io::println(o.v); }\n",
+                "module mut_ctrl;\n"
+                "fn step(n: i32) -> i32 { if n > 0 { n + 1 } else { n + 2 } }\n"
+                "fn main() { var s: i32 = 0; for i in 0..3 { s = s + step(i); } io::println(s); }\n",
+                "module mut_ops;\n"
+                "struct Boxed { label: String; ~Boxed() { trace::audit(self.label); } }\n"
+                "fn main() {\n"
+                "    let b = Boxed { label: String::from(\"x\") };\n"
+                "    let _d = Duration::from_secs_f64(2.0, round: Nearest);\n"
+                "    let _m = 3.0.min(4.0);\n"
+                "    let a: i32 = 10;\n"
+                "    let c: i32 = a + 20;\n"
+                "    io::println(f\"{b.label} {c}\");\n"
+                "}\n",
+            };
+            std::size_t drop_total = 0, drop_v4 = 0;
+            std::size_t owner_total = 0, owner_v5 = 0;
+            std::size_t jump_total = 0, jump_v1 = 0;
+            std::size_t type_total = 0, type_v2 = 0;
+            std::size_t uninit_total = 0, uninit_v3 = 0;
+            std::size_t comp_total = 0, comp_caught = 0;
+
+            for (const std::string& src : corpus_sources) {
+                const Module base = lower(salus::parse(src));
+                for (Index fi = 0; fi < base.functions.size(); ++fi) {
+                    const Function& fn = base.functions[fi];
+                    for (Index pc = 0; pc < fn.code.size(); ++pc) {
+                        const Instruction& ins = fn.code[pc];
+                        if (ins.op == Op::Drop) {
+                            for (Index target_slot : ins.args) {
+                                ++owner_total;
+                                Module m = base;
+                                auto& owners = m.functions[fi].owners;
+                                owners.erase(std::remove(owners.begin(), owners.end(), target_slot), owners.end());
+                                if (rule_of(m) == "V5") ++owner_v5;
+                            }
+                            if (fn.name == "main") {
+                                ++drop_total;
+                                Module m = base;
+                                m.functions[fi].code[pc] = mk_instr(Op::Site, none, {}, none);
+                                if (rule_of(m) == "V4") ++drop_v4;
+                            }
+                        } else if (ins.op == Op::Jump) {
+                            ++jump_total;
+                            Module m = base;
+                            m.functions[fi].code[pc].target = m.functions[fi].code.size();
+                            if (rule_of(m) == "V1") ++jump_v1;
+                        } else if (ins.op == Op::Binary && !ins.args.empty()) {
+                            if (ins.text == "+") {
+                                ++comp_total;
+                                Module m = base;
+                                m.functions[fi].code[pc].text = "-";
+                                if (verify(m)) ++comp_caught;
+                            }
+                            if (fn.slots[ins.args[0]] == Type::I32) {
+                                ++type_total;
+                                Module mt = base;
+                                mt.functions[fi].slots[ins.args[0]] = Type::F32;
+                                if (rule_of(mt) == "V2") ++type_v2;
+
+                                ++uninit_total;
+                                Module mu = base;
+                                const Index fresh = mu.functions[fi].slots.size();
+                                mu.functions[fi].slots.push_back(Type::I32);
+                                mu.functions[fi].code[pc].args[0] = fresh;
+                                if (rule_of(mu) == "V3") ++uninit_v3;
+                            }
+                        } else if (ins.op == Op::Integer && fn.slots[ins.dst] == Type::I32) {
+                            ++comp_total;
+                            Module m = base;
+                            m.functions[fi].code[pc].integer += 1;
+                            if (verify(m)) ++comp_caught;
+                        }
+                    }
+                }
+            }
+            const bool mut_ok =
+                drop_v4 >= 2 && drop_total >= drop_v4 &&
+                owner_total > 0 && owner_v5 == owner_total &&
+                jump_total > 0 && jump_v1 == jump_total &&
+                type_total > 0 && type_v2 == type_total &&
+                uninit_total > 0 && uninit_v3 == uninit_total &&
+                comp_total > 0 && comp_caught == 0;
+            if (mut_ok) return std::string("true");
+            return "drop=" + std::to_string(drop_v4) + "/" + std::to_string(drop_total) +
+                   " owner=" + std::to_string(owner_v5) + "/" + std::to_string(owner_total) +
+                   " jump=" + std::to_string(jump_v1) + "/" + std::to_string(jump_total) +
+                   " type=" + std::to_string(type_v2) + "/" + std::to_string(type_total) +
+                   " uninit=" + std::to_string(uninit_v3) + "/" + std::to_string(uninit_total) +
+                   " comp=" + std::to_string(comp_caught) + "/" + std::to_string(comp_total);
+        });
+        table.check("mutation/single-instruction-harness",
+                    "Deterministic single mutations catch V1/V2/V3/V4/V5 while ignoring +/- and int constant flips",
+                    "true", got);
+    }
+
+    const auto entry_rule_of = [](auto&& fn) -> std::string {
+        try {
+            fn();
+            return "OK";
+        } catch (const VerificationFailure& failure) {
+            return failure.error.rule;
+        }
+    };
+
+    const Module unit_mod = lower(salus::parse(
+        "module u_entry_u;\n"
+        "fn helper(x: i32) { io::println(\"BAD\"); }\n"
+        "fn main() {}\n"));
+    const Module i32_mod = lower(salus::parse(
+        "module u_entry_i;\n"
+        "fn main() -> i32 { 0 }\n"));
+    const Module res_mod = lower(salus::parse(
+        "module u_entry_r;\n"
+        "struct S { x: i32; }\n"
+        "fn s_fn() -> S { S { x: 1 } }\n"
+        "fn main() -> Result<void> { Result::Ok(()) }\n"));
+
+    // 11. mir::run rejects invalid entry index, parameterized entry, and result_main mismatches before execution.
+    {
+        std::ostringstream out, audit;
+        const auto run_check = [&](Module m) {
+            return entry_rule_of([&] { (void)salus::mir::run(m, out, audit, nullptr, {}); });
+        };
+        Module m1 = unit_mod;
+        m1.entry = m1.functions.size();
+        Module m2 = unit_mod;
+        m2.entry = none;
+        Module m3 = unit_mod;
+        m3.entry = 0; // helper(x: i32)
+        Module m4 = unit_mod;
+        m4.result_main = true;
+        Module m5 = i32_mod;
+        m5.result_main = true;
+        Module m6 = res_mod;
+        m6.result_main = false;
+        Module m7 = res_mod;
+        m7.entry = 0; // s_fn() -> S
+        m7.result_main = true;
+
+        const std::string got = run_check(m1) + "|" + run_check(m2) + "|" + run_check(m3) + "|" +
+                                run_check(m4) + "|" + run_check(m5) + "|" + run_check(m6) + "|" +
+                                run_check(m7) + "|out=" + (out.str().empty() ? "empty" : out.str());
+        table.check("entry/mir-run-reject",
+                    "mir::run rejects out-of-range entry, param entry, and result_main mismatches prior to execution",
+                    "V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|out=empty", got);
+    }
+
+    // 12. mir::emit_llvm rejects the same entry/result_main violations before emitting IR.
+    {
+        std::ostringstream ir;
+        const auto emit_check = [&](Module m) {
+            return entry_rule_of([&] {
+                salus::mir::emit_llvm(m, "entry_test.sal", ir, false, salus::RunOptions{}, false);
+            });
+        };
+        Module m1 = unit_mod;
+        m1.entry = m1.functions.size();
+        Module m2 = unit_mod;
+        m2.entry = none;
+        Module m3 = unit_mod;
+        m3.entry = 0;
+        Module m4 = unit_mod;
+        m4.result_main = true;
+        Module m5 = i32_mod;
+        m5.result_main = true;
+        Module m6 = res_mod;
+        m6.result_main = false;
+        Module m7 = res_mod;
+        m7.entry = 0;
+        m7.result_main = true;
+
+        const std::string got = emit_check(m1) + "|" + emit_check(m2) + "|" + emit_check(m3) + "|" +
+                                emit_check(m4) + "|" + emit_check(m5) + "|" + emit_check(m6) + "|" +
+                                emit_check(m7) + "|ir=" + (ir.str().empty() ? "empty" : "nonempty");
+        table.check("entry/emit-llvm-reject",
+                    "emit_llvm rejects invalid entry index, param entry, and result_main mismatches prior to IR emission",
+                    "V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|ir=empty", got);
+    }
+
+    // 13. Breakpoint condition entry validation and live Machine::test_condition rejection.
+    {
+        const Module cond_mod = lower(salus::parse(
+            "module u_cond;\n"
+            "fn pred(x: i32) -> bool { io::println(\"COND\"); x > 0 }\n"
+            "fn ret_i32(x: i32) -> i32 { x }\n"
+            "fn main() {}\n"));
+        Module good_pred = cond_mod;
+        good_pred.entry = 0;
+        Module bad_oor = good_pred;
+        bad_oor.entry = bad_oor.functions.size();
+        Module bad_res_main = good_pred;
+        bad_res_main.result_main = true;
+        Module bad_non_bool = cond_mod;
+        bad_non_bool.entry = 1; // ret_i32
+
+        const auto cond_rule = [](const Module& m, std::size_t argc) -> std::string {
+            const auto err = verify_condition_entry(m, argc);
+            return err ? err->rule : "OK";
+        };
+
+        struct ProbeDebugger final : salus::mir::Debugger {
+            const DebugPredicate& pred;
+            explicit ProbeDebugger(const DebugPredicate& p) : pred(p) {}
+            std::uint64_t task_started() override { return 1; }
+            void task_finished(std::uint64_t) noexcept override {}
+            void site(const DebugSite&, const DebugStack&, const DebugEvaluate& evaluate) override {
+                (void)evaluate(pred);
+            }
+            void panic(const DebugSite&, const char*, bool, const DebugStack&) override {}
+            void data_change(const DebugSite&, std::int32_t, std::int32_t, std::int32_t, const DebugStack&) override {}
+        };
+
+        const Module dbg_prog = lower(salus::parse(
+            "module u_dbg_site;\n"
+            "fn main() {\n"
+            "    let x: i32 = 7;\n"
+            "    io::println(x);\n"
+            "}\n"), true);
+        std::ostringstream dbg_out, dbg_audit;
+        const auto run_pred = [&](DebugPredicate p) {
+            return entry_rule_of([&] {
+                ProbeDebugger dbg(p);
+                (void)salus::mir::run(dbg_prog, dbg_out, dbg_audit, nullptr, {}, &dbg);
+            });
+        };
+        const std::string got = cond_rule(good_pred, 1) + "|" + cond_rule(bad_oor, 1) + "|" +
+                                cond_rule(bad_res_main, 1) + "|" + cond_rule(good_pred, 2) + "|" +
+                                cond_rule(bad_non_bool, 1) + "|" +
+                                run_pred(DebugPredicate{good_pred, {0, 0}}) + "|" +
+                                run_pred(DebugPredicate{bad_non_bool, {0}}) + "|out=" +
+                                (dbg_out.str().empty() ? "empty" : dbg_out.str());
+        table.check("entry/condition-reject",
+                    "verify_condition_entry and Machine::test_condition reject invalid breakpoint predicates",
+                    "OK|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|out=empty", got);
+    }
+
+    // 14. emit_repl_llvm / verify_repl_entry rejects malformed REPL modules and cells.
+    {
+        Module empty_mod{};
+        Module res_cell = i32_mod;
+        res_cell.result_main = true;
+        Module oor_mod = i32_mod;
+        oor_mod.entry = oor_mod.functions.size();
+        Module f64_entry = lower(salus::parse(
+            "module u_repl_f64;\n"
+            "fn f() -> f64 { 1.0 }\n"
+            "fn main() {}\n"));
+        f64_entry.entry = 0;
+
+        std::ostringstream ir;
+        const auto repl_check = [&](const Module& m, bool cell) {
+            return entry_rule_of([&] { salus::mir::emit_repl_llvm(m, ir, false, cell); });
+        };
+        const std::string got = repl_check(empty_mod, true) + "|" + repl_check(res_cell, true) + "|" +
+                                repl_check(oor_mod, false) + "|" + repl_check(f64_entry, false) + "|ir=" +
+                                (ir.str().empty() ? "empty" : "nonempty");
+        table.check("entry/repl-reject",
+                    "emit_repl_llvm rejects empty cell modules, result_main cells, and bad REPL entries",
+                    "V_ENTRY|V_ENTRY|V_ENTRY|V_ENTRY|ir=empty", got);
+    }
+
+    // 15. ICE formatting includes rule, function, pc, source location, and message.
+    {
+        const VerificationFailure f{
+            VerificationError{"V1", 0, "main", 3, Position{12, 5, 0}, "Jump target out of range"},
+            {"demo.sal"},
+        };
+        const std::string msg1 = format_verification_failure(f);
+        const VerificationFailure f_no_pc{
+            VerificationError{"V_ENTRY", 1, "helper", none, Position{2, 1, 0}, "entry function must not take parameters"},
+            {"demo.sal"},
+        };
+        const std::string msg2 = format_verification_failure(f_no_pc, "override.sal");
+        const std::string want =
+            "salus: internal compiler error: MIR verification failed [V1] in fn 'main' (pc 3) at demo.sal:12:5: Jump target out of range|"
+            "salus: internal compiler error: MIR verification failed [V_ENTRY] in fn 'helper' at override.sal:2:1: entry function must not take parameters";
+        table.check("ice/format",
+                    "format_verification_failure emits single-line ICE with rule, function, and location",
+                    want, msg1 + "|" + msg2);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3033,6 +4768,11 @@ int main() {
     test_intrusive_arc_and_iterative_array_release();
     test_test_only_and_type_aliases();
     test_stage4_features();
+    test_type_expr_ast();
+    test_type_id_core();
+    test_struct_meta_and_spec_cache();
+    test_local_int_float_inference();
+    test_mir_verify();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

@@ -107,10 +107,17 @@ struct CellMetadata {
     }
     static bool keeps_marker(const Type& type, const StructInfo* marker) {
         const Type& leaf = leaf_type(type);
-        if (marker->coordinate_marker && (leaf.frame.marker == marker->coordinate_marker ||
-                                          leaf.target.marker == marker->coordinate_marker))
+        const auto marker_ptr = marker->coordinate_marker();
+        if (marker_ptr && (leaf.frame.marker == marker_ptr || leaf.target.marker == marker_ptr))
             return true;
         if (leaf.structure == marker) return true;
+        if (leaf.kind == Kind::FnPtr && leaf.fn_sig) {
+            if (keeps_marker(leaf.fn_sig->result, marker)) return true;
+            for (const auto& p : leaf.fn_sig->params) {
+                if (keeps_marker(p, marker)) return true;
+            }
+            return false;
+        }
         if (leaf.kind != Kind::Struct) return false;
         if (leaf.structure->type_argument) {
             for (const auto& arg : leaf.structure->all_type_arguments()) {
@@ -118,10 +125,11 @@ struct CellMetadata {
             }
             return false;
         }
-        if (leaf.structure->vector_element) return keeps_marker(*leaf.structure->vector_element, marker);
-        if (leaf.structure->tuple)
+        if (const Type* vec_elem = leaf.structure->vector_element()) return keeps_marker(*vec_elem, marker);
+        if (leaf.structure->is_tuple())
             return std::ranges::any_of(leaf.structure->fields, [&](const Type& field) { return keeps_marker(field, marker); });
-        if (leaf.structure->arc) return keeps_marker(leaf.structure->fields.front(), marker);
+        if (leaf.structure->is_arc() || leaf.structure->is_box())
+            return keeps_marker(leaf.structure->fields.front(), marker);
         if (is_option(leaf)) return keeps_marker(option_payload(*leaf.structure), marker);
         if (!is_checked_result(leaf)) return false;
         return keeps_marker(result_success_type(*leaf.structure), marker) ||
@@ -152,6 +160,7 @@ struct CellMetadata {
         collect_expired(analysis.explicit_results);
         collect_expired(analysis.options);
         collect_expired(analysis.arcs);
+        collect_expired(analysis.boxes);
         collect_expired(analysis.tuples);
         collect_expired(analysis.vectors);
         for (const auto& [_, instances] : analysis.structure_instances)
@@ -166,6 +175,7 @@ struct CellMetadata {
         std::erase_if(analysis.explicit_results, is_expired);
         std::erase_if(analysis.options, is_expired);
         std::erase_if(analysis.arcs, is_expired);
+        std::erase_if(analysis.boxes, is_expired);
         std::erase_if(analysis.tuples, is_expired);
         std::erase_if(analysis.vectors, is_expired);
         for (auto& [_, instances] : analysis.structure_instances)
@@ -180,60 +190,26 @@ struct CellMetadata {
 
 namespace {
 
-std::string_view trim_safety_ws(std::string_view raw) {
-    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '\r' || raw.front() == '\n'))
-        raw.remove_prefix(1);
-    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '\r' || raw.back() == '\n'))
-        raw.remove_suffix(1);
-    return raw;
-}
-
-std::vector<std::string_view> split_top_level_types(std::string_view body) {
-    std::vector<std::string_view> parts;
-    int depth = 0;
-    std::size_t start = 0;
-    for (std::size_t i = 0; i < body.size(); ++i) {
-        const char c = body[i];
-        if (c == '<' || c == '(' || c == '[') ++depth;
-        else if ((c == '>' || c == ')' || c == ']') && depth > 0) --depth;
-        else if (c == ',' && depth == 0) {
-            parts.push_back(body.substr(start, i - start));
-            start = i + 1;
-        }
-    }
-    if (start <= body.size()) parts.push_back(body.substr(start));
-    return parts;
-}
-
-bool is_bare_float_type(std::string_view raw) {
-    raw = trim_safety_ws(raw);
-    if (raw.empty()) return false;
-    if (raw.starts_with("&mut ")) return is_bare_float_type(raw.substr(5));
-    if (raw.front() == '&') return is_bare_float_type(raw.substr(1));
-    if (raw.back() == '?') return is_bare_float_type(raw.substr(0, raw.size() - 1));
-    if (raw == "f64" || raw == "f32") return true;
-    // Unit-qualified floats (f64[mg], f32[mL/h]) are explicit physical quantities, not bare floats.
-    if ((raw.starts_with("f64[") || raw.starts_with("f32[")) && raw.back() == ']' &&
-        raw.find(';') == std::string_view::npos) {
+bool is_bare_float_type(const TypeExpr& type) {
+    switch (type.kind) {
+    case TypeExpr::Kind::Empty:
+    case TypeExpr::Kind::Unit:
+    case TypeExpr::Kind::Quantity:
         return false;
-    }
-    if (raw.front() == '[' && raw.back() == ']') {
-        const std::string_view inner = raw.substr(1, raw.size() - 2);
-        const auto semi = inner.find(';');
-        return is_bare_float_type(semi == std::string_view::npos ? inner : inner.substr(0, semi));
-    }
-    if (raw.front() == '(' && raw.back() == ')') {
-        for (const auto part : split_top_level_types(raw.substr(1, raw.size() - 2))) {
-            if (is_bare_float_type(part)) return true;
-        }
-        return false;
-    }
-    const auto lt = raw.find('<');
-    if (lt != std::string_view::npos && raw.back() == '>') {
-        const std::string_view inner = raw.substr(lt + 1, raw.size() - lt - 2);
-        for (const auto part : split_top_level_types(inner)) {
-            if (is_bare_float_type(part)) return true;
-        }
+    case TypeExpr::Kind::Named:
+        return type.base == "f64" || type.base == "f32";
+    case TypeExpr::Kind::Ref:
+    case TypeExpr::Kind::Slice:
+    case TypeExpr::Kind::RawPtr:
+    case TypeExpr::Kind::Optional:
+    case TypeExpr::Kind::Array:
+        return type.inner && is_bare_float_type(*type.inner);
+    case TypeExpr::Kind::Tuple:
+    case TypeExpr::Kind::Generic:
+        return std::ranges::any_of(type.args, [](const TypeExpr& a) { return is_bare_float_type(a); });
+    case TypeExpr::Kind::FnPtr:
+        return (type.inner && is_bare_float_type(*type.inner)) ||
+               std::ranges::any_of(type.args, [](const TypeExpr& a) { return is_bare_float_type(a); });
     }
     return false;
 }
@@ -242,9 +218,16 @@ bool contains_bare_float(const detail::Type& t, std::unordered_set<const detail:
     if (t.kind == Kind::RangeValue) return false;
     if ((t.kind == Kind::Number || t.kind == Kind::Float32) && !t.quantity) return true;
     if (t.element && contains_bare_float(*t.element, seen)) return true;
+    if (t.kind == Kind::FnPtr && t.fn_sig) {
+        if (contains_bare_float(t.fn_sig->result, seen)) return true;
+        for (const auto& p : t.fn_sig->params) {
+            if (contains_bare_float(p, seen)) return true;
+        }
+        return false;
+    }
     if (t.kind != Kind::Struct || !t.structure) return false;
     if (!seen.insert(t.structure).second) return false;
-    if (t.structure->vector_element && contains_bare_float(*t.structure->vector_element, seen)) return true;
+    if (const Type* vec_elem = t.structure->vector_element(); vec_elem && contains_bare_float(*vec_elem, seen)) return true;
     for (const auto& f : t.structure->fields) {
         if (contains_bare_float(f, seen)) return true;
     }
@@ -270,7 +253,7 @@ bool contains_heap_clone_type(const detail::Type& t, std::unordered_set<const de
     if (t.kind != Kind::Struct || !t.structure) return false;
     if (!seen.insert(t.structure).second) return false;
     const auto* s = t.structure;
-    if (s->vector_element || s->arc || s->sync_kind != StructInfo::SyncKind::None) return true;
+    if (s->is_vector() || s->is_arc() || s->is_box() || s->is_sync()) return true;
     for (const auto& f : s->fields) {
         if (contains_heap_clone_type(f, seen)) return true;
     }
@@ -287,19 +270,25 @@ bool contains_heap_clone_type(const detail::Type& t) {
     return contains_heap_clone_type(t, seen);
 }
 
-bool is_dynamic_alloc_call(std::string_view path) {
+bool is_dynamic_alloc_call(const Expr& e) {
+    if (e.path_generic) {
+        const auto& pg = *e.path_generic;
+        return (pg.base == "Vec" && pg.rest == "::new") ||
+               (pg.base == "Arc" && (pg.rest == "::new" || pg.rest == "::clone")) ||
+               (pg.base == "Box" && (pg.rest == "::new" || pg.rest == "::clone")) ||
+               (pg.base == "Mutex" && pg.rest == "::new") ||
+               (pg.base == "RwLock" && pg.rest == "::new");
+    }
+    const std::string_view path = e.text;
     return path == "String::from" ||
            path == "bytes::new" || path == "bytes::from_text" || path == "bytes::push" ||
            path == "bytes::to_text" || path == "map::new" || path == "map::keys" ||
            path == "text::replace" || path == "text::trim" || path == "text::slice" ||
-           path == "text::field" || path == "json::get_str" || path == "json::escape" ||
-           path == "json::get_num_str" || path == "io::read_line" ||
-           (path.starts_with("Vec::<") && path.ends_with(">::new")) ||
-           (path.starts_with("Arc::<") && path.ends_with(">::new")) ||
-           (path.starts_with("Arc::<") && path.ends_with(">::clone")) ||
-           (path.starts_with("Mutex::<") && path.ends_with(">::new")) ||
-           (path.starts_with("RwLock::<") && path.ends_with(">::new")) ||
+           path == "text::field" || path == "json::parse" || path == "json::get_str" ||
+           path == "json::escape" || path == "json::get_num_str" || path == "io::read_line" ||
            path == "Vec::new" || path == "Arc::new" || path == "Arc::clone" ||
+           path == "Box::new" || path == "Box::clone" ||
+           path == "Secret::new" ||
            path == "Mutex::new" || path == "RwLock::new";
 }
 
@@ -312,6 +301,8 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
             case Builtin::ReadLine:
             case Builtin::VecNew:
             case Builtin::ArcNew:
+            case Builtin::BoxNew:
+            case Builtin::SecretNew:
             case Builtin::MutexNew:
             case Builtin::RwLockNew:
             case Builtin::TextField:
@@ -326,7 +317,7 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
             }
             if (info.method == Method::VecPush || info.method == Method::VecMap ||
                 info.method == Method::VecFilter || info.method == Method::VecClone ||
-                info.method == Method::ArcClone)
+                info.method == Method::ArcClone || info.method == Method::BoxClone)
                 return true;
             if ((info.method == Method::OptionClone || info.method == Method::PhiClone) &&
                 contains_heap_clone_type(info.type))
@@ -339,8 +330,12 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
                 }
             }
         }
+        if (e.kind == Expr::Kind::Call) {
+            const auto it = analysis->exprs.find(&e);
+            if (it != analysis->exprs.end() && it->second.callee) return false;
+        }
     }
-    return e.kind == Expr::Kind::Call && is_dynamic_alloc_call(e.text);
+    return e.kind == Expr::Kind::Call && is_dynamic_alloc_call(e);
 }
 
 bool is_task_concurrency_expr(const Expr& e, const detail::Analysis* analysis) {
@@ -488,6 +483,7 @@ public:
         for (const auto& [_, e] : analysis.explicit_results) push_struct(&e.info);
         for (const auto& [_, e] : analysis.options) push_struct(&e.info);
         for (const auto& [_, e] : analysis.arcs) push_struct(&e.info);
+        for (const auto& [_, e] : analysis.boxes) push_struct(&e.info);
         for (const auto& [_, e] : analysis.mutexes) push_struct(&e.info);
         for (const auto& [_, e] : analysis.mutex_guards) push_struct(&e.info);
         for (const auto& [_, e] : analysis.rwlocks) push_struct(&e.info);
@@ -533,8 +529,8 @@ public:
                 for (const auto& v : t.structure->variants) {
                     for (const auto& f : v.fields) self(self, f, changed);
                 }
-                if (t.structure->vector_element) self(self, *t.structure->vector_element, changed);
-                if (t.structure->sync_payload) self(self, *t.structure->sync_payload, changed);
+                if (const Type* vec_elem = t.structure->vector_element()) self(self, *vec_elem, changed);
+                if (const Type* sp = t.structure->sync_payload()) self(self, *sp, changed);
                 struct_visiting_.erase(t.structure);
             }
         };
@@ -545,19 +541,19 @@ public:
             for (const detail::StructInfo* s : all_structs) {
                 if (!classify_struct(s).boxed) continue;
                 for (const auto& f : s->fields) check_cell_limit(f, changed);
-                if (s->vector_element) check_cell_limit(*s->vector_element, changed);
-                if (s->sync_payload) check_cell_limit(*s->sync_payload, changed);
+                if (const Type* vec_elem = s->vector_element()) check_cell_limit(*vec_elem, changed);
+                if (const Type* sp = s->sync_payload()) check_cell_limit(*sp, changed);
                 for (const auto& v : s->variants) {
                     for (const auto& f : v.fields) check_cell_limit(f, changed);
                 }
             }
             for (const detail::StructInfo* s : all_structs) {
                 for (const auto& f : s->fields) walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, f, changed);
-                if (s->vector_element) {
-                    walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, *s->vector_element, changed);
+                if (const Type* vec_elem = s->vector_element()) {
+                    walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, *vec_elem, changed);
                 }
-                if (s->sync_payload) {
-                    walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, *s->sync_payload, changed);
+                if (const Type* sp = s->sync_payload()) {
+                    walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, *sp, changed);
                 }
                 for (const auto& v : s->variants) {
                     for (const auto& f : v.fields) walk_boxed_arrays_in_type(walk_boxed_arrays_in_type, f, changed);
@@ -643,8 +639,9 @@ private:
         case Kind::Int64:
         case Kind::UInt64:
         case Kind::Number:
-        case Kind::CellRef:
         case Kind::RawPtr:
+        case Kind::Ref:
+        case Kind::FnPtr:
             return {false, 8, 8};
         case Kind::Slice:
             return {false, 16, 8};
@@ -659,11 +656,13 @@ private:
         case Kind::Phi:
             if (raw.element) return classify(*raw.element, false);
             return {false, 8, 8};
+        case Kind::Secret:
+            return {true, 0, 1};
         case Kind::Cell:
             if (raw.element) return classify(*raw.element, false);
             return {false, 4, 4};
         case Kind::RangeValue:
-            if (raw.structure && raw.structure->bounded_range) {
+            if (raw.structure && raw.structure->bounded_range()) {
                 return classify_leaf_kind(detail::scalar_storage_kind(raw), raw);
             }
             return {true, 0, 1};
@@ -672,6 +671,9 @@ private:
             return {false, 24, 8};
         case Kind::Affine:
             return {false, 1, 1};
+        case Kind::IntVar:
+        case Kind::FloatVar:
+            return {false, 8, 8};
         default:
             return {true, 0, 1};
         }
@@ -682,9 +684,7 @@ private:
         if (const auto it = cache_.find(s); it != cache_.end()) return it->second;
         if (!visiting_.insert(s).second) return {true, 0, 1};
         Layout res{true, 0, 1};
-        if (!(s->vector_element || s->arc ||
-              s->sync_kind != StructInfo::SyncKind::None ||
-              s->owned_future != nullptr)) {
+        if (!(s->is_vector() || s->is_arc() || s->is_box() || s->is_sync() || s->owned_future() != nullptr)) {
             if (s->variants.empty()) {
                 if (s->fields.empty()) {
                     res = {false, 1, 1};
@@ -801,9 +801,9 @@ bool is_runtime_owned_array(const detail::Type& type) {
 }
 
 bool contains_boxed_option_clone(StaticClassCBoxClassifier& classifier, const detail::Type& t) {
-    const detail::Type* cur = &t;
+    const detail::Type* cur = &t.referent();
     while (cur->kind == Kind::Phi && cur->element) cur = cur->element.get();
-    return cur->kind == Kind::Struct && cur->structure && cur->structure->optional &&
+    return cur->kind == Kind::Struct && cur->structure && cur->structure->is_option() &&
            classifier.is_boxed(*cur);
 }
 
@@ -1022,18 +1022,22 @@ InitCloneHit find_init_element_clone_callee(const detail::Type& type,
                                             const OriginFn& origin_of,
                                             std::unordered_set<const detail::StructInfo*>& seen,
                                             bool in_implicit_loop = false) {
-    if (type.kind == Kind::Phi && type.element) {
-        return find_init_element_clone_callee(*type.element, analysis, origin_of, seen, in_implicit_loop);
+    const detail::Type& base = type.referent();
+    if (base.kind == Kind::Phi && base.element) {
+        return find_init_element_clone_callee(*base.element, analysis, origin_of, seen, in_implicit_loop);
     }
-    if (type.kind != Kind::Struct || !type.structure) return {};
-    const auto* s = type.structure;
+    if (base.kind != Kind::Struct || !base.structure) return {};
+    const auto* s = base.structure;
     if (!seen.insert(s).second) return {};
-    if (s->vector_element) {
-        return find_init_element_clone_callee(*s->vector_element, analysis, origin_of, seen, true);
+    if (const Type* vec_elem = s->vector_element()) {
+        return find_init_element_clone_callee(*vec_elem, analysis, origin_of, seen, true);
     }
-    if (s->optional && !s->variants.empty() && !s->variants.front().fields.empty()) {
+    if (s->is_option() && !s->variants.empty() && !s->variants.front().fields.empty()) {
         return find_init_element_clone_callee(
             s->variants.front().fields.front(), analysis, origin_of, seen, in_implicit_loop);
+    }
+    if (s->is_box() && !s->fields.empty()) {
+        return find_init_element_clone_callee(s->fields.front(), analysis, origin_of, seen, in_implicit_loop);
     }
     if (const auto cit = analysis.element_clone_methods.find(s);
         cit != analysis.element_clone_methods.end()) {
@@ -1102,16 +1106,26 @@ void enforce_expr_and_stmt_safety_class(
                         "dynamic allocation (`" + (e.text.empty() ? std::string("alloc") : e.text) +
                             "`) is only permitted inside #[init] functions in IEC 62304 Class C [CL-13]"};
                 }
-                if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method) {
+                if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method || e.kind == Expr::Kind::Name) {
                     const Function* resolved_callee = nullptr;
                     bool init_clone_in_loop = false;
                     if (analysis) {
                         if (const auto it = analysis->exprs.find(&e); it != analysis->exprs.end()) {
                             resolved_callee = origin_of(it->second.callee);
-                            if (!resolved_callee &&
-                                (it->second.method == Method::PhiClone ||
-                                 it->second.method == Method::OptionClone ||
-                                 it->second.method == Method::VecClone)) {
+                            if (e.kind == Expr::Kind::Name) {
+                                if (resolved_callee && resolved_callee->is_init &&
+                                    it->second.type.kind == Kind::FnPtr) {
+                                    throw Diagnostic{
+                                        e.pos, "E_PROFILE",
+                                        "taking a function pointer to #[init] function `" + resolved_callee->name +
+                                            "` is forbidden in IEC 62304 Class C [CL-13]"};
+                                }
+                                resolved_callee = nullptr;
+                            } else if (!resolved_callee &&
+                                       (it->second.method == Method::PhiClone ||
+                                        it->second.method == Method::OptionClone ||
+                                        it->second.method == Method::VecClone ||
+                                        it->second.method == Method::BoxClone)) {
                                 std::unordered_set<const detail::StructInfo*> seen;
                                 const InitCloneHit hit =
                                     find_init_element_clone_callee(it->second.type, *analysis, origin_of, seen);
@@ -1121,8 +1135,9 @@ void enforce_expr_and_stmt_safety_class(
                         }
                     }
                     const bool target_is_init =
-                        (resolved_callee && resolved_callee->is_init) ||
-                        (!resolved_callee && e.kind == Expr::Kind::Call && init_fns.contains(e.text));
+                        e.kind != Expr::Kind::Name &&
+                        ((resolved_callee && resolved_callee->is_init) ||
+                         (!resolved_callee && e.kind == Expr::Kind::Call && init_fns.contains(e.text)));
                     if (target_is_init) {
                         const std::string& callee_label = resolved_callee ? resolved_callee->name : e.text;
                         if (in_loop || init_clone_in_loop) {
@@ -1293,7 +1308,7 @@ void enforce_function_safety_class(
             for (std::size_t i = 0; i < fn.params.size(); ++i) {
                 const auto& p = fn.params[i];
                 const bool bad_analyzed = sig && i < sig->params.size() && contains_bare_float(sig->params[i]);
-                const bool bad_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(p.type.name);
+                const bool bad_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(p.type);
                 if (bad_analyzed || bad_syntax) {
                     throw Diagnostic{
                         p.type.pos, "E_PROFILE",
@@ -1302,7 +1317,7 @@ void enforce_function_safety_class(
                 }
             }
             const bool bad_ret_analyzed = sig && contains_bare_float(sig->result);
-            const bool bad_ret_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(fn.result.name);
+            const bool bad_ret_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(fn.result);
             if (bad_ret_analyzed || bad_ret_syntax) {
                 throw Diagnostic{
                     fn.result.pos, "E_PROFILE",
@@ -1456,6 +1471,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     CellMetadata metadata{s.analysis, cell, s.bindings, s.module_markers};
     const std::size_t prev_closures = s.analysis.closures.size();
     const std::size_t prev_instances = s.analysis.method_instances.size();
+    const std::size_t prev_types = s.analysis.types.size();
     const std::size_t prev_local_functions = s.analysis.local_functions.size();
     const std::size_t prev_impl_assoc_bindings = s.analysis.impl_assoc_bindings.size();
     const bool prev_live_io = s.analysis.live_io;
@@ -1474,6 +1490,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     snapshot_table(s.analysis.explicit_results);
     snapshot_table(s.analysis.options);
     snapshot_table(s.analysis.arcs);
+    snapshot_table(s.analysis.boxes);
     snapshot_table(s.analysis.mutexes);
     snapshot_table(s.analysis.mutex_guards);
     snapshot_table(s.analysis.rwlocks);
@@ -1497,6 +1514,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
         const Statement& cell;
         std::size_t prev_closures;
         std::size_t prev_instances;
+        std::size_t prev_types;
         std::size_t prev_local_functions;
         std::size_t prev_impl_assoc_bindings;
         bool prev_live_io;
@@ -1512,6 +1530,12 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
             if (committed) return;
             for (std::size_t i = prev_instances; i < analysis.method_instances.size(); ++i) {
                 if (const auto& inst = analysis.method_instances[i]) {
+                    analysis.method_instance_cache.erase(detail::MethodSpecKey{inst->origin, inst->key});
+                    if (const auto cit = analysis.method_instance_counts.find(inst->origin);
+                        cit != analysis.method_instance_counts.end()) {
+                        if (cit->second <= 1) analysis.method_instance_counts.erase(cit);
+                        else --cit->second;
+                    }
                     checker.forget_function(inst->body);
                     metadata.erase_function(inst->body);
                     analysis.concept_impl_methods.erase(&inst->body);
@@ -1535,6 +1559,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
             erase_new_layouts(analysis.explicit_results);
             erase_new_layouts(analysis.options);
             erase_new_layouts(analysis.arcs);
+            erase_new_layouts(analysis.boxes);
             erase_new_layouts(analysis.mutexes);
             erase_new_layouts(analysis.mutex_guards);
             erase_new_layouts(analysis.rwlocks);
@@ -1560,11 +1585,12 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
             analysis.concept_impls = prev_concept_impls;
             analysis.element_clone_methods = prev_element_clone_methods;
             analysis.method_instances.resize(prev_instances);
+            analysis.types.truncate(prev_types);
             analysis.closures.resize(prev_closures);
             analysis.local_functions.resize(prev_local_functions);
             analysis.impl_assoc_bindings.resize(prev_impl_assoc_bindings);
         }
-    } rollback{s.analysis, s.checker, metadata, cell, prev_closures, prev_instances, prev_local_functions,
+    } rollback{s.analysis, s.checker, metadata, cell, prev_closures, prev_instances, prev_types, prev_local_functions,
                prev_impl_assoc_bindings, prev_live_io, prev_effectful_functions, prev_impl_methods,
                prev_concept_impls, prev_element_clone_methods, saved_structs, pre_existing_inferred, committed};
     const char eff = safety_class_of_pos(s.module, cell.pos, std::nullopt);
@@ -1574,6 +1600,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     auto moves = check_cell_moves(cell, s.bindings.moves, s.checker.move_queries());
     detail::enforce_repl_cell_safety_class(s.module, s.analysis, cell, &s.checker.callers(), nullptr, prev_closures,
                                            prev_instances);
+    if (!type_only) detail::check_ast_repl_cell_supported(s.analysis, cell);
     committed = true;
     if (type_only) return type_text(type);
 
@@ -1642,7 +1669,7 @@ detail::FunctionSet detail::reaching_callers(const Callers& callers, const Funct
 }
 
 detail::BuiltinEnum::BuiltinEnum(std::string name, std::vector<std::pair<std::string, std::vector<Type>>> members,
-                                 StructInfo::ResultKind result_kind) {
+                                 std::optional<ResultMeta::Mode> result_mode) {
     decl.name = std::move(name);
     decl.exported = true;
     auto& variants = decl.variants.emplace();
@@ -1663,7 +1690,7 @@ detail::BuiltinEnum::BuiltinEnum(std::string name, std::vector<std::pair<std::st
     }
     info.decl = &decl;
     info.state = StructInfo::State::Ready;
-    info.result_kind = result_kind;
+    if (result_mode) info.meta = ResultMeta{*result_mode};
 }
 
 detail::Type detail::checked_error_type() {
@@ -1683,24 +1710,27 @@ detail::Type detail::lock_error_type() {
 }
 
 detail::Type detail::checked_result_type(bool has_byte) {
-    static const BuiltinEnum unit("Result<void>", {{"Ok", {}}, {"Err", {checked_error_type()}}}, StructInfo::ResultKind::Concrete);
+    static const BuiltinEnum unit("Result<void>", {{"Ok", {}}, {"Err", {checked_error_type()}}}, ResultMeta::Mode::Concrete);
     static const BuiltinEnum byte("Result<u8>", {{"Ok", {simple_type(Kind::UInt8)}}, {"Err", {checked_error_type()}}},
-                                  StructInfo::ResultKind::Concrete);
+                                  ResultMeta::Mode::Concrete);
     return struct_type(has_byte ? byte.info : unit.info);
 }
 
 bool detail::is_checked_result(const Type& type) {
-    return type.kind == Kind::Struct && type.structure->result_kind != StructInfo::ResultKind::None;
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure->is_result();
 }
 
 bool detail::is_option(const Type& type) {
-    return type.kind == Kind::Struct && type.structure->optional;
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure->is_option();
 }
 
 bool detail::is_unit_enum(const Type& type) {
-    return type.kind == Kind::Struct && !type.structure->variants.empty() &&
-        !is_option(type) && !is_checked_result(type) &&
-        std::ranges::all_of(type.structure->variants, [](const VariantInfo& v) { return v.fields.empty(); });
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && !r.structure->variants.empty() &&
+        !is_option(r) && !is_checked_result(r) &&
+        std::ranges::all_of(r.structure->variants, [](const VariantInfo& v) { return v.fields.empty(); });
 }
 
 const detail::Type& detail::option_payload(const StructInfo& option) {
@@ -1708,12 +1738,14 @@ const detail::Type& detail::option_payload(const StructInfo& option) {
 }
 
 bool detail::is_unit_result(const Type& type) {
-    return is_checked_result(type) && type.structure->result_kind == StructInfo::ResultKind::Concrete &&
-        type.structure->variants.front().fields.empty();
+    const Type& r = type.referent();
+    return is_checked_result(r) && r.structure->is_concrete_result() &&
+        r.structure->variants.front().fields.empty();
 }
 
 bool detail::is_main_result(const Type& type) {
-    return type.kind == Kind::Struct && type.structure == checked_result_type(false).structure;
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure == checked_result_type(false).structure;
 }
 
 const detail::Type& detail::result_success_type(const StructInfo& result) {
@@ -1844,7 +1876,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
     for (const auto& st : program.structures) {
         if (safety_class_of(st.pos) == 'C' && st.exported && !st.is_test_only) {
             for (const auto& fld : st.fields) {
-                if (is_bare_float_type(fld.type.name)) {
+                if (is_bare_float_type(fld.type)) {
                     throw Diagnostic{
                         fld.type.pos, "E_PROFILE",
                         "bare `" + fld.type.name +
@@ -1854,7 +1886,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
             if (st.variants) {
                 for (const auto& var : *st.variants) {
                     for (const auto& fld : var.fields) {
-                        if (is_bare_float_type(fld.type.name)) {
+                        if (is_bare_float_type(fld.type)) {
                             throw Diagnostic{
                                 fld.type.pos, "E_PROFILE",
                                 "bare `" + fld.type.name +
@@ -2023,6 +2055,36 @@ bool detail::is_protected_type(const Type& type) {
 }
 
 std::string detail::type_identity(const Type& type) {
+    if (type.kind == Kind::IntVar || type.kind == Kind::FloatVar) {
+        std::string id = std::string(type.kind == Kind::IntVar ? "int_var#" : "float_var#") +
+            std::to_string(type.infer_var);
+        if (type.quantity) id += "[" + unit_text(type.unit) + "]";
+        return id;
+    }
+    if (type.kind == Kind::Phi && type.element) {
+        return "Phi<" + type_identity(*type.element) + ">";
+    }
+    if (type.kind == Kind::Secret) {
+        return "Secret<" + type_identity(secret_inner(type)) + ">";
+    }
+    if (type.kind == Kind::Ref) {
+        if (type.is_str_ref()) return "str";
+        if (type.is_cell_ref()) {
+            return "&Cell<" + (type.referent().element ? type_identity(*type.referent().element) : std::string("i32")) + ">";
+        }
+        if (type.element && type.element->kind == Kind::Closure) return type_identity(*type.element);
+        return std::string(type.is_mut() ? "&mut " : "&") +
+            (type.element ? type_identity(*type.element) : std::string("void"));
+    }
+    if (type.kind == Kind::FnPtr && type.fn_sig) {
+        std::string out = "fn(";
+        for (std::size_t i = 0; i < type.fn_sig->params.size(); ++i) {
+            if (i) out += ",";
+            out += type_identity(type.fn_sig->params[i]);
+        }
+        out += ")->" + type_identity(type.fn_sig->result);
+        return out;
+    }
     if (type.kind == Kind::Closure) {
         const auto& fn = type.closure->body;
         return std::to_string(fn.pos.file) + ":" + fn.name;
@@ -2043,31 +2105,32 @@ std::string detail::type_identity(const Type& type) {
         if (&structure == checked_error_type().structure) return "builtin:Error";
         if (&structure == parse_error_type().structure) return "builtin:ParseError";
         if (&structure == lock_error_type().structure) return "builtin:LockError";
-        if (structure.owned_future) {
-            const auto& closure = *structure.owned_future;
+        if (const ClosureInfo* owned_future = structure.owned_future()) {
+            const auto& closure = *owned_future;
             std::string identity = "future:" + scoped_name(structure.decl->pos.file, structure.decl->name) + "(";
             for (std::size_t i = 0; i < structure.fields.size(); ++i)
                 identity += closure.captures[i].name + ":" + type_identity(structure.fields[i]) + ",";
             return identity + ")->" + type_identity(closure.future_result);
         }
-        if (structure.tuple) {
+        if (structure.is_tuple()) {
             std::string identity = "(";
             for (const auto& field : structure.fields) identity += type_identity(field) + ",";
             return identity + ")";
         }
-        if (structure.vector_element) return "Vec<" + type_identity(*structure.vector_element) + ">";
-        if (structure.arc) return "Arc<" + type_identity(structure.fields.front()) + ">";
-        if (structure.sync_kind == StructInfo::SyncKind::Mutex)
-            return "Mutex<" + type_identity(*structure.sync_payload) + ">";
-        if (structure.sync_kind == StructInfo::SyncKind::MutexGuard)
-            return "MutexGuard<" + type_identity(*structure.sync_payload) + ">";
-        if (structure.sync_kind == StructInfo::SyncKind::RwLock)
-            return "RwLock<" + type_identity(*structure.sync_payload) + ">";
-        if (structure.sync_kind == StructInfo::SyncKind::RwLockReadGuard)
-            return "RwLockReadGuard<" + type_identity(*structure.sync_payload) + ">";
-        if (structure.sync_kind == StructInfo::SyncKind::RwLockWriteGuard)
-            return "RwLockWriteGuard<" + type_identity(*structure.sync_payload) + ">";
-        if (structure.coordinate_marker) return "struct:" + structure.coordinate_marker->qualified_name;
+        if (const Type* vec_elem = structure.vector_element()) return "Vec<" + type_identity(*vec_elem) + ">";
+        if (structure.is_arc()) return "Arc<" + type_identity(structure.fields.front()) + ">";
+        if (structure.is_box()) return "Box<" + type_identity(structure.fields.front()) + ">";
+        if (structure.sync_kind() == SyncKind::Mutex)
+            return "Mutex<" + type_identity(*structure.sync_payload()) + ">";
+        if (structure.sync_kind() == SyncKind::MutexGuard)
+            return "MutexGuard<" + type_identity(*structure.sync_payload()) + ">";
+        if (structure.sync_kind() == SyncKind::RwLock)
+            return "RwLock<" + type_identity(*structure.sync_payload()) + ">";
+        if (structure.sync_kind() == SyncKind::RwLockReadGuard)
+            return "RwLockReadGuard<" + type_identity(*structure.sync_payload()) + ">";
+        if (structure.sync_kind() == SyncKind::RwLockWriteGuard)
+            return "RwLockWriteGuard<" + type_identity(*structure.sync_payload()) + ">";
+        if (const auto* marker = structure.coordinate_marker_ptr()) return "struct:" + marker->qualified_name;
         const auto nominal = "nominal:" + scoped_name(structure.decl->pos.file, structure.decl->name);
         if (!structure.type_argument) return nominal;
         std::string out = nominal + "<";
@@ -2082,17 +2145,15 @@ std::string detail::type_identity(const Type& type) {
     if (type.kind == Kind::Point && type.frame.marker)
         return "Point3<" + type.frame.marker->qualified_name + ">";
     if (type.kind == Kind::RawPtr)
-        return std::string(type.mutable_ptr ? "*mut " : "*const ") +
+        return std::string(type.is_mutable_ptr() ? "*mut " : "*const ") +
             (type.element ? type_identity(*type.element) : std::string("void"));
     if (type.kind == Kind::Slice)
-        return std::string(type.mutable_slice ? "&mut [" : "&[") +
+        return std::string(type.is_mutable_slice() ? "&mut [" : "&[") +
             (type.element ? type_identity(*type.element) : std::string("void")) + "]";
     if (type.kind == Kind::Channel)
         return "Channel<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
     if (type.kind == Kind::Cell)
         return "Cell<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
-    if (type.kind == Kind::CellRef)
-        return "&Cell<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
     if (type.owned_text) return "String";
     return type_text(type);
 }

@@ -1,10 +1,9 @@
-// HL7 v2 인바운드 메시지 파싱, Phi<str> 격리 및 비식별 FHIR R4 Patient JSON 변환 모듈이다.
+// HL7 v2 인바운드 메시지 파싱, PatientId/Phi<str>/Secret<str> 격리 및 비식별 FHIR R4 Patient JSON 변환 모듈이다.
 module gw.ingest;
 
 import salus.hl7;
 import salus.fhir;
 import salus.json;
-import salus.crypto;
 
 export struct IngestError {
     export code: str;
@@ -18,8 +17,8 @@ export struct IngestResult {
     export fhir_id: str;
     export fhir_json: str;
     export resource_type: str;
-    export patient_mrn: Phi<str>;
-    export patient_name: Phi<str>;
+    export patient_id: PatientId;
+    export masked_name: Phi<str>;
     export has_phi_mrn: bool;
 }
 
@@ -40,12 +39,12 @@ fn is_supported_event(msg_type: str) -> bool {
     msg_type == "ADT^A01" || msg_type == "ORM^O01" || msg_type == "ORU^R01"
 }
 
-// HL7 v2 원문을 검증·파싱하고 PHI를 Phi<str>로 격리한 뒤 HMAC-SHA256 가명화 기반 비식별 FHIR R4 JSON을 생성한다.
+// HL7 v2 원문을 검증·파싱하고 PHI를 PatientId/Phi<str>로 격리한 뒤 Secret<str> 키로 가명화된 비식별 FHIR R4 JSON을 생성한다.
 #[req("REQ-GW-INGEST")]
 #[req("REQ-GW-PHI")]
 #[risk_control("RC-GW-PHI-ISOLATION", hazard = "HAZ-GW-PHI-LEAK")]
-export fn ingest_hl7_to_fhir(raw_hl7: str, mrn_hmac_key: str) -> Result<IngestResult, IngestError> {
-    if text::byte_len(mrn_hmac_key) < 16 {
+export fn ingest_hl7_to_fhir(raw_hl7: str, mrn_hmac_key: &Secret<str>) -> Result<IngestResult, IngestError> {
+    if mrn_hmac_key.byte_len() < 16 {
         return Err(IngestError {
             code: "E_GW_WEAK_KEY",
             detail: "MRN HMAC pseudonymization key must be at least 16 bytes",
@@ -64,17 +63,32 @@ export fn ingest_hl7_to_fhir(raw_hl7: str, mrn_hmac_key: str) -> Result<IngestRe
             }
             let ctrl_id = msg.control_id();
             let source_app = msg.field("MSH", 3).unwrap_or("UNKNOWN");
-            let raw_mrn = msg.patient_id().unwrap_or("");
-            let has_phi_mrn = text::byte_len(raw_mrn) > 0;
-            if !has_phi_mrn {
-                return Err(IngestError { code: "E_GW_MISSING_MRN", detail: "missing PID-3 patient identifier" });
-            }
-            let assign_auth = msg.component("PID", 3, 4).unwrap_or("");
-            let patient_mrn: Phi<str> = Phi::new(raw_mrn);
-            let patient_name: Phi<str> = Phi::new(msg.component("PID", 5, 1).unwrap_or(""));
-            let fhir_id = pseudonymize_mrn(raw_mrn, assign_auth, mrn_hmac_key);
-            let patient = fhir::FhirPatient { id: fhir_id, family: "", given: "", birth_date: "", gender: map_hl7_gender(msg.field("PID", 8).unwrap_or("")) };
-            let json_res = fhir::build_patient_json(&patient);
+            let pid = match msg.patient_id() {
+                None => return Err(IngestError {
+                    code: "E_GW_MISSING_MRN",
+                    detail: "missing PID-3 patient identifier",
+                }),
+                Some(p) => p,
+            };
+            let fam_phi = msg.patient_family_name_phi();
+            let masked_name = match fam_phi {
+                Some(f) => hl7::mask_phi_identifier(f),
+                None => Phi::new("****"),
+            };
+            let gender = map_hl7_gender(msg.field("PID", 8).unwrap_or(""));
+            let patient = fhir::FhirPatient {
+                id: pid.clone(),
+                family: msg.patient_family_name_phi(),
+                given: msg.patient_given_name_phi(),
+                birth_date: msg.patient_birth_date_phi(),
+                gender: Some(gender),
+            };
+            let deid = match fhir::deidentify_patient(&patient, mrn_hmac_key) {
+                Err(fe) => return Err(IngestError { code: fe.code, detail: fe.detail }),
+                Ok(d) => d,
+            };
+            let fhir_id = deid.id;
+            let json_res = fhir::build_deidentified_patient_json(&deid);
             match json_res {
                 Err(fe) => return Err(IngestError { code: fe.code, detail: fe.detail }),
                 Ok(fhir_json) => {
@@ -96,9 +110,9 @@ export fn ingest_hl7_to_fhir(raw_hl7: str, mrn_hmac_key: str) -> Result<IngestRe
                                 fhir_id: fhir_id,
                                 fhir_json: fhir_json,
                                 resource_type: resource_type,
-                                patient_mrn: patient_mrn,
-                                patient_name: patient_name,
-                                has_phi_mrn: has_phi_mrn,
+                                patient_id: pid,
+                                masked_name: masked_name,
+                                has_phi_mrn: true,
                             });
                         },
                     }
@@ -124,13 +138,4 @@ export fn summarize_fhir_json(fhir_json: str) -> str {
     let id = json::try_get_str(fhir_json, "id").unwrap_or("UNKNOWN");
     let gender = json::try_get_str(fhir_json, "gender").unwrap_or("unknown");
     f"{rt}/{id}({gender})"
-}
-
-fn pseudonymize_mrn(raw_mrn: str, assign_auth: str, mrn_hmac_key: str) -> str {
-    let mrn_len = text::byte_len(raw_mrn);
-    let auth_len = text::byte_len(assign_auth);
-    let canonical = f"salus-gw-mrn-v1|{mrn_len}:{raw_mrn}|{auth_len}:{assign_auth}";
-    let mac = crypto::hmac_sha256_hex(mrn_hmac_key, canonical);
-    let tag = text::slice(mac, 0, 32);
-    f"pat-{tag}"
 }

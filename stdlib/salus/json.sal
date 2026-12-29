@@ -156,3 +156,798 @@ export fn object3(f1: str, f2: str, f3: str) -> str {
     let cb = "}";
     f"{ob}{f1},{f2},{f3}{cb}"
 }
+
+/// A single key/value member inside a parsed `JsonValue::Object`.
+export struct JsonField {
+    export key: str;
+    export value: JsonValue;
+}
+
+/// Recursive RFC 8259 JSON DOM node.
+export enum JsonValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Number(str),
+    Str(str),
+    Array(Vec<JsonValue>),
+    Object(Vec<JsonField>),
+}
+
+struct JsonCursor {
+    pos: i32;
+}
+
+fn is_ws(b: i32) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn is_digit(b: i32) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn hex_digit(b: i32) -> i32 {
+    if b >= 48 && b <= 57 { return b - 48; }
+    if b >= 65 && b <= 70 { return b - 55; }
+    if b >= 97 && b <= 102 { return b - 87; }
+    return -1;
+}
+
+fn parse_hex4(doc: str, end: i32, pos: i32) -> i32 {
+    if pos + 4 > end { return -1; }
+    let d0 = hex_digit(text::byte_at(doc, pos));
+    let d1 = hex_digit(text::byte_at(doc, pos + 1));
+    let d2 = hex_digit(text::byte_at(doc, pos + 2));
+    let d3 = hex_digit(text::byte_at(doc, pos + 3));
+    if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 { return -1; }
+    return ((d0 * 16 + d1) * 16 + d2) * 16 + d3;
+}
+
+fn skip_ws(doc: str, len: i32, cur: &mut JsonCursor) {
+    while cur.pos < len && is_ws(text::byte_at(doc, cur.pos)) {
+        cur.pos += 1;
+    }
+}
+
+fn parse_string(doc: str, len: i32, cur: &mut JsonCursor) -> str? {
+    if cur.pos >= len || text::byte_at(doc, cur.pos) != 34 {
+        return None;
+    }
+    let start = cur.pos + 1;
+    var scan = start;
+    var end_pos: i32 = -1;
+    var needs_decode = false;
+    while scan < len {
+        let b = text::byte_at(doc, scan);
+        if b < 32 {
+            return None;
+        }
+        if b == 34 {
+            end_pos = scan;
+            break;
+        }
+        if b == 92 {
+            needs_decode = true;
+            if scan + 1 >= len {
+                return None;
+            }
+            scan += 2;
+        } else {
+            if b >= 128 {
+                needs_decode = true;
+            }
+            scan += 1;
+        }
+    }
+    if end_pos < 0 {
+        return None;
+    }
+    if !needs_decode {
+        cur.pos = end_pos + 1;
+        return Some(text::slice(doc, start, end_pos));
+    }
+    let raw_len = end_pos - start;
+    if raw_len > 16777216 {
+        return None;
+    }
+    let buf = bytes::new(raw_len);
+    var i = start;
+    while i < end_pos {
+        let b = text::byte_at(doc, i);
+        if b != 92 {
+            bytes::push(buf, b);
+            i += 1;
+        } else {
+            if i + 1 >= end_pos {
+                bytes::drop(buf);
+                return None;
+            }
+            let esc = text::byte_at(doc, i + 1);
+            if esc == 34 || esc == 92 || esc == 47 {
+                bytes::push(buf, esc);
+                i += 2;
+            } else if esc == 98 {
+                bytes::push(buf, 8);
+                i += 2;
+            } else if esc == 102 {
+                bytes::push(buf, 12);
+                i += 2;
+            } else if esc == 110 {
+                bytes::push(buf, 10);
+                i += 2;
+            } else if esc == 114 {
+                bytes::push(buf, 13);
+                i += 2;
+            } else if esc == 116 {
+                bytes::push(buf, 9);
+                i += 2;
+            } else if esc == 117 {
+                let u1 = parse_hex4(doc, end_pos, i + 2);
+                if u1 < 0 {
+                    bytes::drop(buf);
+                    return None;
+                }
+                i += 6;
+                var cp: i32 = u1;
+                if u1 >= 55296 && u1 <= 56319 {
+                    if i + 6 > end_pos || text::byte_at(doc, i) != 92 || text::byte_at(doc, i + 1) != 117 {
+                        bytes::drop(buf);
+                        return None;
+                    }
+                    let u2 = parse_hex4(doc, end_pos, i + 2);
+                    if u2 < 56320 || u2 > 57343 {
+                        bytes::drop(buf);
+                        return None;
+                    }
+                    i += 6;
+                    cp = 65536 + ((u1 - 55296) * 1024) + (u2 - 56320);
+                } else if u1 >= 56320 && u1 <= 57343 {
+                    bytes::drop(buf);
+                    return None;
+                }
+                if cp < 128 {
+                    bytes::push(buf, cp);
+                } else if cp < 2048 {
+                    bytes::push(buf, 192 + (cp / 64));
+                    bytes::push(buf, 128 + (cp % 64));
+                } else if cp < 65536 {
+                    bytes::push(buf, 224 + (cp / 4096));
+                    bytes::push(buf, 128 + ((cp / 64) % 64));
+                    bytes::push(buf, 128 + (cp % 64));
+                } else {
+                    bytes::push(buf, 240 + (cp / 262144));
+                    bytes::push(buf, 128 + ((cp / 4096) % 64));
+                    bytes::push(buf, 128 + ((cp / 64) % 64));
+                    bytes::push(buf, 128 + (cp % 64));
+                }
+            } else {
+                bytes::drop(buf);
+                return None;
+            }
+        }
+    }
+    if bytes::is_valid_utf8(buf) == 0 {
+        bytes::drop(buf);
+        return None;
+    }
+    let decoded = bytes::to_text(buf);
+    bytes::drop(buf);
+    cur.pos = end_pos + 1;
+    return Some(decoded);
+}
+
+fn parse_number(doc: str, len: i32, cur: &mut JsonCursor) -> JsonValue? {
+    let start = cur.pos;
+    if cur.pos < len && text::byte_at(doc, cur.pos) == 45 {
+        cur.pos += 1;
+    }
+    if cur.pos >= len {
+        return None;
+    }
+    let first = text::byte_at(doc, cur.pos);
+    if first == 48 {
+        cur.pos += 1;
+        if cur.pos < len && is_digit(text::byte_at(doc, cur.pos)) {
+            return None;
+        }
+    } else if first >= 49 && first <= 57 {
+        cur.pos += 1;
+        while cur.pos < len && is_digit(text::byte_at(doc, cur.pos)) {
+            cur.pos += 1;
+        }
+    } else {
+        return None;
+    }
+    var is_float = false;
+    if cur.pos < len && text::byte_at(doc, cur.pos) == 46 {
+        is_float = true;
+        cur.pos += 1;
+        if cur.pos >= len || !is_digit(text::byte_at(doc, cur.pos)) {
+            return None;
+        }
+        while cur.pos < len && is_digit(text::byte_at(doc, cur.pos)) {
+            cur.pos += 1;
+        }
+    }
+    if cur.pos < len {
+        let exp = text::byte_at(doc, cur.pos);
+        if exp == 101 || exp == 69 {
+            is_float = true;
+            cur.pos += 1;
+            if cur.pos < len {
+                let sign = text::byte_at(doc, cur.pos);
+                if sign == 43 || sign == 45 {
+                    cur.pos += 1;
+                }
+            }
+            if cur.pos >= len || !is_digit(text::byte_at(doc, cur.pos)) {
+                return None;
+            }
+            while cur.pos < len && is_digit(text::byte_at(doc, cur.pos)) {
+                cur.pos += 1;
+            }
+        }
+    }
+    let raw = text::slice(doc, start, cur.pos);
+    if !is_float && text::parse_i64_ok(raw) {
+        return Some(JsonValue::Int(text::parse_i64(raw)));
+    }
+    return Some(JsonValue::Number(raw));
+}
+
+fn parse_value(doc: str, len: i32, cur: &mut JsonCursor, depth: i32) -> JsonValue? {
+    skip_ws(doc, len, cur);
+    if cur.pos >= len {
+        return None;
+    }
+    let b = text::byte_at(doc, cur.pos);
+    if b == 110 {
+        if cur.pos + 4 <= len &&
+           text::byte_at(doc, cur.pos + 1) == 117 &&
+           text::byte_at(doc, cur.pos + 2) == 108 &&
+           text::byte_at(doc, cur.pos + 3) == 108 {
+            cur.pos += 4;
+            return Some(JsonValue::Null);
+        }
+        return None;
+    }
+    if b == 116 {
+        if cur.pos + 4 <= len &&
+           text::byte_at(doc, cur.pos + 1) == 114 &&
+           text::byte_at(doc, cur.pos + 2) == 117 &&
+           text::byte_at(doc, cur.pos + 3) == 101 {
+            cur.pos += 4;
+            return Some(JsonValue::Bool(true));
+        }
+        return None;
+    }
+    if b == 102 {
+        if cur.pos + 5 <= len &&
+           text::byte_at(doc, cur.pos + 1) == 97 &&
+           text::byte_at(doc, cur.pos + 2) == 108 &&
+           text::byte_at(doc, cur.pos + 3) == 115 &&
+           text::byte_at(doc, cur.pos + 4) == 101 {
+            cur.pos += 5;
+            return Some(JsonValue::Bool(false));
+        }
+        return None;
+    }
+    if b == 34 {
+        match parse_string(doc, len, cur) {
+            Some(s) => return Some(JsonValue::Str(s)),
+            None => return None,
+        }
+    }
+    if b == 91 {
+        if depth >= 128 {
+            return None;
+        }
+        cur.pos += 1;
+        skip_ws(doc, len, cur);
+        var items = Vec::<JsonValue>::new();
+        if cur.pos < len && text::byte_at(doc, cur.pos) == 93 {
+            cur.pos += 1;
+            return Some(JsonValue::Array(items));
+        }
+        while true {
+            match parse_value(doc, len, cur, depth + 1) {
+                Some(elem) => items.push(elem),
+                None => return None,
+            }
+            skip_ws(doc, len, cur);
+            if cur.pos >= len {
+                return None;
+            }
+            let sep = text::byte_at(doc, cur.pos);
+            if sep == 93 {
+                cur.pos += 1;
+                return Some(JsonValue::Array(items));
+            }
+            if sep != 44 {
+                return None;
+            }
+            cur.pos += 1;
+        }
+        return None;
+    }
+    if b == 123 {
+        if depth >= 128 {
+            return None;
+        }
+        cur.pos += 1;
+        skip_ws(doc, len, cur);
+        var fields = Vec::<JsonField>::new();
+        if cur.pos < len && text::byte_at(doc, cur.pos) == 125 {
+            cur.pos += 1;
+            return Some(JsonValue::Object(fields));
+        }
+        while true {
+            skip_ws(doc, len, cur);
+            var key = "";
+            match parse_string(doc, len, cur) {
+                Some(k) => { key = k; },
+                None => return None,
+            }
+            skip_ws(doc, len, cur);
+            if cur.pos >= len || text::byte_at(doc, cur.pos) != 58 {
+                return None;
+            }
+            cur.pos += 1;
+            match parse_value(doc, len, cur, depth + 1) {
+                Some(val) => fields.push(JsonField { key: key, value: val }),
+                None => return None,
+            }
+            skip_ws(doc, len, cur);
+            if cur.pos >= len {
+                return None;
+            }
+            let sep = text::byte_at(doc, cur.pos);
+            if sep == 125 {
+                cur.pos += 1;
+                return Some(JsonValue::Object(fields));
+            }
+            if sep != 44 {
+                return None;
+            }
+            cur.pos += 1;
+        }
+        return None;
+    }
+    if b == 45 || is_digit(b) {
+        return parse_number(doc, len, cur);
+    }
+    return None;
+}
+
+/// Parses RFC 8259 JSON text once into a recursive `JsonValue` DOM tree (max nesting depth 128).
+#[req("REQ-STD-JSON")]
+export fn parse(doc: str) -> JsonValue? {
+    let len = text::byte_len(doc);
+    var cur = JsonCursor { pos: 0 };
+    let parsed = parse_value(doc, len, &mut cur, 0);
+    match parsed {
+        None => return None,
+        Some(v) => {
+            skip_ws(doc, len, &mut cur);
+            if cur.pos != len {
+                return None;
+            }
+            return Some(v);
+        }
+    }
+}
+
+/// Returns true if `v` is `JsonValue::Null`.
+#[req("REQ-STD-JSON")]
+export fn dom_is_null(v: &JsonValue) -> bool {
+    match v {
+        JsonValue::Null => true,
+        _ => false,
+    }
+}
+
+/// Extracts the boolean value if `v` is `JsonValue::Bool`.
+#[req("REQ-STD-JSON")]
+export fn dom_as_bool(v: &JsonValue) -> bool? {
+    match v {
+        JsonValue::Bool(b) => Some(b),
+        _ => None,
+    }
+}
+
+/// Extracts the 64-bit integer value if `v` is `JsonValue::Int`.
+#[req("REQ-STD-JSON")]
+export fn dom_as_i64(v: &JsonValue) -> i64? {
+    match v {
+        JsonValue::Int(n) => Some(n),
+        _ => None,
+    }
+}
+
+/// Returns the decimal string representation if `v` is `JsonValue::Int` or `JsonValue::Number`.
+#[req("REQ-STD-JSON")]
+export fn dom_as_num_str(v: &JsonValue) -> str? {
+    match v {
+        JsonValue::Int(n) => Some(f"{n}"),
+        JsonValue::Number(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// Extracts the string value if `v` is `JsonValue::Str`.
+#[req("REQ-STD-JSON")]
+export fn dom_as_str(v: &JsonValue) -> str? {
+    match v {
+        JsonValue::Str(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// Returns the element or member count for arrays and objects, or 0 for scalars.
+#[req("REQ-STD-JSON")]
+export fn dom_len(v: &JsonValue) -> i32 {
+    match v {
+        JsonValue::Array(items) => items.len(),
+        JsonValue::Object(fields) => fields.len(),
+        _ => 0,
+    }
+}
+
+fn find_dot_from(s: str, start: i32, end: i32) -> i32 {
+    var i = start;
+    while i < end {
+        if text::byte_at(s, i) == 46 {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn parse_u_index(s: str, len_limit: i32) -> i32 {
+    let n = text::byte_len(s);
+    if n == 0 || len_limit <= 0 {
+        return -1;
+    }
+    let max_idx = len_limit - 1;
+    let max_tens = max_idx / 10;
+    var acc: i32 = 0;
+    var i = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b < 48 || b > 57 {
+            return -1;
+        }
+        let d = b - 48;
+        if acc > max_tens {
+            return -1;
+        }
+        let next = acc * 10;
+        if d > max_idx - next {
+            return -1;
+        }
+        acc = next + d;
+        i += 1;
+    }
+    return acc;
+}
+
+fn walk_has(v: &JsonValue, path: str, pos: i32, end: i32) -> bool {
+    if pos >= end {
+        return true;
+    }
+    let dot = find_dot_from(path, pos, end);
+    let seg_end = if dot >= 0 { dot } else { end };
+    let seg = text::slice(path, pos, seg_end);
+    let next = if dot >= 0 { dot + 1 } else { end };
+    match v {
+        JsonValue::Object(fields) => {
+            var i = fields.len();
+            while i > 0 {
+                i -= 1;
+                if fields[i].key == seg {
+                    return walk_has(&fields[i].value, path, next, end);
+                }
+            }
+            false
+        }
+        JsonValue::Array(items) => {
+            let idx = parse_u_index(seg, items.len());
+            if idx < 0 {
+                return false;
+            }
+            walk_has(&items[idx], path, next, end)
+        }
+        _ => false,
+    }
+}
+
+fn walk_get_str(v: &JsonValue, path: str, pos: i32, end: i32) -> str? {
+    if pos >= end {
+        return dom_as_str(v);
+    }
+    let dot = find_dot_from(path, pos, end);
+    let seg_end = if dot >= 0 { dot } else { end };
+    let seg = text::slice(path, pos, seg_end);
+    let next = if dot >= 0 { dot + 1 } else { end };
+    match v {
+        JsonValue::Object(fields) => {
+            var i = fields.len();
+            while i > 0 {
+                i -= 1;
+                if fields[i].key == seg {
+                    return walk_get_str(&fields[i].value, path, next, end);
+                }
+            }
+            None
+        }
+        JsonValue::Array(items) => {
+            let idx = parse_u_index(seg, items.len());
+            if idx < 0 {
+                return None;
+            }
+            walk_get_str(&items[idx], path, next, end)
+        }
+        _ => None,
+    }
+}
+
+fn walk_get_i64(v: &JsonValue, path: str, pos: i32, end: i32) -> i64? {
+    if pos >= end {
+        return dom_as_i64(v);
+    }
+    let dot = find_dot_from(path, pos, end);
+    let seg_end = if dot >= 0 { dot } else { end };
+    let seg = text::slice(path, pos, seg_end);
+    let next = if dot >= 0 { dot + 1 } else { end };
+    match v {
+        JsonValue::Object(fields) => {
+            var i = fields.len();
+            while i > 0 {
+                i -= 1;
+                if fields[i].key == seg {
+                    return walk_get_i64(&fields[i].value, path, next, end);
+                }
+            }
+            None
+        }
+        JsonValue::Array(items) => {
+            let idx = parse_u_index(seg, items.len());
+            if idx < 0 {
+                return None;
+            }
+            walk_get_i64(&items[idx], path, next, end)
+        }
+        _ => None,
+    }
+}
+
+fn walk_get_bool(v: &JsonValue, path: str, pos: i32, end: i32) -> bool? {
+    if pos >= end {
+        return dom_as_bool(v);
+    }
+    let dot = find_dot_from(path, pos, end);
+    let seg_end = if dot >= 0 { dot } else { end };
+    let seg = text::slice(path, pos, seg_end);
+    let next = if dot >= 0 { dot + 1 } else { end };
+    match v {
+        JsonValue::Object(fields) => {
+            var i = fields.len();
+            while i > 0 {
+                i -= 1;
+                if fields[i].key == seg {
+                    return walk_get_bool(&fields[i].value, path, next, end);
+                }
+            }
+            None
+        }
+        JsonValue::Array(items) => {
+            let idx = parse_u_index(seg, items.len());
+            if idx < 0 {
+                return None;
+            }
+            walk_get_bool(&items[idx], path, next, end)
+        }
+        _ => None,
+    }
+}
+
+fn walk_get_num_str(v: &JsonValue, path: str, pos: i32, end: i32) -> str? {
+    if pos >= end {
+        return dom_as_num_str(v);
+    }
+    let dot = find_dot_from(path, pos, end);
+    let seg_end = if dot >= 0 { dot } else { end };
+    let seg = text::slice(path, pos, seg_end);
+    let next = if dot >= 0 { dot + 1 } else { end };
+    match v {
+        JsonValue::Object(fields) => {
+            var i = fields.len();
+            while i > 0 {
+                i -= 1;
+                if fields[i].key == seg {
+                    return walk_get_num_str(&fields[i].value, path, next, end);
+                }
+            }
+            None
+        }
+        JsonValue::Array(items) => {
+            let idx = parse_u_index(seg, items.len());
+            if idx < 0 {
+                return None;
+            }
+            walk_get_num_str(&items[idx], path, next, end)
+        }
+        _ => None,
+    }
+}
+
+fn walk_array_len(v: &JsonValue, path: str, pos: i32, end: i32) -> i32 {
+    if pos >= end {
+        match v {
+            JsonValue::Array(items) => return items.len(),
+            _ => return 0,
+        }
+    }
+    let dot = find_dot_from(path, pos, end);
+    let seg_end = if dot >= 0 { dot } else { end };
+    let seg = text::slice(path, pos, seg_end);
+    let next = if dot >= 0 { dot + 1 } else { end };
+    match v {
+        JsonValue::Object(fields) => {
+            var i = fields.len();
+            while i > 0 {
+                i -= 1;
+                if fields[i].key == seg {
+                    return walk_array_len(&fields[i].value, path, next, end);
+                }
+            }
+            0
+        }
+        JsonValue::Array(items) => {
+            let idx = parse_u_index(seg, items.len());
+            if idx < 0 {
+                return 0;
+            }
+            walk_array_len(&items[idx], path, next, end)
+        }
+        _ => 0,
+    }
+}
+
+fn walk_is_null(v: &JsonValue, path: str, pos: i32, end: i32) -> bool {
+    if pos >= end {
+        return dom_is_null(v);
+    }
+    let dot = find_dot_from(path, pos, end);
+    let seg_end = if dot >= 0 { dot } else { end };
+    let seg = text::slice(path, pos, seg_end);
+    let next = if dot >= 0 { dot + 1 } else { end };
+    match v {
+        JsonValue::Object(fields) => {
+            var i = fields.len();
+            while i > 0 {
+                i -= 1;
+                if fields[i].key == seg {
+                    return walk_is_null(&fields[i].value, path, next, end);
+                }
+            }
+            false
+        }
+        JsonValue::Array(items) => {
+            let idx = parse_u_index(seg, items.len());
+            if idx < 0 {
+                return false;
+            }
+            walk_is_null(&items[idx], path, next, end)
+        }
+        _ => false,
+    }
+}
+
+/// Returns true if dot-separated `path` exists inside the parsed `JsonValue` DOM.
+#[req("REQ-STD-JSON")]
+export fn dom_has_path(v: &JsonValue, path: str) -> bool {
+    let n = text::byte_len(path);
+    if n == 0 {
+        return false;
+    }
+    return walk_has(v, path, 0, n);
+}
+
+/// Reads the string value at `path` inside `v` without re-parsing JSON text.
+#[req("REQ-STD-JSON")]
+export fn dom_get_str(v: &JsonValue, path: str) -> str? {
+    let n = text::byte_len(path);
+    if n == 0 {
+        return None;
+    }
+    return walk_get_str(v, path, 0, n);
+}
+
+/// Reads the 64-bit integer value at `path` inside `v` without re-parsing JSON text.
+#[req("REQ-STD-JSON")]
+export fn dom_get_i64(v: &JsonValue, path: str) -> i64? {
+    let n = text::byte_len(path);
+    if n == 0 {
+        return None;
+    }
+    return walk_get_i64(v, path, 0, n);
+}
+
+/// Reads the boolean value at `path` inside `v` without re-parsing JSON text.
+#[req("REQ-STD-JSON")]
+export fn dom_get_bool(v: &JsonValue, path: str) -> bool? {
+    let n = text::byte_len(path);
+    if n == 0 {
+        return None;
+    }
+    return walk_get_bool(v, path, 0, n);
+}
+
+/// Reads the decimal string representation of a JSON number at `path` inside `v`.
+#[req("REQ-STD-JSON")]
+export fn dom_get_num_str(v: &JsonValue, path: str) -> str? {
+    let n = text::byte_len(path);
+    if n == 0 {
+        return None;
+    }
+    return walk_get_num_str(v, path, 0, n);
+}
+
+/// Returns the array length at `path` inside `v` (use `""` for root array), or 0 if not an array.
+#[req("REQ-STD-JSON")]
+export fn dom_array_len(v: &JsonValue, path: str) -> i32 {
+    let n = text::byte_len(path);
+    return walk_array_len(v, path, 0, n);
+}
+
+/// Returns true if `path` exists inside `v` (use `""` for root) and holds `JsonValue::Null`.
+#[req("REQ-STD-JSON")]
+export fn dom_is_null_at(v: &JsonValue, path: str) -> bool {
+    let n = text::byte_len(path);
+    return walk_is_null(v, path, 0, n);
+}
+
+/// Serializes `v` back into compact RFC 8259 JSON text.
+#[req("REQ-STD-JSON")]
+export fn dom_stringify(v: &JsonValue) -> str {
+    match v {
+        JsonValue::Null => "null",
+        JsonValue::Bool(b) => if b { "true" } else { "false" },
+        JsonValue::Int(n) => f"{n}",
+        JsonValue::Number(s) => s,
+        JsonValue::Str(s) => quote(s),
+        JsonValue::Array(items) => {
+            var out = "[";
+            var i = 0;
+            let n = items.len();
+            while i < n {
+                if i > 0 {
+                    out = f"{out},";
+                }
+                let piece = dom_stringify(&items[i]);
+                out = f"{out}{piece}";
+                i += 1;
+            }
+            f"{out}]"
+        }
+        JsonValue::Object(fields) => {
+            let ob = "{";
+            let cb = "}";
+            var out = ob;
+            var i = 0;
+            let n = fields.len();
+            while i < n {
+                if i > 0 {
+                    out = f"{out},";
+                }
+                let k = quote(fields[i].key);
+                let val = dom_stringify(&fields[i].value);
+                out = f"{out}{k}:{val}";
+                i += 1;
+            }
+            f"{out}{cb}"
+        }
+    }
+}

@@ -1,0 +1,37 @@
+// engines: mir, native
+// expect-stdout: null=true:true:false
+// expect-stdout: scalar=40:1:40
+// expect-stdout: arr=2:40:6:80
+module phase2c_raw_ptr_slice;
+
+fn main() {
+    var x: i32 = 15;
+    let pc: *const i32 = ptr::from_ref(&x);
+    let pv: *const void = pc.cast::<void>();
+    let back: *const i32 = pv.cast::<i32>();
+    let nptr: *const i32 = ptr::null::<i32>();
+    let mnull: *mut i32 = ptr::null_mut::<i32>();
+    io::println(f"null={nptr.is_null()}:{mnull.is_null()}:{pc.is_null()}");
+
+    let pm: *mut i32 = ptr::from_mut(&mut x);
+    #[safety("bounded local raw pointer deref and slice bridge")]
+    unsafe {
+        let before = *back;
+        *pm = before + 25;
+        let len1: usize = 1;
+        let s1 = slice::from_raw_parts(ptr::from_ref(&x), len1);
+        io::println(f"scalar={x}:{s1.len()}:{s1[0]}");
+    }
+
+    var arr: [i32; 4] = [2, 4, 6, 8];
+    let ap = ptr::from_mut(&mut arr[0]);
+    #[safety("contiguous fixed array slice bridge")]
+    unsafe {
+        let len4: usize = 4;
+        let ms = slice::from_raw_parts_mut(ap, len4);
+        ms[1] = 40;
+        ms[3] = 80;
+        let cs = slice::from_raw_parts(ptr::from_ref(&arr[0]), len4);
+        io::println(f"arr={cs[0]}:{cs[1]}:{cs[2]}:{cs[3]}");
+    }
+}

@@ -74,19 +74,19 @@ fn main() {
 
 ```sh
 salus check hello.sal                 # 정적 검사만 한다. 통과하면 출력 없이 종료 코드 0이다
-salus run hello.sal                   # 검사한 뒤 AST 인터프리터로 실행한다
-salus run --engine mir hello.sal      # 검사한 뒤 MIR 인터프리터로 실행한다
+salus run hello.sal                   # 검사한 뒤 MIR 인터프리터로 실행한다 (기본값)
+salus run --engine ast hello.sal      # 검사한 뒤 AST 인터프리터로 실행한다
 salus build -o hello hello.sal        # MIR을 LLVM으로 내려 실행 파일을 만든다(clang++ 필요)
 ./hello
 ```
 
 | 방식 | 언제 쓰나 |
 |---|---|
-| `run` (AST) | 가장 빠르게 코드를 실행해 볼 때 사용합니다. 프로토타입의 모든 문법을 지원합니다. |
-| `run --engine mir` | 디버거 및 실행 기록 기능과 동일한 MIR 실행 엔진(VM)에서 실행합니다. |
+| `run` (MIR VM) | 기본 무컴파일 인터프리터로, 디버거 및 실행 기록 기능과 동일한 MIR 실행 엔진(VM)에서 실행합니다. |
+| `run --engine ast` | AST 참조 인터프리터에서 실행합니다. |
 | `build` | 컴파일러나 소스 파일 없이 단독으로 실행 가능한 바이너리를 생성합니다. CPU job이 실제 워커 스레드에서 실행됩니다. |
 
-`check`를 통과한 소스라도 MIR lowering 단계에서 아직 지원하지 않는 구문을 만나면 `run --engine mir`와 `build`가 `E_MIR` 오류로 해당 위치를 알려 줍니다. 이 경우에는 AST 인터프리터를 사용합니다.
+`check`를 통과한 소스라도 MIR lowering 단계에서 아직 지원하지 않는 구문을 만나면 `run`, `build`, `debug`가 `E_MIR` 오류로 해당 위치를 알려 줍니다. 이 경우에는 `salus run --engine ast`를 사용합니다.
 
 ## 오류 읽기
 
@@ -136,7 +136,7 @@ fn divides_volume_by_time() {
 ```
 
 ```sh
-salus test rate.sal                   # AST 인터프리터에서 실행한다
+salus test rate.sal                   # MIR 인터프리터에서 실행한다 (기본값)
 salus test --engines=both rate.sal    # AST·MIR·네이티브에서 실행하고 결과를 대조한다
 ```
 

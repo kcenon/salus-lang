@@ -42,6 +42,7 @@ CLANG_STAGES = (
     "m1", "m1-hu-two-paths", "g2-engines", "g2-parity", "claims", "perf-guarantees", "supervisor-dev",
     "compiler-audit-allow", "phi-generic", "editor-formatter-contract", "coding-parse", "cli-sbom-provenance",
     "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
+    "mir-verify", "ast-freeze",
     "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "sbom-sealed-integrity", "m5-evidence", "cvd-drill",
     "qualification-kit", "g4-review-dossier",
     "dicom-echo", "dicom-store", "dicom-query-retrieve",
@@ -50,8 +51,10 @@ CLANG_STAGES = (
     "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c",
     "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
     "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink",
-    "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
-    "stdlib-path-cli", "sync-collections", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
+    "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "phase2c-box-vec-ptr-json", "phase3-secret-phi-dogfooding", "phase4-tcb-coverage", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
+    "stdlib-path-cli", "cli-modules-fmt", "cli-repl", "cli-repl-native", "cli-debug-reload",
+    "cli-record-interrupted", "cli-lang-core", "cli-record-revision", "cli-record-resume",
+    "sync-collections", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
     "sanitizer-frontend", "sanitizer-engines", "ai-authoring",
 )
 CLANG_GUIDANCE = "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다."
@@ -73,8 +76,11 @@ STAGE_TOOLS = {
 STAGE_PREREQUISITES = {
     "native-lifecycle-asan": ("native-runtime",),
     "array-assign-and-float-range": ("native-runtime",),
+    "generic-destructor-debug-repl": ("native-runtime",),
     "stage7-slices": ("native-runtime",),
     "stage7-phi-ownership": ("native-runtime",),
+    "phase2c-box-vec-ptr-json": ("native-runtime",),
+    "phase3-secret-phi-dogfooding": ("native-runtime",),
     **{sid: ("sanitizer-build",) for sid in
        ("sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend", "sanitizer-engines")},
 }
@@ -183,6 +189,7 @@ REGRESSION_SUITES = {
         "tests/run/",
         "stdlib/",
     ),
+    "generic-destructor-debug-repl": ("tests/prototype/test_generic_destructor_debug_repl.py", PROCESSOR),
     "generic-enums-and-impls": ("tests/prototype/test_generic_enums_and_impls.py", PROCESSOR),
     "integer-unit-convert": ("tests/prototype/test_integer_unit_convert.py", PROCESSOR),
     "lang-core-completeness": ("tests/prototype/test_lang_core_completeness.py", PROCESSOR),
@@ -348,6 +355,17 @@ STAGE_INPUTS = {
     ),
     "semantic-units": (PROCESSOR, "tests/prototype/test_semantic_units.py"),
     "release-security": (PROCESSOR, "tests/prototype/test_release_security.py"),
+    "mir-verify": (PROCESSOR, "stdlib/", "tests/run/", _EXAMPLES, "tests/prototype/test_mir_verify.py"),
+    "ast-freeze": (
+        PROCESSOR,
+        "docs/adr/adr-017-execution-engine-consolidation.md",
+        "docs/adr/adr-017-execution-engine-consolidation.ko.md",
+        "CONTRIBUTING.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "tests/ui/declarative/README.md",
+        "tests/prototype/test_ast_freeze.py",
+    ),
     "native-runtime": (PROCESSOR,),
     "native-lifecycle-asan": (PROCESSOR, "tests/g2/test_native_lifecycle_asan.py"),
     "g2-linux-evidence-contract": ("review/g2-coverage/plan.json", "review/g2-coverage/evidence/e6a359b-linux-x86-64/", "tests/g2/test_g2_evidence_contract.py"),
@@ -366,7 +384,7 @@ STAGE_INPUTS = {
     "g3b-reconcile-hu": (
         "tools/quarantine_cli.py",
         "tools/g3b_reconcile_walkthrough.py",
-        "compiler/prototype/cli/cli_sbom.cpp",
+        "compiler/prototype/cli/cli_evidence.cpp",
         "docs/safety-manual.md",
         "docs/prereg/g3b-decision-package.md",
         "docs/prereg/g3b-med-ops-formative.md",
@@ -414,10 +432,18 @@ STAGE_INPUTS = {
     "volume-3d-acceptance": (PROCESSOR, "examples/volume_3d_measure/", "tests/prototype/test_volume_3d_acceptance.py"),
     "target-approval-contract": (
         "VERSION",
+        "examples/logic.sal",
         "review/g2-coverage/plan.json",
         "review/target-approval/",
         ".github/workflows/linux-arm64-target-approval.yml",
         ".github/workflows/macos-arm64-target-approval.yml",
+        "scripts/ci/macos-arm64.yml",
+        "scripts/ci/check_macos_pr.py",
+        ".github/workflows/ci-matrix.yml",
+        ".github/workflows/prototype-regression.yml",
+        ".github/workflows/prototype-units.yml",
+        ".github/workflows/kcenon-live-link.yml",
+        ".github/workflows/release-multiplatform.yml",
         "docs/prereg/v1.1-native-target-approval.md",
         "docs/adr/adr-013-posix-v1-platform-policy.md",
         "tests/g2/test_target_approval_contract.py",
@@ -436,7 +462,9 @@ STAGE_INPUTS = {
     "rt-exec-abi": (PROCESSOR, "runtime/", "tests/prototype/test_rt_exec_abi.py"),
     "rt-tls-http-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_tls_http_abi.py"),
     "rt-framing-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_framing_abi.py"),
-    "rt-db-crash-recovery": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_db_crash_recovery.py"),
+    "rt-db-crash-recovery": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_db_crash_recovery.py",
+                             "tests/prototype/support/imaging_recovery.sal",
+                             "tests/prototype/support/pacs_before_ack.c", "examples/dicom/"),
     "rt-observability-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_observability_abi.py"),
     "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py"),
     "kcenon-live-link": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py"),
@@ -448,6 +476,9 @@ STAGE_INPUTS = {
     "stage7-primitives": (PROCESSOR, "tests/prototype/test_stage7_primitives.py"),
     "stage7-slices": (PROCESSOR, "tests/prototype/test_stage7_slices.py"),
     "stage7-phi-ownership": (PROCESSOR, "tests/prototype/test_stage7_phi_ownership.py"),
+    "phase2c-box-vec-ptr-json": (PROCESSOR, "stdlib/", "tests/prototype/test_phase2c_box_vec_ptr_json.py"),
+    "phase3-secret-phi-dogfooding": (PROCESSOR, "stdlib/", "runtime/abi/", "tests/prototype/test_phase3_secret_phi_dogfooding.py"),
+    "phase4-tcb-coverage": (PROCESSOR, "stdlib/", "runtime/abi/", "tests/prototype/test_phase4_tcb_coverage.py"),
     "stdlib-codec-datetime": (PROCESSOR, "stdlib/", "tests/prototype/test_stdlib_codec_datetime_worker.py"),
     "stdlib-crypto-and-doc": (
         PROCESSOR,
@@ -456,6 +487,14 @@ STAGE_INPUTS = {
         "runtime/abi/",
     ),
     "stdlib-path-cli": (PROCESSOR, "tests/prototype/test_stdlib_path_cli.py", "stdlib/salus/"),
+    "cli-modules-fmt": _CLI,
+    "cli-repl": _CLI,
+    "cli-repl-native": _CLI,
+    "cli-debug-reload": _CLI,
+    "cli-record-interrupted": _CLI,
+    "cli-lang-core": _CLI,
+    "cli-record-revision": _CLI,
+    "cli-record-resume": _CLI,
     **REGRESSION_SUITES,
     "acceptance": (PROCESSOR, "stdlib/", "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
@@ -521,7 +560,7 @@ CI_PROFILES = {
         "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage",
         "units-display-entry", "scoped-async-borrow",
         "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
-        "release-security", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "native-runtime",
+        "release-security", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "native-runtime", "mir-verify", "ast-freeze",
         "qualification-kit",
         "g4-review-dossier",
         "fhir-ig-acceptance",
@@ -531,10 +570,10 @@ CI_PROFILES = {
         "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
         "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
         "build-autolink", "i64-arithmetic", "pkg-lock-imports",
-        "cli-lsp", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
+        "cli-lsp", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stage7-phi-ownership", "phase2c-box-vec-ptr-json", "phase3-secret-phi-dogfooding", "phase4-tcb-coverage", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
         "stdlib-path-cli", "array-assign-and-float-range", "boundary-guardrails",
         "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner",
-        "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
+        "generic-destructor-debug-repl", "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
         "lang-ergonomics-and-combinators", "local-and-disjoint-borrows", "multi-param-generics",
         "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
         "opus55-runtime-systems", "opus55-stdlib-pure", "ref-returns-and-concept-check",
@@ -1309,6 +1348,8 @@ def full_stages(binary):
     yield "cli-cross-target", "unittest", py + ["tests/prototype/test_cli_cross_target.py"], None
     yield "semantic-units", "unittest", py + ["tests/prototype/test_semantic_units.py"], None
     yield "release-security", "unittest", py + ["tests/prototype/test_release_security.py"], None
+    yield "mir-verify", "unittest", py + ["tests/prototype/test_mir_verify.py", str(binary)], None
+    yield "ast-freeze", "unittest", py + ["tests/prototype/test_ast_freeze.py", str(binary)], None
     argv, compiler = make("build", "sanitized-runtime")
     yield "native-runtime", "archive", argv, compiler.with_name("libsalus_rt_sanitized.a")
     yield "native-lifecycle-asan", "unittest", py + ["tests/g2/test_native_lifecycle_asan.py"], None
@@ -1357,9 +1398,23 @@ def full_stages(binary):
     yield "stage7-primitives", "unittest", py + ["tests/prototype/test_stage7_primitives.py", str(binary)], None
     yield "stage7-slices", "unittest", py + ["tests/prototype/test_stage7_slices.py", str(binary)], None
     yield "stage7-phi-ownership", "unittest", py + ["tests/prototype/test_stage7_phi_ownership.py", str(binary)], None
+    yield "phase2c-box-vec-ptr-json", "unittest", py + ["tests/prototype/test_phase2c_box_vec_ptr_json.py", str(binary)], None
+    yield "phase3-secret-phi-dogfooding", "unittest", py + ["tests/prototype/test_phase3_secret_phi_dogfooding.py", str(binary)], None
+    yield "phase4-tcb-coverage", "unittest", py + ["tests/prototype/test_phase4_tcb_coverage.py", str(binary)], None
     yield "stdlib-codec-datetime", "unittest", py + ["tests/prototype/test_stdlib_codec_datetime_worker.py", str(binary)], None
     yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
     yield "stdlib-path-cli", "unittest", py + ["tests/prototype/test_stdlib_path_cli.py", str(binary)], None
+    for sid, path in (
+        ("cli-modules-fmt", "tests/prototype/test_cli_modules_fmt.py"),
+        ("cli-repl", "tests/prototype/test_cli_repl.py"),
+        ("cli-repl-native", "tests/prototype/test_cli_repl_native.py"),
+        ("cli-debug-reload", "tests/prototype/test_cli_debug_reload.py"),
+        ("cli-record-interrupted", "tests/prototype/test_cli_record_interrupted.py"),
+        ("cli-lang-core", "tests/prototype/test_cli_lang_core.py"),
+        ("cli-record-revision", "tests/prototype/test_cli_record_revision.py"),
+        ("cli-record-resume", "tests/prototype/test_cli_record_resume.py"),
+    ):
+        yield sid, "unittest", py + [path, str(binary)], None
     for sid, inputs in REGRESSION_SUITES.items():
         yield sid, "unittest", py + [inputs[0]], binary if "clang++" in STAGE_TOOLS.get(sid, ()) else None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.

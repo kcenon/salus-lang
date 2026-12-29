@@ -169,7 +169,7 @@ class GuideExamples(unittest.TestCase):
                 want_code = int(marker(EXIT, snippet.lines) or 0)
                 shown = self.expected_output(snippet)
                 want_output = "" if shown is None else shown
-                engines = {"ast": [SALUS, "run", source], "mir": [SALUS, "run", "--engine", "mir", source]}
+                engines = {"ast": [SALUS, "run", "--engine", "ast", source], "mir": [SALUS, "run", "--engine", "mir", source]}
                 if clang:
                     binary = source.with_suffix("")
                     code, output = self.run_tool([SALUS, "build", "-o", binary, source])

@@ -65,7 +65,7 @@ LEXER_CASES = (
              b'"selectionRange":{"start":{"line":2,"character":3},"end":{"line":2,"character":7}}}],'
              b'"occurrences":[{"range":{"start":{"line":2,"character":3},"end":{"line":2,"character":7}},'
              b'"symbol":0,"declaration":true},'
-             b'{"range":{"start":{"line":2,"character":24},"end":{"line":2,"character":25}},"detail":"f64"},'
+             b'{"range":{"start":{"line":2,"character":24},"end":{"line":2,"character":25}},"detail":"i32"},'
              b'{"range":{"start":{"line":2,"character":16},"end":{"line":2,"character":23}},'
              b'"detail":"io::println -> void"}]}\n', b"")),
     Case("lex-cr-only-fmt", "fmt는 주석 없는 CR 단독 파일의 CR을 줄바꿈으로 세고 LF로 바꿔 쓴다(check와 다른 해석)",

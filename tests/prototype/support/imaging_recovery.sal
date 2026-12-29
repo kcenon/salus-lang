@@ -1,0 +1,131 @@
+// Synthetic single-instance recovery fixture. The parent kills this process
+// at a named boundary, then starts a new worker on the same directory.
+module imaging_recovery;
+
+import salus.db;
+import salus.dicom;
+import salus.env;
+import salus.fhir;
+import salus.fs;
+import salus.http;
+import salus.json;
+
+fn boundary(name: str) {
+    if env::arg(2) == name {
+        io::println(name);
+        let _ = io::read_line();
+    }
+}
+
+fn archive(source: str, target: str) -> bool {
+    let image = bytes::new(65536);
+    let size = file::read(source, image);
+    if size <= 0 { return false; }
+    if !fs::exists(target) && file::publish_new(target, image) < 0 { return false; }
+    let saved = bytes::new(65536);
+    if file::read(target, saved) != size { return false; }
+    for i in 0..size {
+        if bytes::get(image, i) != bytes::get(saved, i) { return false; }
+    }
+    true
+}
+
+// The loopback peer preserves the exact submitted JSON. A mismatched
+// resource or an ambiguous response must leave the job pending.
+fn register(port: i32, study: str, body: str) -> bool {
+    let path = f"/ImagingStudy/{study}";
+    let mime = "application/fhir+json";
+    let prior = match http::request_raii("GET", "127.0.0.1", port, path, mime, "", 3000) {
+        Ok(r) => r,
+        Err(_) => { return false; },
+    };
+    if prior.status() == 200 { return prior.body() == body; }
+    if prior.status() != 404 { return false; }
+    match http::request_raii("PUT", "127.0.0.1", port, path, mime, body, 3000) {
+        Ok(r) => r.status() == 201,
+        Err(_) => false,
+    }
+}
+
+fn resume(h: i32, root: str, port: i32) -> i32 {
+    let inbox = f"{root}/quarantine";
+    let name = fs::list_dir(inbox);
+    if name == "" { return 10; }
+    let original = f"{inbox}/{name}";
+    let ds = match dicom::open_part10(original) {
+        Ok(d) => d,
+        Err(_) => { return 11; },
+    };
+    let sop = ds.get_raw(dicom::tag_sop_instance_uid());
+    let study = ds.get_raw(dicom::tag_study_instance_uid());
+    let series = ds.get_raw(dicom::tag_series_instance_uid());
+    let sop_class = ds.get_raw("00080016");
+    let modality = ds.get_raw(dicom::tag_modality());
+    let patient = PatientId::new("SALUS_SYNTHETIC");
+    if sop == "" || name != f"{sop}.dcm" || study == "" || series == "" ||
+       sop_class == "" || modality != "CT" ||
+       !ds.matches_patient(&patient).unwrap_or(false) { return 12; }
+    let coding = json::object2(json::kv_str("system", "urn:ietf:rfc:3986"),
+        json::kv_str("code", f"urn:oid:{sop_class}"));
+    let instance = json::object2(json::kv_str("uid", sop), f"\"sopClass\":{coding}");
+    let device = json::object1(json::kv_str("code", modality));
+    let entry = json::object3(json::kv_str("uid", series), f"\"modality\":{device}",
+        f"\"instance\":[{instance}]");
+    var extra = Vec::<str>::new();
+    extra.push(f"\"series\":[{entry}]");
+    let record = fhir::FhirImagingStudy {
+        id: study, status: "available",
+        identifier_system: "urn:dicom:uid", identifier_value: f"urn:oid:{study}",
+        identifier_raw_json: "", subject_ref: "Patient/fixture",
+        extension_json: "", extra_json_kv: extra,
+    };
+    let body = fhir::build_imaging_study_json(&record).unwrap_or("");
+    if body == "" { return 13; }
+
+    // The durable receipt is the recovery source even if no SQL row exists.
+    if db::begin(h) != 0 || db::journal_append(h, sop, body, 1) < 0 { return 14; }
+    boundary("uncommitted");
+    if db::commit(h) != 0 { return 15; }
+    boundary("pending");
+    if !archive(original, f"{root}/archive/{name}") { return 16; }
+    boundary("archived");
+    if db::journal_state(h, sop) == db::journal_done() {
+        if db::get(h, sop) != study { return 17; }
+        return 0;
+    }
+    let pending = db::journal_list_pending(h).unwrap_or(Vec::<db::PendingJournalEntry>::new());
+    if pending.len() != 1 || pending[0].key != sop || pending[0].payload != body { return 18; }
+    if !register(port, study, body) { return 19; }
+    boundary("registered");
+    if db::begin(h) != 0 || db::put(h, sop, study, 2) != 0 ||
+       db::journal_mark_done(h, sop) != 0 { return 20; }
+    boundary("completing");
+    if db::commit(h) != 0 { return 21; }
+    boundary("done");
+    0
+}
+
+fn run_worker() -> i32 {
+    let root = env::arg(0);
+    let h = db::open_wal_exclusive(f"{root}/jobs.db");
+    if h == db::err_locked() { return 2; }
+    if h <= 0 { return 3; }
+    if env::arg(3) == "receive" {
+        var receiver = match dicom::open_store_scp("SALUS", 0, f"{root}/quarantine") {
+            Ok(s) => s,
+            Err(_) => { return 4; },
+        };
+        io::println(f"ready {receiver.port()}");
+        // The sender reports C-STORE success before the parent releases us.
+        let _ = io::read_line();
+        if receiver.received_count() != 1 || receiver.stop().is_err() { return 5; }
+        boundary("acknowledged");
+    }
+    let rc = resume(h, root, text::parse_i32(env::arg(1)));
+    if db::close(h) != 0 { return 6; }
+    rc
+}
+
+fn main() {
+    io::println(f"result {run_worker()}");
+}

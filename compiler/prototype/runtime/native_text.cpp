@@ -1,4 +1,5 @@
 #include "native_text.hpp"
+#include "native_object.hpp"
 #include "i32.hpp"
 #include "scalar_io.hpp"
 #include "../../../runtime/abi/salus_rt_sha256.h"
@@ -11,12 +12,16 @@
 #include <cstring>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 #if defined(_WIN32)
 #error "Salus native runtime targets POSIX hosts only (see docs/adr/adr-013-posix-v1-platform-policy.md)"
 #endif
+#include <sys/mman.h>
 #if !defined(__APPLE__)
 #include <cerrno>
 #include <fcntl.h>
@@ -864,7 +869,515 @@ bool try_call_builtin_crypto_extern(std::string_view name,
         }
         return true;
     }
+    if (name == "salus_rt_crypto_hmac_blake2b_secret" || name == "salus_rt_crypto_hmac_blake2b_bytes_secret") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc, {K::Text, K::Text, K::I64})) return false;
+        const std::string& key = *args[0].text;
+        const std::string& data = *args[1].text;
+        set_crypto_text(out, salus_rt_crypto_hmac_blake2b_hex_n(
+            key.data(), static_cast<std::int64_t>(key.size()),
+            data.data(), clamp_crypto_len(data, args[2].i64)));
+        return true;
+    }
+    if (name == "salus_rt_crypto_hmac_sha256_secret" || name == "salus_rt_crypto_hmac_sha256_bytes_secret") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc, {K::Text, K::Text, K::I64})) return false;
+        const std::string& key = *args[0].text;
+        const std::string& data = *args[1].text;
+        set_crypto_text(out, salus_rt_crypto_hmac_sha256_hex_n(
+            key.data(), static_cast<std::int64_t>(key.size()),
+            data.data(), clamp_crypto_len(data, args[2].i64)));
+        return true;
+    }
+    if (name == "salus_rt_crypto_aead_seal_hex_secret" ||
+        name == "salus_rt_crypto_aead_open_str_secret" ||
+        name == "salus_rt_crypto_aead_seal_bytes_hex_secret" ||
+        name == "salus_rt_crypto_aead_open_bytes_hex_secret") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc,
+                              {K::Text, K::Text, K::I64, K::Text, K::I64, K::Text, K::I64})) {
+            return false;
+        }
+        const std::string& k = *args[0].text;
+        const std::string& n = *args[1].text;
+        const std::string& ad = *args[3].text;
+        const std::string& p = *args[5].text;
+        const auto valid_aead_len = [](const std::string& s, std::int64_t len) -> bool {
+            return len >= 0 && static_cast<std::uint64_t>(len) <= static_cast<std::uint64_t>(s.size());
+        };
+        if (!valid_aead_len(n, args[2].i64) || !valid_aead_len(ad, args[4].i64) || !valid_aead_len(p, args[6].i64)) {
+            const bool is_open = (name == "salus_rt_crypto_aead_open_str_secret" ||
+                                  name == "salus_rt_crypto_aead_open_bytes_hex_secret");
+            set_crypto_text(out, is_open ? "0:invalid_input" : "");
+            return true;
+        }
+        const auto kl = static_cast<std::int64_t>(k.size());
+        const auto nl = args[2].i64;
+        const auto al = args[4].i64;
+        const auto pl = args[6].i64;
+        if (name == "salus_rt_crypto_aead_seal_hex_secret") {
+            set_crypto_text(out, salus_rt_crypto_aead_seal_hex_n(
+                k.data(), kl, n.data(), nl, ad.data(), al, p.data(), pl));
+        } else if (name == "salus_rt_crypto_aead_open_str_secret") {
+            set_crypto_text(out, salus_rt_crypto_aead_open_str_n(
+                k.data(), kl, n.data(), nl, ad.data(), al, p.data(), pl));
+        } else if (name == "salus_rt_crypto_aead_seal_bytes_hex_secret") {
+            set_crypto_text(out, salus_rt_crypto_aead_seal_bytes_hex_n(
+                k.data(), kl, n.data(), nl, ad.data(), al, p.data(), pl));
+        } else {
+            set_crypto_text(out, salus_rt_crypto_aead_open_bytes_hex_n(
+                k.data(), kl, n.data(), nl, ad.data(), al, p.data(), pl));
+        }
+        return true;
+    }
+    if (name == "salus_rt_crypto_pseudonymize_pid_secret") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc, {K::Text, K::Text})) return false;
+        const std::string& k = *args[0].text;
+        const std::string& pid = *args[1].text;
+        const auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+        std::size_t lo = 0;
+        std::size_t hi = pid.size();
+        while (lo < hi && is_ws(pid[lo])) ++lo;
+        while (hi > lo && is_ws(pid[hi - 1])) --hi;
+        if (lo == hi) {
+            set_crypto_text(out, "");
+            return true;
+        }
+        static constexpr char kDomain[] = "salus-pid-v1:";
+        std::uint8_t mac[32]{};
+        char hex[65]{};
+        salus_hmac_sha256_domain(
+            reinterpret_cast<const std::uint8_t*>(k.data()), k.size(),
+            reinterpret_cast<const std::uint8_t*>(kDomain), sizeof(kDomain) - 1,
+            reinterpret_cast<const std::uint8_t*>(pid.data() + lo), hi - lo,
+            mac);
+        salus_sha256_to_hex(mac, sizeof(mac), hex);
+        crypto_wipe(mac, sizeof(mac));
+        set_crypto_text(out, hex);
+        return true;
+    }
     return false;
 }
 
 } // namespace salus::native
+
+namespace {
+
+constexpr std::uint64_t kSecretCstrMagic = 0x53414C5553534543ULL; // "SALUSSEC"
+
+struct SecretCstrHeader {
+    std::uint64_t magic;
+    std::uint64_t byte_len;
+};
+
+void wipe_memory_barrier(void* ptr, std::size_t len) noexcept {
+    if (!ptr || len == 0u) return;
+    crypto_wipe(ptr, len);
+#if defined(__GNUC__) || defined(__clang__)
+    asm volatile("" : : "r"(ptr), "r"(len) : "memory");
+#endif
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+}
+
+std::atomic<bool> g_secret_quarantine_active{false};
+std::atomic<std::uint64_t> g_secret_cstr_wipe_count{0};
+
+struct SecretQuarantineState {
+    std::mutex mu;
+    std::vector<std::pair<std::uint8_t*, std::size_t>> bufs;
+    std::vector<std::pair<std::uint8_t*, std::size_t>> cstr_bufs;
+    std::uint64_t count = 0;
+    std::uint64_t last_addr = 0;
+    std::int64_t last_size = 0;
+};
+
+SecretQuarantineState& secret_quarantine_state() {
+    static auto* state = new SecretQuarantineState();
+    return *state;
+}
+
+struct SecretResource final : salus::SyncResource {
+    std::uint8_t* data = nullptr;
+    std::size_t len = 0;
+    bool mlocked = false;
+
+    SecretResource(const std::uint8_t* src, std::size_t n) : len(n) {
+        const std::size_t alloc_n = n > 0u ? n : 1u;
+        data = static_cast<std::uint8_t*>(std::malloc(alloc_n));
+        if (!data) std::abort();
+        if (n > 0u && src) {
+            std::memcpy(data, src, n);
+        } else {
+            data[0] = 0;
+        }
+    }
+
+    SecretResource(const SecretResource&) = delete;
+    SecretResource& operator=(const SecretResource&) = delete;
+
+    bool try_mlock() noexcept {
+        if (len == 0u || mlocked) return true;
+        if (!data) return false;
+        if (::mlock(data, len) == 0) {
+            mlocked = true;
+            return true;
+        }
+        return false;
+    }
+
+    void wipe_and_release() noexcept {
+        if (!data) return;
+        const std::size_t alloc_n = len > 0u ? len : 1u;
+        wipe_memory_barrier(data, alloc_n);
+        if (mlocked) {
+            (void)::munlock(data, len);
+            mlocked = false;
+        }
+        if (g_secret_quarantine_active.load(std::memory_order_acquire)) {
+            auto& qs = secret_quarantine_state();
+            std::lock_guard<std::mutex> lock(qs.mu);
+            if (g_secret_quarantine_active.load(std::memory_order_relaxed)) {
+                qs.bufs.emplace_back(data, len);
+                ++qs.count;
+                qs.last_addr = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(data));
+                qs.last_size = static_cast<std::int64_t>(len);
+                data = nullptr;
+                len = 0;
+                return;
+            }
+        }
+        std::free(data);
+        data = nullptr;
+        len = 0;
+    }
+
+    void on_drop(bool) noexcept override { wipe_and_release(); }
+    ~SecretResource() noexcept override { wipe_and_release(); }
+};
+
+salus::native::Object* make_secret_object(const std::uint8_t* src, std::size_t len) {
+    auto* obj = new salus::native::Object{};
+    obj->destructor = nullptr;
+    obj->hit = nullptr;
+    obj->created = {};
+    obj->sync_resource = std::make_unique<SecretResource>(src, len);
+    return obj;
+}
+
+const SecretResource* secret_resource_of(const salus::native::Object* obj) noexcept {
+    if (!obj || !obj->sync_resource) return nullptr;
+    return dynamic_cast<const SecretResource*>(obj->sync_resource.get());
+}
+
+SecretResource* secret_resource_mut_of(salus::native::Object* obj) noexcept {
+    if (!obj || !obj->sync_resource) return nullptr;
+    return dynamic_cast<SecretResource*>(obj->sync_resource.get());
+}
+
+char* alloc_secret_cstr_bytes(const std::uint8_t* bytes, std::size_t len) {
+    const std::size_t total = sizeof(SecretCstrHeader) + len + 1u;
+    auto* raw = static_cast<std::uint8_t*>(std::malloc(total));
+    if (!raw) std::abort();
+    auto* hdr = reinterpret_cast<SecretCstrHeader*>(raw);
+    hdr->magic = kSecretCstrMagic;
+    hdr->byte_len = static_cast<std::uint64_t>(len);
+    char* body = reinterpret_cast<char*>(raw + sizeof(SecretCstrHeader));
+    if (len > 0u && bytes) std::memcpy(body, bytes, len);
+    body[len] = '\0';
+    return body;
+}
+
+std::string_view normalize_patient_id_sv(std::string_view sv) noexcept {
+    const auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (!sv.empty() && is_ws(sv.front())) sv.remove_prefix(1);
+    while (!sv.empty() && is_ws(sv.back())) sv.remove_suffix(1);
+    return sv;
+}
+
+} // namespace
+
+extern "C" {
+
+salus::native::Object* salus_secret_from_text(salus::native::Text* text, std::int32_t wipe_source) {
+    const std::string_view sv = view(text);
+    salus::native::Object* obj = make_secret_object(
+        reinterpret_cast<const std::uint8_t*>(sv.data()), sv.size());
+    if (wipe_source != 0 && text &&
+        std::atomic_ref(text->references).load(std::memory_order_acquire) == 1) {
+        auto* builder = static_cast<Builder*>(text);
+        if (!builder->storage.empty()) {
+            wipe_memory_barrier(builder->storage.data(), builder->storage.size());
+            builder->storage.clear();
+            builder->sync();
+        }
+    }
+    return obj;
+}
+
+salus::native::Object* salus_secret_from_bytes(salus::native::Object* bytes_obj) {
+    std::vector<std::uint8_t> tmp;
+    if (bytes_obj && bytes_obj->resource) {
+        (void)salus::live_io::extract_and_wipe_bytes(bytes_obj->resource.get(), tmp);
+    }
+    salus::native::Object* out = make_secret_object(tmp.data(), tmp.size());
+    if (!tmp.empty()) {
+        wipe_memory_barrier(tmp.data(), tmp.size());
+        tmp.clear();
+    }
+    delete bytes_obj;
+    return out;
+}
+
+salus::native::Object* salus_secret_from_u8_array(salus::native::Array* arr, std::int32_t len) {
+    const std::size_t n = len > 0 ? static_cast<std::size_t>(len) : 0u;
+    std::vector<std::uint8_t> tmp(n, 0u);
+    if (arr && n > 0u) {
+        for (std::size_t i = 0; i < n; ++i) {
+            const void* elem = salus_array_at(arr, static_cast<std::int32_t>(i));
+            if (elem) std::memcpy(&tmp[i], elem, 1u);
+        }
+    }
+    salus::native::Object* out = make_secret_object(tmp.data(), tmp.size());
+    if (!tmp.empty()) {
+        wipe_memory_barrier(tmp.data(), tmp.size());
+        tmp.clear();
+    }
+    return out;
+}
+
+salus::native::Object* salus_secret_from_raw(void* staging_ptr, std::int64_t len) {
+    const std::size_t n = len > 0 ? static_cast<std::size_t>(len) : 0u;
+    salus::native::Object* out = make_secret_object(
+        static_cast<const std::uint8_t*>(staging_ptr), n);
+    if (staging_ptr && n > 0u) {
+        wipe_memory_barrier(staging_ptr, n);
+    }
+    return out;
+}
+
+std::int32_t salus_secret_ct_eq(const salus::native::Object* a, const salus::native::Object* b) {
+    const SecretResource* ra = secret_resource_of(a);
+    const SecretResource* rb = secret_resource_of(b);
+    if (!ra || !rb) return 0;
+    return salus_rt_crypto_ct_eq_n(
+        reinterpret_cast<const char*>(ra->data), static_cast<std::int64_t>(ra->len),
+        reinterpret_cast<const char*>(rb->data), static_cast<std::int64_t>(rb->len));
+}
+
+std::int32_t salus_secret_byte_len(const salus::native::Object* secret) {
+    const SecretResource* r = secret_resource_of(secret);
+    if (!r) return 0;
+    if (r->len > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+        return std::numeric_limits<std::int32_t>::max();
+    }
+    return static_cast<std::int32_t>(r->len);
+}
+
+std::int32_t salus_secret_try_mlock(salus::native::Object* secret) {
+    SecretResource* r = secret_resource_mut_of(secret);
+    return (r && r->try_mlock()) ? 1 : 0;
+}
+
+char* salus_secret_cstr_alloc(const salus::native::Object* secret) {
+    const SecretResource* r = secret_resource_of(secret);
+    if (!r) return alloc_secret_cstr_bytes(nullptr, 0u);
+    return alloc_secret_cstr_bytes(r->data, r->len);
+}
+
+char* salus_text_secret_cstr_alloc(const salus::native::Text* value) {
+    const std::string_view sv = view(value);
+    return alloc_secret_cstr_bytes(reinterpret_cast<const std::uint8_t*>(sv.data()), sv.size());
+}
+
+std::int64_t salus_secret_cstr_len(const char* ptr) {
+    if (!ptr) return 0;
+    const auto* hdr = reinterpret_cast<const SecretCstrHeader*>(
+        reinterpret_cast<const std::uint8_t*>(ptr) - sizeof(SecretCstrHeader));
+    if (hdr->magic == kSecretCstrMagic) {
+        return static_cast<std::int64_t>(hdr->byte_len);
+    }
+    return static_cast<std::int64_t>(std::strlen(ptr));
+}
+
+std::int32_t salus_secret_cstr_has_nul(const char* ptr) {
+    if (!ptr) return 0;
+    const std::int64_t len = salus_secret_cstr_len(ptr);
+    if (len <= 0) return 0;
+    return std::memchr(ptr, '\0', static_cast<std::size_t>(len)) != nullptr ? 1 : 0;
+}
+
+void salus_secret_cstr_free(char* ptr) {
+    if (!ptr) return;
+    auto* raw = reinterpret_cast<std::uint8_t*>(ptr) - sizeof(SecretCstrHeader);
+    auto* hdr = reinterpret_cast<SecretCstrHeader*>(raw);
+    if (hdr->magic != kSecretCstrMagic) std::abort();
+    const std::size_t body_len = static_cast<std::size_t>(hdr->byte_len);
+    const std::size_t total = sizeof(SecretCstrHeader) + body_len + 1u;
+    wipe_memory_barrier(raw, total);
+    g_secret_cstr_wipe_count.fetch_add(1u, std::memory_order_relaxed);
+    if (g_secret_quarantine_active.load(std::memory_order_acquire)) {
+        auto& qs = secret_quarantine_state();
+        std::lock_guard<std::mutex> lock(qs.mu);
+        if (g_secret_quarantine_active.load(std::memory_order_relaxed)) {
+            qs.cstr_bufs.emplace_back(raw, total);
+            return;
+        }
+    }
+    std::free(raw);
+}
+
+void salus_rt_secret_quarantine_begin() {
+    auto& qs = secret_quarantine_state();
+    std::lock_guard<std::mutex> lock(qs.mu);
+    for (auto& [p, _] : qs.bufs) std::free(p);
+    qs.bufs.clear();
+    for (auto& [p, _] : qs.cstr_bufs) std::free(p);
+    qs.cstr_bufs.clear();
+    qs.count = 0;
+    qs.last_addr = 0;
+    qs.last_size = 0;
+    g_secret_cstr_wipe_count.store(0u, std::memory_order_relaxed);
+    g_secret_quarantine_active.store(true, std::memory_order_release);
+}
+
+std::uint64_t salus_rt_secret_quarantine_count() {
+    auto& qs = secret_quarantine_state();
+    std::lock_guard<std::mutex> lock(qs.mu);
+    return qs.count;
+}
+
+std::uint64_t salus_rt_secret_quarantine_last_addr() {
+    auto& qs = secret_quarantine_state();
+    std::lock_guard<std::mutex> lock(qs.mu);
+    return qs.last_addr;
+}
+
+std::int64_t salus_rt_secret_quarantine_last_size() {
+    auto& qs = secret_quarantine_state();
+    std::lock_guard<std::mutex> lock(qs.mu);
+    return qs.last_size;
+}
+
+std::int32_t salus_rt_secret_quarantine_any_nonzero() {
+    auto& qs = secret_quarantine_state();
+    std::lock_guard<std::mutex> lock(qs.mu);
+    for (const auto& [p, len] : qs.bufs) {
+        const volatile std::uint8_t* vp = p;
+        const std::size_t n = len > 0u ? len : 1u;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (vp[i] != 0u) return 1;
+        }
+    }
+    return 0;
+}
+
+void salus_rt_secret_quarantine_end() {
+    auto& qs = secret_quarantine_state();
+    std::lock_guard<std::mutex> lock(qs.mu);
+    g_secret_quarantine_active.store(false, std::memory_order_release);
+    for (auto& [p, _] : qs.bufs) std::free(p);
+    qs.bufs.clear();
+    for (auto& [p, _] : qs.cstr_bufs) std::free(p);
+    qs.cstr_bufs.clear();
+}
+
+std::uint64_t salus_rt_secret_cstr_wipe_count() {
+    return g_secret_cstr_wipe_count.load(std::memory_order_relaxed);
+}
+
+std::int32_t salus_rt_secret_cstr_quarantine_any_nonzero() {
+    auto& qs = secret_quarantine_state();
+    std::lock_guard<std::mutex> lock(qs.mu);
+    for (const auto& [p, total] : qs.cstr_bufs) {
+        const volatile std::uint8_t* vp = p;
+        for (std::size_t i = 0; i < total; ++i) {
+            if (vp[i] != 0u) return 1;
+        }
+    }
+    return 0;
+}
+
+salus::native::Text* salus_patient_id_normalize(const salus::native::Text* raw) {
+    return new Builder(std::string(normalize_patient_id_sv(view(raw))));
+}
+
+std::int32_t salus_patient_id_ct_eq(const salus::native::Text* a, const salus::native::Text* b) {
+    const std::string_view na = normalize_patient_id_sv(view(a));
+    const std::string_view nb = normalize_patient_id_sv(view(b));
+    if (na.empty() || nb.empty()) return 0;
+    return salus_rt_crypto_ct_eq_n(
+        na.data(), static_cast<std::int64_t>(na.size()),
+        nb.data(), static_cast<std::int64_t>(nb.size()));
+}
+
+std::int32_t salus_patient_id_is_empty(const salus::native::Text* a) {
+    return normalize_patient_id_sv(view(a)).empty() ? 1 : 0;
+}
+
+const char* salus_rt_crypto_hmac_blake2b_secret(const char* key_cstr, const char* data, std::int64_t data_len) {
+    return salus_rt_crypto_hmac_blake2b_hex_n(key_cstr, salus_secret_cstr_len(key_cstr), data, data_len);
+}
+
+const char* salus_rt_crypto_hmac_blake2b_bytes_secret(const char* key_cstr, const char* data, std::int64_t data_len) {
+    return salus_rt_crypto_hmac_blake2b_hex_n(key_cstr, salus_secret_cstr_len(key_cstr), data, data_len);
+}
+
+const char* salus_rt_crypto_hmac_sha256_secret(const char* key_cstr, const char* data, std::int64_t data_len) {
+    return salus_rt_crypto_hmac_sha256_hex_n(key_cstr, salus_secret_cstr_len(key_cstr), data, data_len);
+}
+
+const char* salus_rt_crypto_hmac_sha256_bytes_secret(const char* key_cstr, const char* data, std::int64_t data_len) {
+    return salus_rt_crypto_hmac_sha256_hex_n(key_cstr, salus_secret_cstr_len(key_cstr), data, data_len);
+}
+
+const char* salus_rt_crypto_aead_seal_hex_secret(
+    const char* key_cstr, const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len, const char* pt, std::int64_t pt_len) {
+    return salus_rt_crypto_aead_seal_hex_n(
+        key_cstr, salus_secret_cstr_len(key_cstr), nonce_hex, nonce_len, ad, ad_len, pt, pt_len);
+}
+
+const char* salus_rt_crypto_aead_open_str_secret(
+    const char* key_cstr, const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len, const char* sealed_hex, std::int64_t sealed_len) {
+    return salus_rt_crypto_aead_open_str_n(
+        key_cstr, salus_secret_cstr_len(key_cstr), nonce_hex, nonce_len, ad, ad_len, sealed_hex, sealed_len);
+}
+
+const char* salus_rt_crypto_aead_seal_bytes_hex_secret(
+    const char* key_cstr, const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len, const char* pt_hex, std::int64_t pt_hex_len) {
+    return salus_rt_crypto_aead_seal_bytes_hex_n(
+        key_cstr, salus_secret_cstr_len(key_cstr), nonce_hex, nonce_len, ad, ad_len, pt_hex, pt_hex_len);
+}
+
+const char* salus_rt_crypto_aead_open_bytes_hex_secret(
+    const char* key_cstr, const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len, const char* sealed_hex, std::int64_t sealed_len) {
+    return salus_rt_crypto_aead_open_bytes_hex_n(
+        key_cstr, salus_secret_cstr_len(key_cstr), nonce_hex, nonce_len, ad, ad_len, sealed_hex, sealed_len);
+}
+
+const char* salus_rt_crypto_pseudonymize_pid_secret(const char* key_cstr, const char* pid_cstr) {
+    static thread_local char hex[65];
+    const std::int64_t klen = salus_secret_cstr_len(key_cstr);
+    const std::int64_t plen = salus_secret_cstr_len(pid_cstr);
+    const std::string_view pid_sv =
+        (pid_cstr && plen > 0) ? normalize_patient_id_sv(std::string_view(pid_cstr, static_cast<std::size_t>(plen)))
+                               : std::string_view{};
+    if (pid_sv.empty()) {
+        hex[0] = '\0';
+        return hex;
+    }
+    static constexpr char kDomain[] = "salus-pid-v1:";
+    const char* k = key_cstr ? key_cstr : "";
+    const std::size_t kn = klen > 0 ? static_cast<std::size_t>(klen) : 0u;
+    std::uint8_t mac[32]{};
+    salus_hmac_sha256_domain(
+        reinterpret_cast<const std::uint8_t*>(k), kn,
+        reinterpret_cast<const std::uint8_t*>(kDomain), sizeof(kDomain) - 1,
+        reinterpret_cast<const std::uint8_t*>(pid_sv.data()), pid_sv.size(),
+        mac);
+    salus_sha256_to_hex(mac, sizeof(mac), hex);
+    crypto_wipe(mac, sizeof(mac));
+    return hex;
+}
+
+} // extern "C"

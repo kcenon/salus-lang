@@ -1453,7 +1453,7 @@ class ExamplesEndToEnd(unittest.TestCase):
         phi_tokens = ("MRN-SECRET-9001", "HONG", "GILDONG")
         mrn_key = "salus-e2e-mrn-hmac-key-0001"
         mrn_key_alt = "salus-e2e-mrn-hmac-key-0002"
-        canonical_mrn = b"salus-gw-mrn-v1|15:MRN-SECRET-9001|0:"
+        canonical_mrn = b"salus-pid-v1:\x1fMRN-SECRET-9001"
         expected_fhir_id = "pat-" + hmac.new(mrn_key.encode("utf-8"), canonical_mrn, hashlib.sha256).hexdigest()[:32]
         expected_alt_id = "pat-" + hmac.new(mrn_key_alt.encode("utf-8"), canonical_mrn, hashlib.sha256).hexdigest()[:32]
         self.assertNotEqual(expected_fhir_id, expected_alt_id)

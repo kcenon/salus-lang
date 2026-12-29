@@ -1,0 +1,13 @@
+#![safety_class(C)]
+module work;
+
+#[init]
+fn init_helper() -> Box<i32> {
+    Box::new(3)
+}
+
+fn call_helper() -> Box<i32> {
+    init_helper() // expect-error: E_PROFILE #[init]
+}
+
+fn main() {}

@@ -5,6 +5,17 @@ on:
     branches: [develop, main]
     paths:
       - "compiler/prototype/**"
+      - "runtime/abi/**"
+      - "stdlib/salus/**"
+      - "examples/hospital_gateway/**"
+      - "examples/dicom/**"
+      - "tests/run/declarative/async_enum_*.sal"
+      - "tests/prototype/support/imaging_recovery.sal"
+      - "tests/prototype/support/pacs_before_ack.c"
+      - "tests/prototype/test_rt_db_crash_recovery.py"
+      - "tools/install-release.sh"
+      - "tools/reproduce_gateway.py"
+      - "VERSION"
       - "tests/prototype/test_sbom_sealed_integrity.py"
       - ".github/workflows/reproducible-build.yml"
   schedule:
@@ -29,7 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Install build toolchain
-        run: bash scripts/ci/pin_apt.sh clang make python3
+        run: bash scripts/ci/pin_apt.sh clang make python3 libsqlite3-dev libssl-dev
 
       - name: Perform two independent deterministic builds and verify byte-identical outputs
         env:
@@ -80,6 +91,14 @@ jobs:
           EOF
           echo "REPRODUCIBLE_BUILD_OK sha256=${salus_sha}"
 
+      - name: Compare installed user and source maintainer gateway checks
+        run: |
+          python3 -IB tools/reproduce_gateway.py --role user \
+            --build-dir compiler/prototype/build-repro-a > /tmp/gateway-user.json
+          python3 -IB tools/reproduce_gateway.py --role maintainer \
+            --build-dir compiler/prototype/build-repro-b --compare-user /tmp/gateway-user.json \
+            > /tmp/gateway-maintainer.json
+
       - name: Run SBOM, provenance, and deployment integrity verification tests
         env:
           SALUS_BIN: ${{ github.workspace }}/compiler/prototype/build-repro-a/salus
@@ -89,4 +108,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reproducible-build-provenance
-          path: /tmp/repro-provenance.json
+          path: |
+            /tmp/repro-provenance.json
+            /tmp/gateway-user.json
+            /tmp/gateway-maintainer.json
+          if-no-files-found: error

@@ -99,6 +99,8 @@ struct RuntimeUse {
     bool owned_cell = false;
     bool owned_tag = false;
     bool owned_drop = false;
+    bool owned_assign = false;
+    bool owned_clone_copy = false;
     bool unboxed_dtor = false;
     bool object_slice = false;
     bool arc = false;
@@ -193,6 +195,10 @@ struct RuntimeUse {
     bool i64_round_convert = false;
     bool text_cstr = false;
     bool text_from_cstr = false;
+    bool secret_ops = false;
+    bool secret_cstr = false;
+    bool patient_id_ops = false;
+    bool audit_checkpoint_c = false;
     bool coro_core = false;
     bool coro_req_send = false;
     bool coro_req_recv = false;

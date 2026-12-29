@@ -120,7 +120,7 @@
 | 목적 | 명령 |
 |---|---|
 | 정적 검사만 수행 | `salus check app.sal` · `--max-errors 50` · `--library` (`main` 없는 모듈) |
-| 실행 | `salus run app.sal` · `--engine mir` · `--input 파일` |
+| 실행 | `salus run app.sal` · `--engine ast` · `--input 파일` |
 | 실행 파일 빌드 | `salus build -o app app.sal` |
 | 테스트 | `salus test app.sal` · `--engines=both` · `--filter 이름` · `--verifies ID` |
 | 요구사항 추적성 검증 | `salus trace app.sal` · `--requirements ids.txt` · `--impact 커밋..커밋` |
@@ -147,6 +147,7 @@
 | `E_BORROW` · `E_LIFETIME` | borrow 규칙 위반, 소유자보다 오래 유지되는 참조 | 검사 |
 | `E_MATCH` | exhaustive match 미충족 (처리하지 않은 분기 존재) | 검사 |
 | `E_MIR` | MIR 실행 엔진·빌드가 아직 지원하지 않는 구문 (AST에서는 실행 가능) | 실행·빌드 전 |
+| `E_AST` | 동결된 AST 인터프리터·기본 REPL 범위를 벗어난 신규 구문 (`salus run` / `--engine mir` 또는 `salus build` 사용) | AST 실행·REPL 커밋 전 |
 | `E_MODULE_…` · `E_PROJECT…` | 모듈 및 프로젝트 파일 오류 | 검사 |
 | `E_TEST_…` · `E_TRACE_…` | 테스트 결과 비교 및 요구사항 연결 오류 | 테스트·추적 |
 | `E_RUNTIME` | 오버플로, 0으로 나눗셈, 범위 밖 인덱스(index), 계약 위반, 교착 상태 | 실행 중 |

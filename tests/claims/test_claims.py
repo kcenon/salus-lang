@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).resolve().parent
 SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 # 대장에서 "시험함"으로 올린 주장이다. 주장마다 거부 사례와 허용 사례가 모두 있어야 한다.
-PROMOTED = ("CL-03", "CL-06", "CL-07", "CL-08", "CL-11", "CL-12", "CL-19", "CL-27", "CL-31", "CL-32", "CL-35", "CL-41", "CL-44", "CL-62", "CL-70")
+PROMOTED = ("CL-03", "CL-04", "CL-06", "CL-07", "CL-08", "CL-11", "CL-12", "CL-19", "CL-27", "CL-31", "CL-32", "CL-35", "CL-41", "CL-43", "CL-44", "CL-62", "CL-70", "CL-72")
 # 사례는 통과하지만 올리지 않은 주장을 둔다.
 # CL-08은 여기 있다가 ANO-006을 고친 뒤 올렸다. CL-11·CL-35·CL-70은 시험 단계가 P1a 밖(P2·P3b)까지 걸쳐 여기 있었고,
 # 2026-11-30에 소유자가 관제의 권고대로 진행을 지시해 판정 기준을 바꿔 범위를 적은 "시험함"으로 올렸다.
@@ -54,6 +54,7 @@ AUDIT = re.compile(r"^//\s*audit:\s?(.*)$")
 CLAIM = re.compile(r"^//\s*claim:\s*(CL-\d+)\s*$")
 RULE = re.compile(r"^//\s*rule:\s*\S")
 RELEASE = re.compile(r"^//\s*release\s*$")
+ENGINES_MIR_NATIVE = re.compile(r"^//\s*engines:\s*mir,\s*native\s*$")
 TIMEOUT = 60
 
 
@@ -67,6 +68,7 @@ class Case:
         self.claims = [found.group(1) for found in map(CLAIM.match, rows) if found]
         self.has_rule = any(RULE.match(row) for row in rows)
         self.release = any(RELEASE.match(row) for row in rows)
+        self.mir_native_only = any(ENGINES_MIR_NATIVE.match(row) for row in rows)
         self.out = "".join(found.group(1) + "\n" for found in map(OUT.match, rows) if found)
         self.audit = [found.group(1) for found in map(AUDIT.match, rows) if found]
         self.rejects, self.fails = [], []
@@ -158,8 +160,16 @@ class ClaimCases(unittest.TestCase):
             with self.subTest(case=case.name):
                 checked = invoke("check", case.entry)
                 self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
-                for engine in ("ast", "mir"):
-                    self.check_run(case, engine, invoke("run", "--engine", engine, case.entry))
+                if case.mir_native_only:
+                    self.check_run(case, "mir", invoke("run", "--engine", "mir", case.entry))
+                    ast_ran = invoke("run", "--engine", "ast", case.entry)
+                    ast_diags, _ = diagnostics(ast_ran.stderr)
+                    self.assertEqual(ast_ran.returncode, 1, ("ast-freeze", ast_ran.stderr))
+                    self.assertEqual(ast_ran.stdout, "", ("ast-freeze", ast_ran.stderr))
+                    self.assertTrue(any(code == "E_AST" for _, _, code in ast_diags), ("ast-freeze", ast_ran.stderr))
+                else:
+                    for engine in ("ast", "mir"):
+                        self.check_run(case, engine, invoke("run", "--engine", engine, case.entry))
         if native_compiler() is None:
             self.skipTest("clang++가 없어 네이티브 실행은 대조하지 않았다")
         with tempfile.TemporaryDirectory() as work:
@@ -176,6 +186,24 @@ class ClaimCases(unittest.TestCase):
                             self.assertEqual(built_rel.returncode, 0, built_rel.stderr)
                             self.check_run(case, "native-release",
                                            subprocess.run([str(rel_binary)], capture_output=True, text=True, timeout=TIMEOUT))
+
+    def test_cl62_default_run_executes_checked_mir_only(self):
+        cl62_cases = [case for case in collect() if case.claim == "CL-62"]
+        kinds = {"reject" if case.rejects else ("fails" if case.fails else "accept") for case in cl62_cases}
+        self.assertEqual(kinds, {"reject", "fails", "accept"})
+        for case in cl62_cases:
+            with self.subTest(case=case.name):
+                ran = invoke("run", case.entry)
+                if case.rejects:
+                    self.assertEqual((ran.returncode, ran.stdout, diagnostics(ran.stderr)),
+                                     (1, "", (case.rejects, [])), ("default", ran.stderr))
+                else:
+                    self.check_run(case, "default", ran)
+                    if not case.fails:
+                        traced = invoke("run", "--trace-mir", case.entry)
+                        self.assertEqual(traced.returncode, 0, traced.stderr)
+                        self.assertEqual(traced.stdout, case.out)
+                        self.assertIn("hit mir.", traced.stderr)
 
     def test_grammar_has_no_null_or_exception_constructs(self):
         # CL-19: null 값과 예외를 던지고 받는 구문이 설계 문법의 종결 기호에 없다.

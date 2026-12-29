@@ -92,7 +92,7 @@ Habits that trip you up at first:
 |---|---|
 | Keep using `y` after `T x = y;` | Structs **move** on assignment and argument passing. Using `y` afterward is `E_MOVE`. Borrow with `&y` for read-only access. Numbers, `bool`, `str`, and unit quantities are copied |
 | `int n = 3;` | Types come after names: `let n: i32 = 3;`. Use `var` for mutable bindings |
-| Untyped integer literals are `int` | Untyped numbers are **`f64`**. `-7 / 2` is `-3.5`. Annotate `: i32` for integers |
+| Untyped integer literals are `int` | Unconstrained bare integer literals default to `i32` (`-7 / 2 == -3`) and adapt locally when constrained (e.g. `i64`/`u8`/`f64`). Function signatures and `const` declarations require explicit types |
 | `int` widens implicitly to `long` | No implicit conversions. `let w: i64 = n;` is `E_TYPE`; write `n as i64`. For potentially lossy conversions, use `u8::try_from(n)` |
 | `if (x) stmt;` | No parentheses required around conditions, and braces are mandatory. `if` is an expression, so there is no `?:` |
 | `n++`, `a % b`, `for (;;)` | `n += 1`. `%` supports unitless `i32`/`i64`/`u32`/`u64` and sign follows the left operand, as in C++. Infinite loops use `loop { … }` |
@@ -139,7 +139,7 @@ Ownership and moves, shared borrows, `Result`/`Option`/`?`, exhaustive `match`, 
 | `impl T { … }` | Methods and associated functions are written inside the `struct` body |
 | `impl Drop for T` | `~T() { … }` |
 | Struct fields `a: i32,` | Fields end with semicolons: `a: i32;`. Enum variants use commas |
-| `let n = 8;` is `i32` | Untyped numbers are `f64`; annotate integer types |
+| `let n = 8;` is `i32` | Same for unconstrained bare integers (`i32`), with local function-body inference for other constrained widths; function signatures and `const` require explicit types |
 | `?` converts errors via `From` | `?` requires matching error types; use `match` to convert between different error types |
 | `&mut T` parameters | General `&mut T` parameters, local `&T`/`&mut T` bindings with NLL, disjoint field borrows, and `&T` reference returns are supported; storing references inside structs and explicit lifetime parameters are not yet supported |
 | Closures borrow from the environment | `\|x\| …` cannot capture outer variables (`E_BORROW`). Transfer ownership with `move \|x\| …` |

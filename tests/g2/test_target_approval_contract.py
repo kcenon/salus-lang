@@ -7,6 +7,8 @@ import argparse
 import hashlib
 import json
 import pathlib
+import runpy
+from unittest.mock import patch
 import sys
 import unittest
 
@@ -17,6 +19,8 @@ MACOS_ARM64_DIR = ROOT / "review" / "target-approval" / "macos-arm64"
 LINUX_ARM64_DIR = ROOT / "review" / "target-approval" / "linux-arm64"
 LINUX_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "linux-arm64-target-approval.yml"
 MACOS_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "macos-arm64-target-approval.yml"
+MACOS_STEPS = ROOT / "scripts" / "ci" / "macos-arm64.yml"
+MACOS_CHECK = ROOT / "scripts" / "ci" / "check_macos_pr.py"
 APPROVAL_DOC_PATH = ROOT / "docs" / "prereg" / "v1.1-native-target-approval.md"
 ADR_013_DOC_PATH = ROOT / "docs" / "adr" / "adr-013-posix-v1-platform-policy.md"
 
@@ -164,9 +168,9 @@ class TargetApprovalContractTests(unittest.TestCase):
         ):
             self.assertIn(token, linux_wf)
 
-        macos_wf = MACOS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        macos_wf = MACOS_STEPS.read_text(encoding="utf-8")
         for token in (
-            "macos-latest",
+            "regression:",
             "measure.py",
             "--sanitize-native",
             "rehearse.py",
@@ -191,6 +195,76 @@ class TargetApprovalContractTests(unittest.TestCase):
 
         self.assertTrue(ADR_013_DOC_PATH.is_file())
         self.assertIn("#89", ADR_013_DOC_PATH.read_text(encoding="utf-8"))
+
+    def test_macos_pr_uses_local_suites_and_keeps_tag_builds(self) -> None:
+        workflows = MACOS_WORKFLOW_PATH.parent
+        gate = MACOS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("pull_request:\n    branches: [develop, main]", gate)
+        self.assertIn("statuses: read", gate)
+        self.assertIn("runs-on: ubuntu-24.04", gate)
+        self.assertIn("scripts/ci/check_macos_pr.py", gate)
+        self.assertNotIn(": write", gate)
+        self.assertTrue((ROOT / "examples/logic.sal").is_file())
+        recipes = MACOS_STEPS.read_text(encoding="utf-8")
+        regression, live = recipes.split("\n  live:\n")
+        self.assertEqual(regression.count("      - name:"), 14)
+        self.assertEqual(live.count("      - name:"), 6)
+        for check in ("examples/logic.sal", "--ci-profile safety-pr", "shim_sanitizer_harness.c",
+                      "test_cli_lang_core.py", "SALUS_TEST_NATIVE_REPL_SANITIZE"):
+            self.assertIn(check, regression)
+        for check in ('KCENON_USE_LOCK: "true"', "--ci-profile kcenon-live", "SALUS_TEST_SANITIZERS"):
+            self.assertIn(check, live)
+        for path in ("ci-matrix.yml", "prototype-regression.yml", "prototype-units.yml",
+                     "kcenon-live-link.yml", MACOS_WORKFLOW_PATH.name):
+            workflow = (workflows / path).read_text(encoding="utf-8")
+            self.assertNotIn("macos-latest", workflow)
+            self.assertNotIn("self-hosted", workflow)
+        release = (workflows / "release-multiplatform.yml").read_text(encoding="utf-8")
+        regular, tag = release.split("\n  build-darwin-release:\n")
+        self.assertIn('  push:\n    tags: ["v*"]', regular)
+        self.assertIn("  pull_request:\n    branches: [main]", regular)
+        self.assertNotIn("runner: macos-", regular)
+        self.assertIn("steps: &archive-steps", regular)
+        self.assertIn("if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')", tag)
+        self.assertIn("runner: macos-latest", tag)
+        self.assertIn("steps: *archive-steps", tag)
+        self.assertIn("needs: [build-native-archive, build-darwin-release]", tag)
+
+    def test_macos_gate_requires_the_latest_owner_receipt_for_this_merge(self) -> None:
+        gate = runpy.run_path(str(MACOS_CHECK))
+        merge = "3" * 40
+        status = dict(context="salus/macos-isolated", creator={"id": 42}, state="success",
+                      description=f"PR #77 merge {merge} - 3 suites passed and 3 VM/runner removals verified")
+        result = gate["result"]
+        self.assertEqual(result([status], 42, 77, merge), "success")
+        self.assertEqual(result([], 42, 77, merge), "missing")
+        self.assertEqual(result([status], 42, 77, merge[:12] + "4" * 28), "missing")
+        self.assertEqual(result([status], 42, 78, merge), "missing")
+        self.assertEqual(result([dict(status, state="pending"), status], 42, 77, merge), "pending")
+        for change in ({"creator": {"id": 17}}, {"state": "error"}, {"state": "failure"},
+                       {"description": f"PR #77 merge {merge} - suites only"}):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                result([dict(status, **change), status], 42, 77, merge)
+
+    def test_macos_gate_rechecks_live_pr_and_times_out_without_proof(self) -> None:
+        verify = runpy.run_path(str(MACOS_CHECK))["verify"]
+        merge = "3" * 40
+        repo = dict(id=9, owner={"id": 42})
+        pr = dict(base=dict(ref="main", sha="1"*40), head=dict(ref="develop", sha="2"*40, repo=repo),
+                  state="open", merged=False, draft=False, merge_commit_sha=merge)
+        event = dict(number=77, repository=repo, pull_request=pr)
+        status = dict(context="salus/macos-isolated", creator={"id": 42}, state="success",
+                      description=f"PR #77 merge {merge} - 3 suites passed and 3 VM/runner removals verified")
+        with patch.dict(verify.__globals__, api=lambda path: [status] if path.startswith("commits/") else pr):
+            verify(event, merge)
+            with self.assertRaises(SystemExit):
+                verify(dict(event, pull_request=dict(pr, head=dict(pr["head"], repo={"id": 8}))), merge)
+            with self.assertRaises(SystemExit):
+                verify(dict(event, pull_request=dict(pr, base=dict(ref="main", sha="9"*40))), merge)
+        for rows, limit in (([], 600), ([dict(status, state="pending")], 9000)):
+            with patch.dict(verify.__globals__, api=lambda _: rows), patch("time.monotonic", side_effect=[0, limit]):
+                with self.assertRaises(SystemExit):
+                    verify(event, merge)
 
 
 def _main(argv: list[str] | None = None) -> int:

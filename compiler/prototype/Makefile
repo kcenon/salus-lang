@@ -29,20 +29,23 @@ AR_FLAGS    := $(if $(filter Linux,$(HOST_OS)),rcsD,rcs)
 VPATH       := frontend:typeck:mir:codegen:runtime:cli
 INC_FLAGS   := -I. -Ifrontend -Itypeck -Imir -Icodegen -Iruntime -Icli
 
-SOURCES := parse.cpp project.cpp modules.cpp format.cpp units.cpp i32.cpp scalar_io.cpp io_reactor.cpp live_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp cli_test.cpp cli_trace.cpp cli_impact.cpp cli_lsp.cpp cli_pkg.cpp cli_report.cpp cli_sbom.cpp git_history.cpp scheduler.cpp cpu_job_pool.cpp engine_types.cpp engine_interpreter.cpp engine_checker_decls.cpp engine_checker_expr.cpp engine_checker_calls.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp reload_interface.cpp mir_reload.cpp mir_debug.cpp mir_llvm_support.cpp mir_llvm.cpp native_build.cpp native_text.cpp native_arrays.cpp native_object.cpp main.cpp
+SOURCES := parse.cpp parse_expr.cpp project.cpp modules.cpp format.cpp units.cpp i32.cpp scalar_io.cpp io_reactor.cpp live_io.cpp spatial.cpp ownership.cpp ownership_liveness.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp cli_test.cpp cli_trace.cpp cli_impact.cpp lsp_protocol.cpp lsp_index.cpp lsp_handlers.cpp cli_pkg.cpp cli_report.cpp cli_sbom.cpp cli_evidence.cpp git_history.cpp scheduler.cpp cpu_job_pool.cpp engine_types.cpp engine_interpreter.cpp engine_checker_decls.cpp engine_checker_generics.cpp engine_checker_concepts.cpp engine_checker_safety.cpp engine_checker_expr.cpp engine_checker_match.cpp engine_checker_calls.cpp engine_checker_builtins.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_lower_expr.cpp mir_vm.cpp mir_vm_ops.cpp mir_verify.cpp mir_breakpoints.cpp reload_interface.cpp mir_reload.cpp mir_debug.cpp mir_llvm_support.cpp mir_llvm_layout.cpp mir_llvm_expr.cpp mir_llvm_coro.cpp mir_llvm_ffi.cpp mir_llvm.cpp native_build.cpp native_text.cpp native_arrays.cpp native_object.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o)) $(BUILD_DIR)/monocypher.o
 # 빌드한 실행 파일이 --record로 기록을 게시하므로 런타임에도 기록 직렬화·파일(recording*.cpp, native_record.cpp)과
 # 인증 암호화(monocypher)가 들어간다. 정적 아카이브라 기록 진입 래퍼나 패닉 경로를 부르는 실행 파일만 링크한다.
 RT_SOURCES := native_runtime.cpp native_live_io.cpp native_arrays.cpp native_object.cpp native_owned.cpp native_sync.cpp native_observe.cpp native_tasks.cpp native_text.cpp native_record.cpp native_rt_pool.cpp recording.cpp recording_file.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp scalar_io.cpp io_reactor.cpp live_io.cpp spatial.cpp
 RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/rt-monocypher.o
 SAN_RT_OBJS := $(addprefix $(BUILD_DIR)/san-rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/san-rt-monocypher.o
-DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d) $(SAN_RT_OBJS:.o=.d)
+COV_RT_OBJS := $(addprefix $(BUILD_DIR)/cov-rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/cov-rt-monocypher.o
+DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d) $(SAN_RT_OBJS:.o=.d) $(COV_RT_OBJS:.o=.d)
 BINARY  := $(BUILD_DIR)/salus
 RUNTIME := $(BUILD_DIR)/libsalus_rt.a
 SAN_RUNTIME := $(BUILD_DIR)/libsalus_rt_sanitized.a
+COV_RUNTIME := $(BUILD_DIR)/libsalus_rt_cov.a
 SAN_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+RT_COV_FLAGS ?= -O0 -fprofile-instr-generate -fcoverage-mapping
 
-.PHONY: all test sanitized-runtime tsan msan target-runtime clean
+.PHONY: all test sanitized-runtime coverage-runtime tsan msan target-runtime clean
 
 all: $(BINARY)
 
@@ -95,6 +98,22 @@ else
 	$(AR) $(AR_FLAGS) "$@" $(call quote,$(SAN_RT_OBJS))
 endif
 
+# 계측 커버리지 측정을 위한 런타임 아카이브($(BUILD_DIR)/libsalus_rt_cov.a)다.
+coverage-runtime: $(COV_RUNTIME)
+
+$(BUILD_DIR)/cov-rt-%.o: %.cpp Makefile | $(BUILD_DIR)
+	"$${SALUS_RT_CXX:-$(CXX)}" $(STD_FLAGS) $(WARN_FLAGS) $(FP_FLAGS) $(SAN_RT_FRAME_WARN) $(INC_FLAGS) -fPIC $(RT_COV_FLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
+
+$(BUILD_DIR)/cov-rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h Makefile | $(BUILD_DIR)
+	"$${SALUS_RT_CXX:-$(CXX)}" -x c -std=c99 $(FP_FLAGS) $(SAN_RT_FRAME_WARN) -O2 -fPIC -c -o "$@" "$<"
+
+$(COV_RUNTIME): $(COV_RT_OBJS)
+ifeq ($(HOST_OS),Darwin)
+	/usr/bin/libtool -static -D -o "$@" $(call quote,$(COV_RT_OBJS))
+else
+	$(AR) $(AR_FLAGS) "$@" $(call quote,$(COV_RT_OBJS))
+endif
+
 # 크로스 타깃용 정적 런타임 아카이브($(BUILD_DIR)/lib/$(TARGET_TRIPLE)/libsalus_rt.a)를 빌드한다.
 TARGET_TRIPLE ?=
 SYSROOT ?=
@@ -124,9 +143,18 @@ $(BUILD_DIR):
 # 프런트엔드 단위 시험은 이 빌드의 목적 파일과 링크한다. 명령줄의 CXXFLAGS는 make가 환경 변수로 넘긴다.
 test: all
 	python3 ../../tests/prototype/test_cli.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_cli_modules_fmt.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_cli_repl.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_cli_repl_native.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_cli_debug_reload.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_cli_record_interrupted.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_cli_lang_core.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_cli_record_revision.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_cli_record_resume.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_frontend_golden.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_diagnostics_catalog.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_cli_contract.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_phase4_tcb_coverage.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_examples.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_examples_e2e.py "$(abspath $(BINARY))"
 	python3 ../../tests/unit/test_frontend.py "$(abspath $(BINARY))"
@@ -152,7 +180,7 @@ test: all
 # 이 Makefile이 만드는 파일만 제거한다. BUILD_DIR 자체는 그 결과 비어 있을 때만
 # 제거한다. 재귀적으로 삭제하지 않는다.
 clean:
-	rm -f -- $(call quote,$(BINARY) $(RUNTIME) $(SAN_RUNTIME) $(OBJECTS) $(RT_OBJS) $(SAN_RT_OBJS) $(DEPS))
+	rm -f -- $(call quote,$(BINARY) $(RUNTIME) $(SAN_RUNTIME) $(COV_RUNTIME) $(OBJECTS) $(RT_OBJS) $(SAN_RT_OBJS) $(COV_RT_OBJS) $(DEPS))
 	-rmdir -- "$(BUILD_DIR)" 2>/dev/null || true
 
 -include $(DEPS)

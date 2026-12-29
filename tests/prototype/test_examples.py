@@ -360,6 +360,7 @@ ATOMIC_ZERO_PATH = "v1.0/2.0/3.0/3.1/2.2/2.2/2"       # atomic 탐색 보고서�
 # 엔진을 일부만 쓰는 행의 이유(Run.partial)
 NO_NATIVE_EXPLORE = "스케줄 탐색(--explore-schedules)은 run의 옵션이다. 빌드한 실행 파일에는 탐색이 없어 AST·MIR만 대조한다"
 NATIVE_WORKERS = "워커 수·워커 순서 옵션은 빌드한 태스크 실행 파일의 실행 인수다. AST·MIR에는 워커 풀이 없어 네이티브만 대조한다"
+AST_FROZEN_PHASE3 = "ADR-017(#611)에 따라 동결된 AST 인터프리터는 Phase 3의 Secret<T>·PatientId 정규화를 지원하지 않아 MIR·네이티브만 대조한다"
 
 RUNS = (
     Run("arrays", "첨자 0과 len()-1로 양 끝 원소를 단위와 함께 읽는다",
@@ -844,11 +845,12 @@ RUNS = (
             "CASE unknown_version_r4b: type=Patient ver=4.3.0->4.0.1 impact=VERSION_REJECTED diag=ERR_FHIR_VERSION_UNSUPPORTED status=REJECT\n"
             "CASE modext_rejected_r5: type=Patient ver=5.0.0->5.0.0 impact=BLOCKED_MODEXT diag=ERR_MODEXT_REJECTED status=REJECT\n",
          "")),
-    Run("hospital-gateway", "stdlib/salus/(hl7,fhir,json,workflow,crypto) 기반 HL7->FHIR HMAC 가명화·비식별 변환과 전이 정책 요약을 세 엔진에서 대조한다",
+    Run("hospital-gateway", "stdlib/salus/(hl7,fhir,json,workflow,crypto) 기반 HL7->FHIR Secret<str>/PatientId 가명화·비식별 변환과 전이 정책 요약을 MIR·네이티브에서 대조한다",
         "examples/hospital_gateway/README.md", "examples/hospital_gateway/main.sal",
-        (0, "fhir=Patient/pat-e7e3d2d196781dcf5333cd341187f543(male) audit_res=Patient/pat-e7e3d2d196781dcf5333cd341187f543 phi_mrn=true\n"
+        (0, "fhir=Patient/pat-c572a3e7d896e1f6691de003bcfa18ff(male) audit_res=Patient/pat-c572a3e7d896e1f6691de003bcfa18ff phi_mrn=true\n"
             "idem=3:HIS|7:ADT^A01|10:MSG-GW-001 start=true finish=true reopen=false backoff_ms=1000\n",
-            "audit:gw.ingest ctrl=MSG-GW-001 type=ADT^A01 fhir_id=pat-e7e3d2d196781dcf5333cd341187f543\n")),
+            "audit:gw.ingest ctrl=MSG-GW-001 type=ADT^A01 fhir_id=pat-c572a3e7d896e1f6691de003bcfa18ff\n"),
+        engines=("mir", "native"), partial=AST_FROZEN_PHASE3),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -1422,10 +1424,10 @@ PROJECT_COMMANDS = (
             ("check", "examples/traceability.salproj"), QUIET),
     Command("traceability-test-list-json", "JSON 목록의 cases에 두 함수와 검증 ID가 있다", "docs/usage.md:115",
             ("test", "--list", "--json", "examples/traceability.salproj"),
-            (0, '{"salusTests":1,"engines":"ast","cases":[{"file":"$JSON_ROOT/examples/traceability.sal","name":"accepts_endpoints",'
-                '"line":15,"column":4,"status":"listed","verifies":["RC-CAPACITY","REQ-BATCH-SIZE"]},'
+            (0, '{"salusTests":1,"engines":"none","engine_sets":[],"without_ast":0,"cases":[{"file":"$JSON_ROOT/examples/traceability.sal","name":"accepts_endpoints",'
+                '"line":15,"column":4,"status":"listed","engines":[],"verifies":["RC-CAPACITY","REQ-BATCH-SIZE"]},'
                 '{"file":"$JSON_ROOT/examples/traceability.sal","name":"rejects_outside_range","line":22,"column":4,'
-                '"status":"listed","verifies":["RC-CAPACITY"]}],"errors":[]}\n', "")),
+                '"status":"listed","engines":[],"verifies":["RC-CAPACITY"]}],"errors":[]}\n', "")),
     Command("traceability-trace-file", "두 ID마다 구현과 테스트 위치를 나열하고 2 IDs, 0 issues로 끝난다",
             "examples/traceability.sal:32-33; docs/usage.md:262", ("trace", "examples/traceability.sal"),
             (0, TRACE_ROWS.replace("$ROOT/", ""), "")),
@@ -2212,8 +2214,8 @@ PROJECT_COMMANDS = (
             "examples/mllp_bridge/README.md", ("verify", MLLP),
             (0, "RC-MLLP-ACK-VERIFY [risk_control, hazard=HAZ-MLLP-SILENT-DROP]\n"
                 "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:45:11 build_ack\n"
-                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:104:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
-                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:122:4 parses_multisegment_hl7_with_phi_isolation_without_leaking_pid\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:102:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:120:4 parses_multisegment_hl7_with_phi_isolation_without_leaking_pid\n"
                 "RC-MLLP-FRAME-BOUNDARY [risk_control, hazard=HAZ-MLLP-FRAME-SMUGGLE]\n"
                 "  implementation $ROOT/examples/mllp_bridge/mllp/frame.sal:45:11 decode\n"
                 "  test $ROOT/examples/mllp_bridge/mllp/frame.sal:76:4 encodes_and_decodes_mllp_and_rejects_smuggled_delimiters\n"
@@ -2223,9 +2225,9 @@ PROJECT_COMMANDS = (
                 "  test $ROOT/examples/mllp_bridge/mllp/frame.sal:76:4 encodes_and_decodes_mllp_and_rejects_smuggled_delimiters\n"
                 "REQ-MLLP-002 [requirement]\n"
                 "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:45:11 build_ack\n"
-                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:97:11 is_accepted_ack\n"
-                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:104:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
-                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:122:4 parses_multisegment_hl7_with_phi_isolation_without_leaking_pid\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:95:11 is_accepted_ack\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:102:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:120:4 parses_multisegment_hl7_with_phi_isolation_without_leaking_pid\n"
                 "REQ-MLLP-003 [requirement]\n"
                 "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:18:11 read_line_trimmed\n"
                 "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:28:11 parse_port\n"
@@ -2234,8 +2236,8 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:130:11 recv_message\n"
                 "  test $ROOT/examples/mllp_bridge/mllp/transport.sal:140:4 parses_valid_and_rejects_invalid_tcp_ports\n"
                 "5 IDs, 0 issues (static links)\n"
-                "passed builds_aa_for_supported_messages_and_ae_for_invalid_ones ($ROOT/examples/mllp_bridge/mllp/ack.sal:104)\n"
-                "passed parses_multisegment_hl7_with_phi_isolation_without_leaking_pid ($ROOT/examples/mllp_bridge/mllp/ack.sal:122)\n"
+                "passed builds_aa_for_supported_messages_and_ae_for_invalid_ones ($ROOT/examples/mllp_bridge/mllp/ack.sal:102)\n"
+                "passed parses_multisegment_hl7_with_phi_isolation_without_leaking_pid ($ROOT/examples/mllp_bridge/mllp/ack.sal:120)\n"
                 "passed encodes_and_decodes_mllp_and_rejects_smuggled_delimiters ($ROOT/examples/mllp_bridge/mllp/frame.sal:76)\n"
                 "passed parses_valid_and_rejects_invalid_tcp_ports ($ROOT/examples/mllp_bridge/mllp/transport.sal:140)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
@@ -2896,38 +2898,38 @@ PROJECT_COMMANDS = (
             (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/hospital_gateway/main.sal",'
                 '"checks":"$JSON_ROOT/examples/hospital_gateway/",'
                 '"requirements":"$JSON_ROOT/examples/hospital_gateway/hospital_gateway.requirements.txt"}\n', "")),
-    Command("verify-hospital-gateway", "hospital_gateway 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+    Command("verify-hospital-gateway", "hospital_gateway 프로젝트의 정적 검사·요구사항 추적·테스트를 확인한다",
             "examples/hospital_gateway/README.md", ("verify", HOSPITAL_GATEWAY),
             (0, "RC-GW-PHI-ISOLATION [risk_control, hazard=HAZ-GW-PHI-LEAK]\n"
-                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:47:11 ingest_hl7_to_fhir\n"
-                "  test $ROOT/examples/hospital_gateway/main.sal:38:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:46:11 ingest_hl7_to_fhir\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:40:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
                 "RC-GW-RETRY-BOUND [risk_control, hazard=HAZ-GW-RETRY-STORM]\n"
                 "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:9:11 bounded_retry_ms\n"
-                "  test $ROOT/examples/hospital_gateway/main.sal:107:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:121:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
                 "RC-GW-STATE-LOCK [risk_control, hazard=HAZ-GW-ILLEGAL-TRANSITION]\n"
                 "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:19:11 can_advance_state\n"
-                "  test $ROOT/examples/hospital_gateway/main.sal:107:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:121:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
                 "REQ-GW-AUDIT [requirement]\n"
-                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:113:11 audit_resource_id\n"
-                "  test $ROOT/examples/hospital_gateway/main.sal:38:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:127:11 audit_resource_id\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:40:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
                 "REQ-GW-INGEST [requirement]\n"
-                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:47:11 ingest_hl7_to_fhir\n"
-                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:119:11 summarize_fhir_json\n"
-                "  test $ROOT/examples/hospital_gateway/main.sal:38:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
-                "  test $ROOT/examples/hospital_gateway/main.sal:76:4 rejects_malformed_and_unsupported_hl7_messages\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:46:11 ingest_hl7_to_fhir\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:133:11 summarize_fhir_json\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:40:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:88:4 rejects_malformed_and_unsupported_hl7_messages\n"
                 "REQ-GW-PHI [requirement]\n"
-                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:47:11 ingest_hl7_to_fhir\n"
-                "  test $ROOT/examples/hospital_gateway/main.sal:38:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:46:11 ingest_hl7_to_fhir\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:40:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
                 "REQ-GW-POLICY [requirement]\n"
                 "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:9:11 bounded_retry_ms\n"
                 "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:19:11 can_advance_state\n"
                 "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:36:11 delivery_idempotency_key\n"
                 "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:45:11 is_terminal_code\n"
-                "  test $ROOT/examples/hospital_gateway/main.sal:107:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:121:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
                 "7 IDs, 0 issues (static links)\n"
-                "passed ingests_hl7_into_deidentified_fhir_json_without_leaking_phi ($ROOT/examples/hospital_gateway/main.sal:38)\n"
-                "passed rejects_malformed_and_unsupported_hl7_messages ($ROOT/examples/hospital_gateway/main.sal:76)\n"
-                "passed enforces_workflow_transitions_and_bounded_retry_backoff ($ROOT/examples/hospital_gateway/main.sal:107)\n"
+                "passed ingests_hl7_into_deidentified_fhir_json_without_leaking_phi ($ROOT/examples/hospital_gateway/main.sal:40)\n"
+                "passed rejects_malformed_and_unsupported_hl7_messages ($ROOT/examples/hospital_gateway/main.sal:88)\n"
+                "passed enforces_workflow_transitions_and_bounded_retry_backoff ($ROOT/examples/hospital_gateway/main.sal:121)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
 )
 
@@ -3229,7 +3231,7 @@ class Examples(unittest.TestCase):
 
     def engine_argv(self, case, engine):
         if engine == "ast":
-            return [BINARY, "run", *case.flags, case.target]
+            return [BINARY, "run", "--engine", "ast", *case.flags, case.target]
         if engine == "mir":
             return [BINARY, "run", "--engine", "mir", *case.flags, case.target]
         return [self.native(case.target, case.flags), *case.native_args]

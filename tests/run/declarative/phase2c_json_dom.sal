@@ -1,0 +1,25 @@
+// engines: mir, native
+// expect-stdout: dom=ok:42:true:3:v
+// expect-stdout: rt=ok:42:v
+module phase2c_json_dom;
+import salus.json;
+
+fn main() {
+    let doc = "{\"status\":\"ok\",\"count\":42,\"flag\":true,\"items\":[1,{\"k\":\"v\"},null]}";
+    if let Some(root) = json::parse(doc) {
+        let status = json::dom_get_str(&root, "status") ?? "";
+        let count = json::dom_get_i64(&root, "count") ?? 0;
+        let flag = json::dom_get_bool(&root, "flag") ?? false;
+        let alen = json::dom_array_len(&root, "items");
+        let nested = json::dom_get_str(&root, "items.1.k") ?? "";
+        io::println(f"dom={status}:{count}:{flag}:{alen}:{nested}");
+
+        let ser = json::dom_stringify(&root);
+        if let Some(rt) = json::parse(ser) {
+            let r_status = json::dom_get_str(&rt, "status") ?? "";
+            let r_count = json::dom_get_i64(&rt, "count") ?? 0;
+            let r_nested = json::dom_get_str(&rt, "items.1.k") ?? "";
+            io::println(f"rt={r_status}:{r_count}:{r_nested}");
+        }
+    }
+}

@@ -1,0 +1,13 @@
+#![safety_class(C)]
+module work;
+
+#[init]
+fn init_box() -> Box<i32> {
+    Box::new(7)
+}
+
+fn bad_box_clone(b: &Box<i32>) -> Box<i32> {
+    b.clone() // expect-error: E_PROFILE dynamic allocation
+}
+
+fn main() {}

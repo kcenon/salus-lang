@@ -11,6 +11,9 @@ namespace salus {
 
 // 타입 검사기가 한 표현식에 대해 확정한 사실 정보다.
 // 타입 검사 결과 중 이동 분석에 필요한 사실만 전달한다. 소유 구조체나 그 배열은 경로별로 추적해야 이중 해제를 막을 수 있다.
+enum class Mutability : std::uint8_t { Shared = 0, Mutable = 1 };
+enum class BorrowKind : std::uint8_t { None = 0, Shared = 1, Mutable = 2 };
+
 enum class CaptureAccess { Read, Mutate, Consume };
 
 struct MoveCapture {
@@ -42,7 +45,7 @@ struct MoveFacts {
     bool user_method = false; // 사용자가 선언한 메서드와 문서용 메서드는 함수 호출로 해석한다.
     const std::vector<TextLoan>* text_loans = nullptr;
     bool reads_text = false;
-    bool shared_structure = false;
+    BorrowKind borrow_kind = BorrowKind::None;
     bool borrowed_receiver = false;
     bool writes_owned_receiver = false;
     bool exclusive_receiver = false;
@@ -54,12 +57,17 @@ struct MoveFacts {
     CaptureAccess closure_call = CaptureAccess::Read;
     bool consumes_receiver = false;
     bool forwards_mutable_borrow = false;
-    bool exclusive_structure = false;
     const std::vector<bool>* exclusive_structure_args = nullptr;
     bool acquires_lock_guard = false;
     bool returns_sync_guard = false;
     bool err_variant_lock_free = false;
     bool is_slice = false;
+    bool slice_from_raw_parts = false;
+    bool is_box = false;
+    bool box_deref_move = false;
+
+    bool is_borrowed() const noexcept { return borrow_kind != BorrowKind::None; }
+    bool is_exclusive_borrow() const noexcept { return borrow_kind == BorrowKind::Mutable; }
 };
 
 struct MoveQueries {

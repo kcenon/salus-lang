@@ -6,6 +6,7 @@
 #include "syntax.hpp"
 #include "units.hpp"
 
+#include <compare>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -13,7 +14,6 @@
 #include <optional>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -51,16 +51,69 @@ struct Frame {
 // task::scope 바인더의 타입이며, 이를 명명하는 타입 표기는 없다.
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
-enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Slice, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int64, Char, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr };
+enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, Secret, PatientId, Array, Slice, Struct,
+                  Channel, TaskScope, Atomic, Cell, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int64, Char, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr, Ref, FnPtr, IntVar, FloatVar };
 
 inline bool is_terminology_code(Kind kind) {
     return kind == Kind::LoincCode || kind == Kind::SnomedCode ||
            kind == Kind::Kcd8Code || kind == Kind::Kcd9Code;
 }
 
+using ::salus::Mutability;
+using ::salus::BorrowKind;
+
+struct TypeId {
+    std::uint32_t raw = 0;
+
+    constexpr bool valid() const noexcept { return raw != 0; }
+    constexpr explicit operator bool() const noexcept { return raw != 0; }
+    constexpr auto operator<=>(const TypeId&) const noexcept = default;
+};
+
+struct TypeIdHash {
+    std::size_t operator()(TypeId id) const noexcept {
+        return std::hash<std::uint32_t>{}(id.raw);
+    }
+};
+
+struct TypeIdTupleHash {
+    std::size_t operator()(const std::vector<TypeId>& ids) const noexcept;
+};
+
+enum class TypeCtor : std::uint8_t {
+    Prim,
+    Ref,
+    Slice,
+    RawPtr,
+    Array,
+    Tuple,
+    FnPtr,
+    Nominal,
+    BuiltinWrapper,
+    Closure,
+};
+
+enum class BuiltinWrapperKind : std::uint8_t {
+    Phi,
+    Secret,
+    Box,
+    Vec,
+    Option,
+    Result,
+    Arc,
+    Mutex,
+    MutexGuard,
+    RwLock,
+    RwLockReadGuard,
+    RwLockWriteGuard,
+    Channel,
+    Cell,
+    OwnedFuture,
+};
+
 struct StructInfo;
 struct ClosureInfo;
+struct FnPtrSig;
 
 // 같은 수치라도 단위·좌표계·배열 요소가 다르면 다른 타입이다. 분류값과 그에 딸린 정보를 함께 비교한다.
 struct Type {
@@ -72,18 +125,158 @@ struct Type {
     bool quantity = false;
     Frame frame = Frame::Lps;   // Point 프레임 또는 Affine 원본 프레임이다.
     Frame target = Frame::Lps;  // Affine 대상 프레임이다.
-    std::shared_ptr<const Type> element; // Array 전용이다. 공유되는 불변 요소 타입이다.
+    std::shared_ptr<const Type> element; // Array/Slice/RawPtr/Ref/Wrapper 요소 타입이다.
     std::int32_t length = 0;             // Array 전용이다. 논리적 길이다.
     int rank = 0;                        // 별도의 let 바인딩에 걸쳐 추론된 배열 계층을 포함한다.
     const StructInfo* structure = nullptr;
     const ClosureInfo* closure = nullptr;
+    std::shared_ptr<const FnPtrSig> fn_sig;
     bool owned_text = false;
-    bool text_view = false; // 명시한 &str 타입 또는 String의 명시적 공유 대여다.
     std::vector<TextLoan> text_loans{};
-    bool shared_structure = false; // 구조체의 소유권을 넘기지 않는 동기 매개변수다.
-    bool exclusive_structure = false; // 호출하는 동안 배타 대여한 메서드 수신자다.
-    bool mutable_ptr = false; // RawPtr 전용: true면 *mut T, false면 *const T다.
-    bool mutable_slice = false; // Slice 전용: true면 &mut [T], false면 &[T]다.
+    Mutability mutability = Mutability::Shared; // Ref/Slice/RawPtr 가변성이다.
+    std::uint32_t infer_var = 0;                // 함수 본문 스코프 IntVar/FloatVar 식별자(1-indexed)다.
+    TypeId type_id{};                           // Analysis::types 정규화 ID다.
+
+    bool is_ref() const noexcept { return kind == Kind::Ref; }
+    bool is_numeric_var() const noexcept { return kind == Kind::IntVar || kind == Kind::FloatVar; }
+    bool is_slice() const noexcept { return kind == Kind::Slice; }
+    bool is_raw_ptr() const noexcept { return kind == Kind::RawPtr; }
+    bool is_mut() const noexcept { return mutability == Mutability::Mutable; }
+
+    BorrowKind borrow_kind() const noexcept {
+        if (kind == Kind::Ref || kind == Kind::Slice) {
+            return mutability == Mutability::Mutable ? BorrowKind::Mutable : BorrowKind::Shared;
+        }
+        return BorrowKind::None;
+    }
+
+    bool is_borrowed() const noexcept { return borrow_kind() != BorrowKind::None; }
+
+    const Type& referent() const noexcept {
+        return (kind == Kind::Ref && element) ? *element : *this;
+    }
+
+    bool is_text() const noexcept { return referent().kind == Kind::Text; }
+    bool is_owned_text() const noexcept { return kind == Kind::Text && owned_text; }
+
+    bool is_str_ref() const noexcept {
+        return kind == Kind::Ref && mutability == Mutability::Shared &&
+               element && element->kind == Kind::Text && !element->owned_text;
+    }
+
+    bool is_cell_ref() const noexcept {
+        return kind == Kind::Ref && mutability == Mutability::Shared &&
+               element && element->kind == Kind::Cell;
+    }
+
+    bool is_borrowed_value() const noexcept {
+        return kind == Kind::Slice || (kind == Kind::Ref && !is_str_ref() && !is_cell_ref());
+    }
+
+    bool is_exclusive_borrow() const noexcept {
+        return is_borrowed_value() && mutability == Mutability::Mutable;
+    }
+
+    bool is_mutable_slice() const noexcept {
+        return kind == Kind::Slice && mutability == Mutability::Mutable;
+    }
+
+    bool is_mutable_ptr() const noexcept {
+        return kind == Kind::RawPtr && mutability == Mutability::Mutable;
+    }
+
+    const StructInfo* struct_info() const noexcept {
+        const Type& r = referent();
+        return (r.kind == Kind::Struct || r.kind == Kind::RangeValue) ? r.structure : nullptr;
+    }
+};
+
+struct FnPtrSig {
+    std::vector<Type> params;
+    Type result;
+};
+
+struct TypeNode {
+    TypeCtor ctor = TypeCtor::Prim;
+    Kind prim = Kind::Void;
+    Unit unit{};
+    bool quantity = false;
+    bool owned_text = false;
+    Frame frame = Frame::Lps;
+    Frame target = Frame::Lps;
+    Mutability mutability = Mutability::Shared;
+    TypeId inner{};
+    std::int32_t length = 0;
+    int rank = 0;
+    std::vector<TypeId> args{};
+    BuiltinWrapperKind wrapper = BuiltinWrapperKind::Phi;
+    const StructInfo* nominal = nullptr;
+    bool is_range_value = false;
+    bool is_inferred_result = false;
+    const ClosureInfo* closure = nullptr;
+
+    bool operator==(const TypeNode& other) const;
+};
+
+struct TypeNodeHash {
+    std::size_t operator()(const TypeNode& node) const;
+};
+
+class TypeInterner {
+public:
+    TypeId intern(TypeNode node);
+
+    TypeId prim(Kind kind, const Unit& unit = {}, bool quantity = false, bool owned_text = false,
+                Frame frame = Frame::Lps, Frame target = Frame::Lps);
+    TypeId ref(Mutability mutability, TypeId inner);
+    TypeId slice(Mutability mutability, TypeId inner);
+    TypeId raw_ptr(Mutability mutability, TypeId inner);
+    TypeId array(TypeId elem, std::int32_t length, int rank = 0);
+    TypeId tuple(std::vector<TypeId> elems, const StructInfo* nominal = nullptr);
+    TypeId fn_ptr(std::vector<TypeId> params, TypeId result);
+    TypeId nominal(const StructInfo* info, std::vector<TypeId> args = {}, bool is_range_value = false);
+    TypeId builtin_wrapper(BuiltinWrapperKind kind, std::vector<TypeId> args,
+                           const StructInfo* nominal = nullptr, bool is_inferred_result = false);
+    TypeId closure(const ClosureInfo* info);
+    TypeId intern_type(const Type& type);
+    void truncate(std::size_t prev_size);
+
+    const TypeNode* get(TypeId id) const noexcept {
+        if (id.raw == 0 || id.raw > nodes_.size()) return nullptr;
+        return &nodes_[id.raw - 1];
+    }
+
+    std::size_t size() const noexcept { return nodes_.size(); }
+
+    bool is_ref(TypeId id) const noexcept {
+        const TypeNode* n = get(id);
+        return n && n->ctor == TypeCtor::Ref;
+    }
+
+    bool is_slice(TypeId id) const noexcept {
+        const TypeNode* n = get(id);
+        return n && n->ctor == TypeCtor::Slice;
+    }
+
+    bool is_raw_ptr(TypeId id) const noexcept {
+        const TypeNode* n = get(id);
+        return n && n->ctor == TypeCtor::RawPtr;
+    }
+
+    BorrowKind borrow_kind(TypeId id) const noexcept {
+        const TypeNode* n = get(id);
+        if (!n || (n->ctor != TypeCtor::Ref && n->ctor != TypeCtor::Slice)) return BorrowKind::None;
+        return n->mutability == Mutability::Mutable ? BorrowKind::Mutable : BorrowKind::Shared;
+    }
+
+    TypeId peel_ref(TypeId id) const noexcept {
+        const TypeNode* n = get(id);
+        return (n && n->ctor == TypeCtor::Ref && n->inner) ? n->inner : id;
+    }
+
+private:
+    std::deque<TypeNode> nodes_;
+    std::unordered_map<TypeNode, TypeId, TypeNodeHash> index_;
 };
 
 struct FieldLayout {
@@ -113,33 +306,156 @@ struct BoundedRange {
     std::variant<RangeBounds<std::int64_t>, RangeBounds<float>> bounds;
 };
 
+enum class SyncKind : std::uint8_t {
+    None,
+    Mutex,
+    MutexGuard,
+    RwLock,
+    RwLockReadGuard,
+    RwLockWriteGuard
+};
+
+struct NominalMeta {};
+
+struct FrameMarkerMeta {
+    std::shared_ptr<const CoordinateMarker> marker;
+    std::optional<Frame::Builtin> standard_frame;
+};
+
+struct ResultMeta {
+    enum class Mode : std::uint8_t { Inferred, Concrete } mode = Mode::Concrete;
+};
+
+struct OptionMeta {};
+struct TupleMeta {};
+
+struct VectorMeta {
+    Type element;
+};
+
+struct ArcMeta {};
+
+struct BoxMeta {};
+
+struct SyncMeta {
+    SyncKind kind = SyncKind::Mutex;
+    Type payload;
+};
+
+struct OwnedFutureMeta {
+    const ClosureInfo* closure = nullptr;
+};
+
+struct TypeAliasMeta {
+    enum class State : std::uint8_t { Resolving, Resolved } state = State::Resolving;
+    std::optional<Type> target{};
+};
+
+using StructMeta = std::variant<
+    NominalMeta,
+    FrameMarkerMeta,
+    ResultMeta,
+    OptionMeta,
+    TupleMeta,
+    VectorMeta,
+    ArcMeta,
+    BoxMeta,
+    SyncMeta,
+    OwnedFutureMeta,
+    BoundedRange,
+    TypeAliasMeta
+>;
+
 struct StructInfo : FieldLayout {
     const Structure* decl = nullptr;
     // 가져온 모듈(소스 번호가 0이 아닌 선언)의 모듈 이름이다. 진단이 정의 모듈을 구별해 쓰도록 남긴다.
     // 시작 소스의 선언은 비워 두며, 단일 파일 프로그램의 타입 표기는 예전과 같다.
     std::string module;
-    std::shared_ptr<const CoordinateMarker> coordinate_marker;
-    std::optional<Frame::Builtin> standard_frame;
-    enum class ResultKind { None, Inferred, Concrete } result_kind = ResultKind::None;
-    bool optional = false;
-    bool tuple = false;
-    bool arc = false; // 감춘 fields[0]은 공유 상자의 페이로드다.
-    enum class SyncKind : std::uint8_t {
-        None,
-        Mutex,
-        MutexGuard,
-        RwLock,
-        RwLockReadGuard,
-        RwLockWriteGuard
-    } sync_kind = SyncKind::None;
-    std::optional<Type> sync_payload;
-    const ClosureInfo* owned_future = nullptr;
-    std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
     std::optional<Type> type_argument; // 사용자 제네릭 구조체의 첫 번째 구체 타입 인자다.
     std::vector<Type> extra_type_arguments{};
     const Function* specialized_destructor = nullptr; // 제네릭 구조체 인스턴스의 특수화된 소멸자다.
-    enum class AliasState : std::uint8_t { None, Resolving, Resolved } alias_state = AliasState::None;
-    std::optional<Type> aliased_type{};
+    std::vector<VariantInfo> variants;
+    std::unordered_map<std::string, std::size_t> variant_indices;
+    std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
+    bool protected_fields = false;
+    bool repr_c = false;
+    enum class State { New, Resolving, Ready } state = State::New;
+    int depth = 0;
+    StructMeta meta = NominalMeta{};
+
+    bool is_nominal() const noexcept { return std::holds_alternative<NominalMeta>(meta); }
+    bool is_builtin_or_special() const noexcept { return !is_nominal(); }
+
+    const FrameMarkerMeta* frame_meta() const noexcept { return std::get_if<FrameMarkerMeta>(&meta); }
+    std::shared_ptr<const CoordinateMarker> coordinate_marker() const noexcept {
+        const auto* fm = frame_meta();
+        return fm ? fm->marker : nullptr;
+    }
+    const CoordinateMarker* coordinate_marker_ptr() const noexcept {
+        const auto* fm = frame_meta();
+        return fm ? fm->marker.get() : nullptr;
+    }
+    std::optional<Frame::Builtin> standard_frame() const noexcept {
+        const auto* fm = frame_meta();
+        return fm ? fm->standard_frame : std::nullopt;
+    }
+
+    const ResultMeta* result_meta() const noexcept { return std::get_if<ResultMeta>(&meta); }
+    bool is_result() const noexcept { return result_meta() != nullptr; }
+    bool is_inferred_result() const noexcept {
+        const auto* rm = result_meta();
+        return rm && rm->mode == ResultMeta::Mode::Inferred;
+    }
+    bool is_concrete_result() const noexcept {
+        const auto* rm = result_meta();
+        return rm && rm->mode == ResultMeta::Mode::Concrete;
+    }
+
+    bool is_option() const noexcept { return std::holds_alternative<OptionMeta>(meta); }
+    bool is_tuple() const noexcept { return std::holds_alternative<TupleMeta>(meta); }
+    bool is_arc() const noexcept { return std::holds_alternative<ArcMeta>(meta); }
+    bool is_box() const noexcept { return std::holds_alternative<BoxMeta>(meta); }
+
+    const VectorMeta* vector_meta() const noexcept { return std::get_if<VectorMeta>(&meta); }
+    const Type* vector_element() const noexcept {
+        const auto* vm = vector_meta();
+        return vm ? &vm->element : nullptr;
+    }
+    bool is_vector() const noexcept { return vector_meta() != nullptr; }
+
+    const SyncMeta* sync_meta() const noexcept { return std::get_if<SyncMeta>(&meta); }
+    SyncKind sync_kind() const noexcept {
+        const auto* sm = sync_meta();
+        return sm ? sm->kind : SyncKind::None;
+    }
+    const Type* sync_payload() const noexcept {
+        const auto* sm = sync_meta();
+        return sm ? &sm->payload : nullptr;
+    }
+    bool is_sync() const noexcept { return sync_meta() != nullptr; }
+
+    const OwnedFutureMeta* owned_future_meta() const noexcept { return std::get_if<OwnedFutureMeta>(&meta); }
+    const ClosureInfo* owned_future() const noexcept {
+        const auto* om = owned_future_meta();
+        return om ? om->closure : nullptr;
+    }
+
+    const BoundedRange* bounded_range() const noexcept { return std::get_if<BoundedRange>(&meta); }
+    BoundedRange* bounded_range() noexcept { return std::get_if<BoundedRange>(&meta); }
+
+    const TypeAliasMeta* alias_meta() const noexcept { return std::get_if<TypeAliasMeta>(&meta); }
+    const Type* aliased_type() const noexcept {
+        const auto* am = alias_meta();
+        return (am && am->target) ? &*am->target : nullptr;
+    }
+    bool is_alias_resolving() const noexcept {
+        const auto* am = alias_meta();
+        return am && am->state == TypeAliasMeta::State::Resolving;
+    }
+    bool is_alias_resolved() const noexcept {
+        const auto* am = alias_meta();
+        return am && am->state == TypeAliasMeta::State::Resolved;
+    }
 
     const Function* effective_destructor() const {
         if (specialized_destructor) return specialized_destructor;
@@ -152,18 +468,11 @@ struct StructInfo : FieldLayout {
         out.insert(out.end(), extra_type_arguments.begin(), extra_type_arguments.end());
         return out;
     }
-    std::vector<VariantInfo> variants;
-    std::unordered_map<std::string, std::size_t> variant_indices;
-    std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
-    bool protected_fields = false;
-    bool repr_c = false;
-    std::optional<BoundedRange> bounded_range;
-    enum class State { New, Resolving, Ready } state = State::New;
-    int depth = 0;
 };
 
 inline Kind scalar_storage_kind(const Type& type) {
-    return type.kind == Kind::RangeValue ? type.structure->bounded_range->base.kind : type.kind;
+    const Type& r = type.referent();
+    return r.kind == Kind::RangeValue ? r.structure->bounded_range()->base.kind : r.kind;
 }
 
 using StructTable = std::map<std::string, StructInfo>;
@@ -178,7 +487,7 @@ struct BuiltinEnum {
     StructInfo info;
 
     BuiltinEnum(std::string name, std::vector<std::pair<std::string, std::vector<Type>>> members,
-                StructInfo::ResultKind result_kind = StructInfo::ResultKind::None);
+                std::optional<ResultMeta::Mode> result_mode = std::nullopt);
 };
 
 // 내장 Result는 일반 명목 열거형과 같은 레이아웃·소유권 규칙을 사용한다.
@@ -211,16 +520,19 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
-                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds, BoundedRangeNew,
+                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, BoxNew, DurationFromSeconds, BoundedRangeNew,
                      BoundedRangeFromStr, DevBreakpointIf, DevTrace, TaskSupervise, CodeParse,
-                     MutexNew, RwLockNew };
+                     MutexNew, RwLockNew,
+                     PtrFromRef, PtrFromMut, PtrNull, PtrNullMut, SliceFromRawParts, SliceFromRawPartsMut,
+                     SecretNew, PatientIdNew, PatientIdFromPhi, PhiAggregateCount, PhiAggregateSumI32 };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
                     AtomicLoad, AtomicStore, CellGet, CellSet, CellReplace, CellIntoInner,
-                    Into, VecLen, VecPush, VecRemove, VecSwapRemove, VecRetain, ArcClone,
+                    Into, VecLen, VecPush, VecRemove, VecSwapRemove, VecRetain, ArcClone, BoxClone,
+                    PtrCast, PtrIsNull,
                     FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal, PhiMap, PhiClone,
                     OptionMap, OptionIsSome, OptionIsNone, OptionUnwrapOr, OptionAndThen,
                     ResultMap, ResultMapOr, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
@@ -230,17 +542,14 @@ enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn,
                     MutexLock, MutexTryLock, MutexIsPoisoned, MutexClearPoison, MutexIntoInner,
                     RwLockRead, RwLockTryRead, RwLockWrite, RwLockTryWrite,
                     RwLockIsPoisoned, RwLockClearPoison, RwLockIntoInner,
-                    GuardGet, GuardSet, GuardReplace };
+                    GuardGet, GuardSet, GuardReplace,
+                    SecretCtEq, SecretByteLen, SecretIsEmpty, SecretTryMlock,
+                    PatientIdMatches, PatientIdIsEmpty, CodeAsStr };
 
 struct ExprInfo {
     Type type;
     bool pattern_exhaustive = false;  // 반박 불가능한 조건부 패턴의 대상이다.
     bool mutable_binding = false;    // 이름이 재할당 가능한 지역 변수로 해석된다.
-    bool i32_context = false;
-    bool had_literal_context = false;
-    bool prelim_deferred = false;
-    bool prelim_statements_exit = false;
-    std::size_t prelim_scope_level = 0;
     bool parameter_default = false;
     bool forwards_mutable_borrow = false; // 이름으로 전달하는 &mut 인자다. 공유 매개변수로 전달할 때는 거짓이다.
     float number32 = 0.0f;           // 원문에서 binary32로 직접 읽은 값이다.
@@ -262,6 +571,9 @@ struct ExprInfo {
         return argument_slots.empty() ? source : argument_slots[source];
     }
     bool predicate_call = false;
+    bool indirect_call = false;
+    bool is_reborrow = false;
+    bool ref_field_call = false;
     bool discarded_async_call = false; // 인자만 준비하고 async 본문은 실행하지 않는다.
     const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
@@ -269,6 +581,7 @@ struct ExprInfo {
     const Function* secondary_callee = nullptr; // task::supervise 실패 통지 콜백 함수다.
     const Function* method_template = nullptr; // 특수화의 소스 선언이다.
     bool arc_receiver = false; // Arc 핸들에서 공유 수신자를 얻는다.
+    std::uint8_t box_deref_depth = 0; // Field/Method 자동 역참조가 벗긴 Box 층 수다.
     const StructInfo* propagation_result = nullptr; // ?가 Err를 돌려줄 함수의 Result다.
     bool chain_lifted = false; // 같은 후위 연쇄에 Option 관문이 있다.
     bool chain_wraps = false;  // 이 관문에서 성공 값을 Option으로 감싼다.
@@ -362,11 +675,25 @@ struct MethodTypeBinding {
 
 struct MethodInstance {
     const Function* origin;
-    std::vector<GenericEnumKey> key;
+    std::vector<TypeId> key;
     MethodTypeBinding binding;
     Function body;
     bool checking = true;
     bool failed = false;
+};
+
+struct MethodSpecKey {
+    const Function* origin = nullptr;
+    std::vector<TypeId> type_args;
+    bool operator==(const MethodSpecKey&) const = default;
+};
+
+struct MethodSpecKeyHash {
+    std::size_t operator()(const MethodSpecKey& key) const noexcept {
+        std::size_t h = std::hash<const void*>{}(key.origin);
+        h ^= TypeIdTupleHash{}(key.type_args) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        return h;
+    }
 };
 
 struct TupleHash {
@@ -375,12 +702,14 @@ struct TupleHash {
 
 // 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
+    TypeInterner types;
     std::vector<std::unique_ptr<Structure>> probe_dummy_decls;
     std::vector<std::unique_ptr<StructInfo>> probe_dummy_infos;
     StructTable structures;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> arcs;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> boxes;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> mutexes;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> mutex_guards;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> rwlocks;
@@ -396,6 +725,9 @@ struct Analysis {
     std::unordered_set<const ClosureInfo*> passed_callbacks;
     std::vector<const Function*> local_functions;
     std::vector<std::unique_ptr<MethodInstance>> method_instances;
+    std::unordered_map<MethodSpecKey, MethodInstance*, MethodSpecKeyHash> method_instance_cache;
+    std::unordered_map<const Function*, std::size_t> method_instance_counts;
+    std::unordered_map<const Function*, const MethodInstance*> active_method_specializations;
     std::deque<MethodTypeBinding> impl_assoc_bindings;
     std::unordered_map<const Function*, const MethodTypeBinding*> method_bindings;
     std::unordered_map<const StructInfo*, std::vector<const Function*>> impl_methods;
@@ -503,6 +835,8 @@ void enforce_repl_cell_safety_class(const Program& program, const Analysis& anal
                                     std::size_t prev_closures = 0, std::size_t prev_instances = 0);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.
 bool analyze_document(const Program& program, Analysis& analysis);
+void check_ast_program_supported(const Analysis& analysis);
+void check_ast_repl_cell_supported(const Analysis& analysis, const Statement& cell);
 EntryOutcome execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
                              const RunOptions& options);
 

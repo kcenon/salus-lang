@@ -1,0 +1,81 @@
+// engines: mir, native
+// expect-stdout: vv=2:2:3:99
+// expect-stdout: opts=41
+// expect-stdout: trees=10:11:11
+// expect-stdout: arr=30:1
+// expect-stdout: phis=2
+// expect-audit: p2c-nested-vec
+module phase2c_nested_vec;
+
+enum Tree {
+    Leaf(i32),
+    Node(Box<Tree>, Box<Tree>),
+}
+
+#[derive(Clone)]
+struct TreeNode {
+    val: i32;
+    next: Option<Box<TreeNode>>;
+}
+
+fn sum_tree(t: &Tree) -> i32 {
+    match t {
+        Tree::Leaf(v) => v,
+        Tree::Node(left, right) => sum_tree(&**left) + sum_tree(&**right),
+    }
+}
+
+fn sum_node(n: &TreeNode) -> i32 {
+    match &n.next {
+        Some(b) => n.val + sum_node(&**b),
+        None => n.val,
+    }
+}
+
+fn main() {
+    var vv = Vec::<Vec<i32>>::new();
+    var r0 = Vec::<i32>::new();
+    r0.push(1);
+    r0.push(2);
+    var r1 = Vec::<i32>::new();
+    r1.push(3);
+    vv.push(r0);
+    vv.push(r1);
+    var vv2 = vv.clone();
+    vv2[0].push(99);
+    io::println(f"vv={vv.len()}:{vv[0].len()}:{vv2[0].len()}:{vv2[0][2]}");
+
+    var opts = Vec::<Option<i32>>::new();
+    opts.push(Some(10));
+    opts.push(None);
+    opts.push(Some(30));
+    var sum: i32 = 0;
+    for item in &opts {
+        match item {
+            Some(v) => { sum += v; },
+            None => { sum += 1; },
+        }
+    }
+    io::println(f"opts={sum}");
+
+    var trees = Vec::<Box<Tree>>::new();
+    trees.push(Box::new(Tree::Node(Box::new(Tree::Leaf(4)), Box::new(Tree::Leaf(6)))));
+    let t0 = &trees[0];
+    var nodes = Vec::<Box<TreeNode>>::new();
+    nodes.push(Box::new(TreeNode { val: 5, next: Some(Box::new(TreeNode { val: 6, next: None })) }));
+    let nodes2 = nodes.clone();
+    let n0 = &nodes[0];
+    let n20 = &nodes2[0];
+    io::println(f"trees={sum_tree(&**t0)}:{sum_node(&**n0)}:{sum_node(&**n20)}");
+
+    var arrs = Vec::<[i32; 3]>::new();
+    arrs.push([10, 20, 30]);
+    arrs.push([1, 2, 3]);
+    io::println(f"arr={arrs[0][2]}:{arrs[1][0]}");
+
+    var phis = Vec::<Phi<str>>::new();
+    phis.push(Phi::new("MRN-100"));
+    phis.push(Phi::new("MRN-200"));
+    let _ = phis[0].clone().reveal("p2c-nested-vec");
+    io::println(f"phis={phis.len()}");
+}

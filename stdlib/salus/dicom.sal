@@ -1,6 +1,8 @@
 #![safety_class(B)]
 module salus.dicom;
 
+import salus.strings;
+
 extern "C" {
     fn salus_rt_pacs_backend_name() -> str;
     fn salus_rt_dicom_new() -> i32;
@@ -650,6 +652,112 @@ export fn tag_patient_id() -> str {
 }
 
 #[req("REQ-MED-DICOM")]
+export fn tag_patient_birth_date() -> str {
+    "00100030"
+}
+
+#[req("REQ-MED-DICOM")]
+export fn tag_image_position_patient() -> str {
+    "00200032"
+}
+
+/// Returns true if `tag_hex` is a DICOM PS3.15 Basic Confidentiality Profile patient-identifying tag.
+#[req("REQ-MED-DICOM")]
+export fn is_ps315_phi_tag(tag_hex: str) -> bool {
+    let norm = strings::to_upper(strings::trim(tag_hex));
+    if text::byte_len(norm) != 8 {
+        return false;
+    }
+    if strings::starts_with(norm, "0010") {
+        return true;
+    }
+    norm == "00080050" || norm == "00080080" || norm == "00080081" ||
+    norm == "00080090" || norm == "00081048" || norm == "00081050" ||
+    norm == "00081070" || norm == "00321032" || norm == "00380300"
+}
+
+fn parse_dicom_ds_f64(raw: str) -> f64? {
+    let s = strings::trim(raw);
+    let n = text::byte_len(s);
+    if n < 1 {
+        return None;
+    }
+    var i: i32 = 0;
+    var neg: bool = false;
+    let first = text::byte_at(s, 0);
+    if first == 45 {
+        neg = true;
+        i = 1;
+    } else if first == 43 {
+        i = 1;
+    }
+    if i >= n {
+        return None;
+    }
+    var val: f64 = 0.0;
+    var digits: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b < 48 || b > 57 {
+            break;
+        }
+        val = val * 10.0 + ((b - 48) as f64);
+        digits += 1;
+        i += 1;
+    }
+    if i < n && text::byte_at(s, i) == 46 {
+        i += 1;
+        var scale: f64 = 0.1;
+        while i < n {
+            let b = text::byte_at(s, i);
+            if b < 48 || b > 57 {
+                break;
+            }
+            val = val + ((b - 48) as f64) * scale;
+            scale = scale * 0.1;
+            digits += 1;
+            i += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    if i < n && (text::byte_at(s, i) == 101 || text::byte_at(s, i) == 69) {
+        i += 1;
+        var eneg: bool = false;
+        if i < n && (text::byte_at(s, i) == 43 || text::byte_at(s, i) == 45) {
+            eneg = text::byte_at(s, i) == 45;
+            i += 1;
+        }
+        var eval: i32 = 0;
+        var edigits: i32 = 0;
+        while i < n {
+            let b = text::byte_at(s, i);
+            if b < 48 || b > 57 {
+                return None;
+            }
+            if eval < 1000 {
+                eval = eval * 10 + (b - 48);
+            }
+            edigits += 1;
+            i += 1;
+        }
+        if edigits == 0 || eval > 308 {
+            return None;
+        }
+        var k: i32 = 0;
+        while k < eval {
+            val = if eneg { val * 0.1 } else { val * 10.0 };
+            k += 1;
+        }
+    }
+    if i != n || !val.is_finite() {
+        return None;
+    }
+    Some(if neg { -val } else { val })
+}
+
+#[req("REQ-MED-DICOM")]
 export fn tag_study_date() -> str {
     "00080020"
 }
@@ -732,10 +840,13 @@ export struct DicomDataset {
         text::byte_len(get_tag(self.handle, tag_hex)) > 0
     }
 
-    /// Returns `Some(value)` when the tag has a non-empty value, or `None` when empty/absent
-    /// (the underlying C ABI `salus_rt_dicom_get_tag` does not distinguish empty from absent; use `get_raw` for raw access).
+    /// Returns `Some(value)` for a non-PHI string tag, or `None` when empty/absent or when `tag_hex` is a PS3.15 PHI tag.
+    /// For PS3.15 identifying tags (e.g. `(0010,0010)`, `(0010,0020)`), use `patient_id()`, `patient_name_phi()`, `patient_birth_date_phi()`, or `phi_tag(...)`.
     #[req("REQ-MED-DICOM")]
     export fn get(&self, tag_hex: str) -> str? {
+        if is_ps315_phi_tag(tag_hex) {
+            return None;
+        }
         let val = get_tag(self.handle, tag_hex);
         if text::byte_len(val) == 0 {
             return None;
@@ -743,8 +854,7 @@ export struct DicomDataset {
         return Some(val);
     }
 
-    #[req("REQ-MED-DICOM")]
-    export fn attr(&self, tag_hex: str) -> Result<AttrValue, DicomError> {
+    fn attr_unchecked(&self, tag_hex: str) -> Result<AttrValue, DicomError> {
         let st = get_tag_str_status(self.handle, tag_hex);
         if st < 0 {
             return Err(DicomError { code: st, op: "get_tag_str_status" });
@@ -756,6 +866,15 @@ export struct DicomDataset {
             return Ok(AttrValue::Empty);
         }
         return Ok(AttrValue::Value(get_tag(self.handle, tag_hex)));
+    }
+
+    /// Reads a non-PHI string attribute, rejecting DICOM PS3.15 identifying tags with error code `-20` (CL-04).
+    #[req("REQ-MED-DICOM")]
+    export fn attr(&self, tag_hex: str) -> Result<AttrValue, DicomError> {
+        if is_ps315_phi_tag(tag_hex) {
+            return Err(DicomError { code: -20, op: "ps315_phi_tag_requires_phi_accessor" });
+        }
+        self.attr_unchecked(tag_hex)
     }
 
     #[req("REQ-MED-DICOM")]
@@ -888,7 +1007,7 @@ export struct DicomDataset {
     }
 
     fn tag_phi(&self, tag_hex: str) -> Result<Phi<str>?, DicomError> {
-        let res = self.attr(tag_hex);
+        let res = self.attr_unchecked(tag_hex);
         match res {
             Err(e) => return Err(e),
             Ok(AttrValue::Absent) | Ok(AttrValue::Empty) => return Ok(None),
@@ -896,6 +1015,37 @@ export struct DicomDataset {
                 let p: Phi<str> = Phi::new(v);
                 return Ok(Some(p));
             },
+        }
+    }
+
+    /// Returns any DICOM string tag (including PS3.15 identifying tags) wrapped in `Phi<str>?` (CL-04).
+    #[req("REQ-MED-DICOM")]
+    export fn phi_tag(&self, tag_hex: str) -> Result<Phi<str>?, DicomError> {
+        self.tag_phi(tag_hex)
+    }
+
+    /// Returns Patient ID `(0010,0020)` as an opaque normalized `PatientId?` (CL-04).
+    #[req("REQ-MED-DICOM")]
+    export fn patient_id(&self) -> Result<PatientId?, DicomError> {
+        match self.attr_unchecked(tag_patient_id()) {
+            Err(e) => Err(e),
+            Ok(AttrValue::Absent) | Ok(AttrValue::Empty) => Ok(None),
+            Ok(AttrValue::Value(v)) => {
+                let pid = PatientId::new(v);
+                if pid.is_empty() {
+                    return Ok(None);
+                }
+                Ok(Some(pid))
+            },
+        }
+    }
+
+    /// Compares the dataset's Patient ID `(0010,0020)` against `expected` without `.reveal()` (CL-04).
+    #[req("REQ-MED-DICOM")]
+    export fn matches_patient(&self, expected: &PatientId) -> Result<bool, DicomError> {
+        match self.patient_id()? {
+            None => Ok(false),
+            Some(pid) => Ok(pid.matches(expected)),
         }
     }
 
@@ -909,6 +1059,46 @@ export struct DicomDataset {
     #[req("REQ-MED-DICOM")]
     export fn patient_id_phi(&self) -> Result<Phi<str>?, DicomError> {
         self.tag_phi(tag_patient_id())
+    }
+
+    /// Returns Patient's Birth Date `(0010,0030)` wrapped in `Phi<str>?` (`None` when absent or empty, `Err` on decode/VR error).
+    #[req("REQ-MED-DICOM")]
+    export fn patient_birth_date_phi(&self) -> Result<Phi<str>?, DicomError> {
+        self.tag_phi(tag_patient_birth_date())
+    }
+
+    /// Reads DICOM Image Position (Patient) `(0020,0032)` into a typed LPS coordinate `Point3<Lps>` in millimeters.
+    #[req("REQ-MED-DICOM")]
+    export fn image_position_lps(&self) -> Result<Point3<Lps>, DicomError> {
+        match self.attr(tag_image_position_patient())? {
+            AttrValue::Absent | AttrValue::Empty => Err(DicomError { code: -21, op: "image_position_missing" }),
+            AttrValue::Value(raw) => {
+                if text::field_count(raw, "\\") != 3 {
+                    return Err(DicomError { code: -22, op: "image_position_format" });
+                }
+                let x = match parse_dicom_ds_f64(text::field(raw, "\\", 0)) {
+                    Some(v) => v,
+                    None => return Err(DicomError { code: -22, op: "image_position_format" }),
+                };
+                let y = match parse_dicom_ds_f64(text::field(raw, "\\", 1)) {
+                    Some(v) => v,
+                    None => return Err(DicomError { code: -22, op: "image_position_format" }),
+                };
+                let z = match parse_dicom_ds_f64(text::field(raw, "\\", 2)) {
+                    Some(v) => v,
+                    None => return Err(DicomError { code: -22, op: "image_position_format" }),
+                };
+                Ok(Point3::<Lps>::new(x as f64[mm], y as f64[mm], z as f64[mm]))
+            },
+        }
+    }
+
+    /// Reads DICOM Image Position (Patient) `(0020,0032)` transformed explicitly from LPS into `Point3<Ras>`.
+    #[req("REQ-MED-DICOM")]
+    export fn image_position_ras(&self) -> Result<Point3<Ras>, DicomError> {
+        let pt_lps = self.image_position_lps()?;
+        let to_ras = Affine::<Lps, Ras>::flip_xy();
+        Ok(to_ras * pt_lps)
     }
 
     #[req("REQ-MED-DICOM")]
@@ -1005,4 +1195,64 @@ export fn open_part10(path: str) -> Result<DicomDataset, DicomError> {
         return Err(DicomError { code: h, op: "read_part10" });
     }
     return Ok(DicomDataset { handle: h });
+}
+
+/// RAII-managed DICOM C-STORE/C-ECHO SCP handle that automatically stops on drop.
+export struct DicomStoreScp {
+    handle: i32;
+
+    ~DicomStoreScp() {
+        if self.handle > 0 {
+            let _ = scp_stop(self.handle);
+        }
+    }
+
+    #[req("REQ-MED-DICOM")]
+    export fn port(&self) -> i32 {
+        scp_port(self.handle)
+    }
+
+    #[req("REQ-MED-DICOM")]
+    export fn received_count(&self) -> i32 {
+        scp_received_count(self.handle)
+    }
+
+    #[req("REQ-MED-DICOM")]
+    export fn stop(&mut self) -> Result<i32, DicomError> {
+        if self.handle <= 0 {
+            return Ok(0);
+        }
+        let h = self.handle;
+        self.handle = 0;
+        let rc = scp_stop(h);
+        if rc != 0 {
+            return Err(DicomError { code: rc, op: "scp_stop" });
+        }
+        Ok(0)
+    }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn open_store_scp(ae_title: str, port: i32, store_dir: str) -> Result<DicomStoreScp, DicomError> {
+    let h = store_scp_start(ae_title, port, store_dir);
+    if h <= 0 {
+        return Err(DicomError { code: h, op: "store_scp_start" });
+    }
+    Ok(DicomStoreScp { handle: h })
+}
+
+#[req("REQ-MED-DICOM")]
+export fn open_store_scp_tls(
+    ae_title: str,
+    port: i32,
+    store_dir: str,
+    cert_pem: str,
+    key_pem: str,
+    ca_pem: str
+) -> Result<DicomStoreScp, DicomError> {
+    let h = store_scp_start_tls(ae_title, port, store_dir, cert_pem, key_pem, ca_pem);
+    if h <= 0 {
+        return Err(DicomError { code: h, op: "store_scp_start_tls" });
+    }
+    Ok(DicomStoreScp { handle: h })
 }

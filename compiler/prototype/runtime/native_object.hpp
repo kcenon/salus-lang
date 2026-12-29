@@ -61,6 +61,8 @@ extern "C" salus::native::Object* salus_owned_new(std::int32_t count, salus::nat
                                                  salus::native::DropHit hit, std::int32_t line, std::int32_t col);
 extern "C" void* salus_owned_cell(salus::native::Object* object, std::int32_t i);
 extern "C" void salus_owned_tag(salus::native::Object* object, std::int32_t i, std::int32_t kind);
+extern "C" void salus_owned_assign(salus::native::Object* dst, salus::native::Object* src, std::int32_t depth);
+extern "C" salus::native::Object* salus_owned_clone_copy(salus::native::Object* src);
 extern "C" salus::native::Object* salus_arc_wrap(salus::native::Object* box);
 extern "C" salus::native::Object* salus_arc_clone(salus::native::Object* source);
 extern "C" salus::native::Object* salus_arc_borrow(salus::native::Object* source);

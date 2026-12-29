@@ -22,6 +22,22 @@ void salus_owned_tag(Object* object, std::int32_t i, std::int32_t kind) {
     object->members.at(i).kind = static_cast<OwnedChild>(kind);
 }
 
+Object* salus_owned_clone_copy(Object* src) {
+    if (!src) return nullptr;
+    std::unique_ptr<Object> copy(new Object{src->members, src->destructor, src->hit, src->created});
+    for (Member& m : copy->members) {
+        void* handle = m.cell.handle();
+        if (m.kind == OwnedChild::Owned && handle) {
+            m.cell.child = salus_owned_clone_copy(static_cast<Object*>(handle));
+        } else if (m.kind == OwnedChild::SharedArray && handle) {
+            salus_array_retain(static_cast<salus::native::Array*>(handle));
+        } else if (m.kind == OwnedChild::SharedText && handle) {
+            salus_text_retain(static_cast<salus::native::Text*>(handle));
+        }
+    }
+    return copy.release();
+}
+
 Object* salus_arc_wrap(Object* box) {
     if (!box) return nullptr;
     box->shared_refs.store(1, std::memory_order_relaxed);

@@ -41,6 +41,9 @@ class BoundaryGuardrailTests(unittest.TestCase):
         lines, ratchet_errs = check_boundary.audit_test_cli_ratchet(ROOT)
         self.assertEqual(lines, check_boundary.TEST_CLI_MAX_LINES)
         self.assertEqual(ratchet_errs, [])
+        tcb_checked, tcb_errs = check_boundary.audit_tcb_source_line_ceiling(ROOT)
+        self.assertGreater(tcb_checked, 100)
+        self.assertEqual(tcb_errs, [])
         stage_count, stage_errs = check_boundary.audit_safety_pr_product_boundary(ROOT)
         self.assertGreater(stage_count, 100)
         self.assertEqual(stage_errs, [])
@@ -162,6 +165,25 @@ class BoundaryGuardrailTests(unittest.TestCase):
             stale_msg = "\n".join(errs_stale)
             self.assertIn("nonexistent-stage", stale_msg)
             self.assertIn("real-bin", stale_msg)
+
+    def test_tcb_source_line_ceiling_rejects_oversized_and_allows_frozen_exemption(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            _make_minimal_repo(tmp, cli_lines=10)
+            (tmp / "compiler/prototype/typeck").mkdir(parents=True)
+            big_cpp = tmp / "compiler/prototype/typeck/big.cpp"
+            big_cpp.write_text("int x = 0;\n" * 25, encoding="utf-8")
+            frozen = tmp / "compiler/prototype/typeck/engine_interpreter.cpp"
+            frozen.write_text("int y = 0;\n" * 30, encoding="utf-8")
+            checked, errs = check_boundary.audit_tcb_source_line_ceiling(tmp, max_lines=20)
+            self.assertEqual(checked, 2)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("big.cpp: 25 lines exceeds TCB monolith ceiling 20", errs[0])
+
+            big_cpp.write_text("int x = 0;\n" * 15, encoding="utf-8")
+            checked_ok, errs_ok = check_boundary.audit_tcb_source_line_ceiling(tmp, max_lines=20)
+            self.assertEqual(checked_ok, 2)
+            self.assertEqual(errs_ok, [])
 
     def test_gitattributes_excludes_tests_and_review_from_linguist(self) -> None:
         attr_file = ROOT / ".gitattributes"

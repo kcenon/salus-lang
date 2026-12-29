@@ -30,6 +30,8 @@ std::string llvm_type(Type type) {
     case Type::Phi:
     case Type::PatientId: return "ptr";
     case Type::CellRef: return "ptr";
+    case Type::Ref: return "ptr";
+    case Type::FnPtr: return "ptr";
     case Type::Array: return "ptr";
     case Type::Slice: return "{ ptr, i32, i32 }";
     case Type::Struct: return "ptr";
@@ -209,6 +211,8 @@ void RuntimeUse::emit(std::ostream& out) const {
         {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
         {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
         {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
+        {owned_assign, "declare void @salus_owned_assign(ptr, ptr, i32)"},
+        {owned_clone_copy, "declare ptr @salus_owned_clone_copy(ptr)"},
         {unboxed_dtor, "declare void @salus_unboxed_dtor(ptr, ptr, i32)"},
         {object_slice,
          "declare ptr @salus_object_slice_data(ptr, i32, i32)\n"
@@ -326,6 +330,26 @@ void RuntimeUse::emit(std::ostream& out) const {
         {i64_round_convert, "declare i32 @salus_i64_round_convert(i64, i64, i64, i32, i32, ptr)"},
         {text_cstr, "declare ptr @salus_text_cstr_alloc(ptr)\ndeclare void @salus_text_cstr_free(ptr)"},
         {text_from_cstr, "declare ptr @salus_text_from_cstr(ptr)"},
+        {secret_ops,
+         "declare ptr @salus_secret_from_text(ptr, i32)\n"
+         "declare ptr @salus_secret_from_bytes(ptr)\n"
+         "declare ptr @salus_secret_from_u8_array(ptr, i32)\n"
+         "declare ptr @salus_secret_from_raw(ptr, i64)\n"
+         "declare i32 @salus_secret_ct_eq(ptr, ptr)\n"
+         "declare i32 @salus_secret_byte_len(ptr)\n"
+         "declare i32 @salus_secret_try_mlock(ptr)"},
+        {secret_cstr,
+         "declare ptr @salus_secret_cstr_alloc(ptr)\n"
+         "declare ptr @salus_text_secret_cstr_alloc(ptr)\n"
+         "declare i32 @salus_secret_cstr_has_nul(ptr)\n"
+         "declare void @salus_secret_cstr_free(ptr)"},
+        {patient_id_ops,
+         "declare ptr @salus_patient_id_normalize(ptr)\n"
+         "declare i32 @salus_patient_id_ct_eq(ptr, ptr)\n"
+         "declare i32 @salus_patient_id_is_empty(ptr)"},
+        {audit_checkpoint_c,
+         "declare i32 @salus_rt_audit_write_checkpoint(ptr, ptr, ptr)\n"
+         "declare i32 @salus_rt_audit_verify_with_checkpoint(ptr, ptr, ptr)"},
         {coro_core,
          "declare ptr @salus_coro_alloc(i64)\n"
          "declare void @salus_coro_free(ptr)\n"

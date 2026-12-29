@@ -1,6 +1,7 @@
 #![safety_class(B)]
 module salus.fhir;
 
+import salus.crypto;
 import salus.json;
 import salus.strings;
 
@@ -9,12 +10,25 @@ export struct FhirError {
     export detail: str;
 }
 
+/// Primary PHI-protected FHIR R4 Patient representation (CL-04).
 export struct FhirPatient {
+    export id: PatientId;
+    export family: Phi<str>?;
+    export given: Phi<str>?;
+    export birth_date: Phi<str>?;
+    export gender: str?;
+}
+
+/// De-identified FHIR R4 Patient view produced by pseudonymizing `PatientId` under a `Secret<str>` key (CL-04, CL-43).
+export struct FhirDeidentifiedPatient {
     export id: str;
-    export family: str;
-    export given: str;
-    export birth_date: str;
     export gender: str;
+}
+
+/// Non-revealing matcher comparing a `FhirPatient`'s protected identifier against `expected` (CL-04).
+#[req("REQ-MED-FHIR")]
+export fn patient_matches(p: &FhirPatient, expected: &PatientId) -> bool {
+    p.id.matches(expected)
 }
 
 export struct FhirPatientPhi {
@@ -23,6 +37,14 @@ export struct FhirPatientPhi {
     export given: Phi<str>?;
     export birth_date: Phi<str>?;
     export gender: str?;
+}
+
+struct RawPatientFields {
+    id: str;
+    family: str;
+    given: str;
+    birth_date: str;
+    gender: str;
 }
 
 fn fhir_non_empty_opt(s: str) -> str? {
@@ -39,15 +61,154 @@ fn fhir_non_empty_phi(s: str) -> Phi<str>? {
     return Some(Phi::new(s));
 }
 
+/// Typed UCUM clinical measurement value for FHIR R4 `Observation.valueQuantity`.
+export enum ClinicalQuantity {
+    MgPerL(f64[mg/L]),
+    MgPerMl(f64[mg/mL]),
+    MmHg(f64[mm[Hg]]),
+    Celsius(f64[Cel]),
+    Kilogram(f64[kg]),
+    PerMinute(f64[/min]),
+    Percent(f64[%]),
+    MilliGray(f64[mGy]),
+    Unitless(f64),
+}
+
+/// Rejects ISMP error-prone abbreviations (`U`, `IU`, `cc`, `qd`, `qod`, `MS`, `MSO4`, `MgSO4`).
+#[req("REQ-MED-FHIR")]
+export fn is_ismp_forbidden_unit(u: str) -> bool {
+    let t = strings::trim(u);
+    t == "U" || t == "u" || t == "IU" || t == "iu" || t == "cc" || t == "CC" ||
+    t == "qd" || t == "QD" || t == "qod" || t == "QOD" || t == "MS" || t == "MSO4" || t == "MgSO4"
+}
+
+/// Converts a finite numeric value and UCUM unit string into a typed `ClinicalQuantity`, rejecting ISMP-forbidden units.
+#[req("REQ-MED-FHIR")]
+export fn clinical_quantity_from_ucum(val: f64, unit_code: str) -> Result<ClinicalQuantity, FhirError> {
+    if !val.is_finite() {
+        return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
+    }
+    let u = strings::trim(unit_code);
+    if is_ismp_forbidden_unit(u) {
+        return Err(FhirError { code: "E_FHIR_ISMP_UNIT", detail: "ISMP error-prone unit abbreviation is forbidden" });
+    }
+    if u == "mg/dL" {
+        return Ok(ClinicalQuantity::MgPerL((val * 10.0) as f64[mg/L]));
+    }
+    if u == "mg/L" {
+        return Ok(ClinicalQuantity::MgPerL(val as f64[mg/L]));
+    }
+    if u == "mg/mL" {
+        return Ok(ClinicalQuantity::MgPerMl(val as f64[mg/mL]));
+    }
+    if u == "mm[Hg]" {
+        return Ok(ClinicalQuantity::MmHg(val as f64[mm[Hg]]));
+    }
+    if u == "Cel" {
+        return Ok(ClinicalQuantity::Celsius(val as f64[Cel]));
+    }
+    if u == "[degF]" {
+        return Ok(ClinicalQuantity::Celsius(((val - 32.0) * 5.0 / 9.0) as f64[Cel]));
+    }
+    if u == "kg" {
+        return Ok(ClinicalQuantity::Kilogram(val as f64[kg]));
+    }
+    if u == "/min" || u == "{beats}/min" {
+        return Ok(ClinicalQuantity::PerMinute(val as f64[/min]));
+    }
+    if u == "%" {
+        return Ok(ClinicalQuantity::Percent(val as f64[%]));
+    }
+    if u == "mGy" {
+        return Ok(ClinicalQuantity::MilliGray(val as f64[mGy]));
+    }
+    if strings::is_empty(u) || u == "1" {
+        return Ok(ClinicalQuantity::Unitless(val));
+    }
+    Err(FhirError { code: "E_FHIR_UNIT", detail: "unsupported or unrecognized UCUM unit in Observation.valueQuantity" })
+}
+
+/// Returns the canonical UCUM unit string for a typed `ClinicalQuantity`.
+#[req("REQ-MED-FHIR")]
+export fn clinical_quantity_unit(q: &ClinicalQuantity) -> str {
+    match *q {
+        ClinicalQuantity::MgPerL(_) => "mg/L",
+        ClinicalQuantity::MgPerMl(_) => "mg/mL",
+        ClinicalQuantity::MmHg(_) => "mm[Hg]",
+        ClinicalQuantity::Celsius(_) => "Cel",
+        ClinicalQuantity::Kilogram(_) => "kg",
+        ClinicalQuantity::PerMinute(_) => "/min",
+        ClinicalQuantity::Percent(_) => "%",
+        ClinicalQuantity::MilliGray(_) => "mGy",
+        ClinicalQuantity::Unitless(_) => "",
+    }
+}
+
+fn clinical_quantity_value_str(q: &ClinicalQuantity) -> Result<str, FhirError> {
+    match *q {
+        ClinicalQuantity::MgPerL(v) => {
+            let n = v / 1.0[mg/L];
+            if !n.is_finite() { return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" }); }
+            Ok(f"{n}")
+        },
+        ClinicalQuantity::MgPerMl(v) => {
+            let n = v / 1.0[mg/mL];
+            if !n.is_finite() { return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" }); }
+            Ok(f"{n}")
+        },
+        ClinicalQuantity::MmHg(v) => {
+            let n = v / 1.0[mm[Hg]];
+            if !n.is_finite() { return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" }); }
+            Ok(f"{n}")
+        },
+        ClinicalQuantity::Celsius(v) => {
+            let n = (v - 0.0[Cel]) / 1.0[K];
+            if !n.is_finite() { return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" }); }
+            Ok(f"{n}")
+        },
+        ClinicalQuantity::Kilogram(v) => {
+            let n = v / 1.0[kg];
+            if !n.is_finite() { return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" }); }
+            Ok(f"{n}")
+        },
+        ClinicalQuantity::PerMinute(v) => {
+            let n = v / 1.0[/min];
+            if !n.is_finite() { return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" }); }
+            Ok(f"{n}")
+        },
+        ClinicalQuantity::Percent(v) => {
+            let n = v / 1.0[%];
+            if !n.is_finite() { return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" }); }
+            Ok(f"{n}")
+        },
+        ClinicalQuantity::MilliGray(v) => {
+            let n = v / 1.0[mGy];
+            if !n.is_finite() { return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" }); }
+            Ok(f"{n}")
+        },
+        ClinicalQuantity::Unitless(v) => {
+            if !v.is_finite() { return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" }); }
+            Ok(f"{v}")
+        },
+    }
+}
+
 export struct FhirObservation {
     export id: str;
     export status: str;
-    export loinc_code: str;
+    export code: Code<Loinc>;
     export display: str;
-    export has_value_quantity: bool;
-    export value_num: f64;
-    export unit: str;
-    export subject_ref: str;
+    export quantity: ClinicalQuantity?;
+    export subject: PatientId?;
+}
+
+/// Compares a `FhirObservation`'s protected subject `PatientId` against `expected` without `.reveal()` (CL-04).
+#[req("REQ-MED-FHIR")]
+export fn observation_matches_patient(o: &FhirObservation, expected: &PatientId) -> bool {
+    match &o.subject {
+        None => false,
+        Some(pid) => pid.matches(expected),
+    }
 }
 
 /// Validates FHIR R4 `id` datatype: `[A-Za-z0-9\-\.]{1,64}`.
@@ -155,9 +316,47 @@ export fn validate_bundle_type(bundle_type: str) -> bool {
     bundle_type == "batch" || bundle_type == "searchset" || bundle_type == "collection"
 }
 
-/// Serializes a validated `FhirPatient` to FHIR R4 JSON, omitting empty optional fields.
+/// Pseudonymizes a PHI-protected `FhirPatient` into a de-identified `FhirDeidentifiedPatient` without calling `.reveal()` (CL-04, CL-43).
 #[req("REQ-MED-FHIR")]
-export fn build_patient_json(p: &FhirPatient) -> Result<str, FhirError> {
+export fn deidentify_patient(p: &FhirPatient, key: &Secret<str>) -> Result<FhirDeidentifiedPatient, FhirError> {
+    if key.byte_len() < 16 {
+        return Err(FhirError { code: "E_FHIR_KEY", detail: "pseudonymization key must be at least 16 bytes" });
+    }
+    let mac = crypto::pseudonymize_patient_id(key, &p.id);
+    if text::byte_len(mac) < 32 {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "Patient.id must not be empty" });
+    }
+    let pseudo_id = f"pat-{text::slice(mac, 0, 32)}";
+    let g = match &p.gender {
+        None => "",
+        Some(gv) => gv,
+    };
+    if !strings::is_empty(g) && !validate_gender(g) {
+        return Err(FhirError { code: "E_FHIR_GENDER", detail: "invalid FHIR AdministrativeGender" });
+    }
+    Ok(FhirDeidentifiedPatient { id: pseudo_id, gender: g })
+}
+
+/// Serializes a de-identified `FhirDeidentifiedPatient` (no PHI names/DOB/MRN) to FHIR R4 JSON.
+#[req("REQ-MED-FHIR")]
+export fn build_deidentified_patient_json(p: &FhirDeidentifiedPatient) -> Result<str, FhirError> {
+    if !validate_fhir_id(p.id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "Patient.id must match [A-Za-z0-9-.]{1,64}" });
+    }
+    if !strings::is_empty(p.gender) && !validate_gender(p.gender) {
+        return Err(FhirError { code: "E_FHIR_GENDER", detail: "invalid FHIR AdministrativeGender" });
+    }
+    let rt = json::kv_str("resourceType", "Patient");
+    let id_kv = json::kv_str("id", p.id);
+    var out = f"{{{rt},{id_kv}";
+    if !strings::is_empty(p.gender) {
+        let gender_kv = json::kv_str("gender", p.gender);
+        out = f"{out},{gender_kv}";
+    }
+    return Ok(f"{out}}}");
+}
+
+fn build_raw_patient_json(p: &RawPatientFields) -> Result<str, FhirError> {
     if !validate_fhir_id(p.id) {
         return Err(FhirError { code: "E_FHIR_ID", detail: "Patient.id must match [A-Za-z0-9-.]{1,64}" });
     }
@@ -198,7 +397,14 @@ export fn build_patient_json(p: &FhirPatient) -> Result<str, FhirError> {
     return Ok(f"{out}}}");
 }
 
-/// Serializes a validated `FhirObservation` to FHIR R4 JSON.
+/// Serializes a PHI-protected `FhirPatient` into de-identified FHIR R4 JSON using `key` (omitting PHI fields).
+#[req("REQ-MED-FHIR")]
+export fn build_patient_json(p: &FhirPatient, key: &Secret<str>) -> Result<str, FhirError> {
+    let deid = deidentify_patient(p, key)?;
+    build_deidentified_patient_json(&deid)
+}
+
+/// Serializes a validated `FhirObservation` (using `Code<Loinc>` and typed UCUM `ClinicalQuantity`) to FHIR R4 JSON without leaking subject PHI.
 #[req("REQ-MED-FHIR")]
 export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> {
     if !validate_fhir_id(o.id) {
@@ -207,17 +413,12 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
     if !validate_observation_status(o.status) {
         return Err(FhirError { code: "E_FHIR_STATUS", detail: "invalid FHIR Observation.status" });
     }
-    if strings::is_empty(o.loinc_code) {
-        return Err(FhirError { code: "E_FHIR_CODE", detail: "Observation LOINC code must not be empty" });
-    }
-    if o.has_value_quantity && !o.value_num.is_finite() {
-        return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
-    }
+    let loinc_str = o.code.as_str();
     let rt = json::kv_str("resourceType", "Observation");
     let id_kv = json::kv_str("id", o.id);
     let st_kv = json::kv_str("status", o.status);
     let sys_kv = json::kv_str("system", "http://loinc.org");
-    let code_kv = json::kv_str("code", o.loinc_code);
+    let code_kv = json::kv_str("code", loinc_str);
     let coding_inner = if strings::is_empty(o.display) {
         f"{sys_kv},{code_kv}"
     } else {
@@ -225,23 +426,23 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
         f"{sys_kv},{code_kv},{disp_kv}"
     };
     let code_obj = f"\"code\":{{\"coding\":[{{{coding_inner}}}]}}";
-    var out = f"{{{rt},{id_kv},{st_kv},{code_obj}";
-    if !strings::is_empty(o.subject_ref) {
-        let subj_kv = json::kv_str("reference", o.subject_ref);
-        out = f"{out},\"subject\":{{{subj_kv}}}";
+    let out = f"{{{rt},{id_kv},{st_kv},{code_obj}";
+    match &o.quantity {
+        None => Ok(f"{out}}}"),
+        Some(q) => {
+            let val_s = clinical_quantity_value_str(q)?;
+            let unit_s = clinical_quantity_unit(q);
+            let vq_inner = if strings::is_empty(unit_s) {
+                f"\"value\":{val_s}"
+            } else {
+                let unit_kv = json::kv_str("unit", unit_s);
+                let usys_kv = json::kv_str("system", "http://unitsofmeasure.org");
+                let ucode_kv = json::kv_str("code", unit_s);
+                f"\"value\":{val_s},{unit_kv},{usys_kv},{ucode_kv}"
+            };
+            Ok(f"{out},\"valueQuantity\":{{{vq_inner}}}}}")
+        },
     }
-    if !o.has_value_quantity {
-        return Ok(f"{out}}}");
-    }
-    let vq_inner = if strings::is_empty(o.unit) {
-        f"\"value\":{o.value_num}"
-    } else {
-        let unit_kv = json::kv_str("unit", o.unit);
-        let sys_kv = json::kv_str("system", "http://unitsofmeasure.org");
-        let ucode_kv = json::kv_str("code", o.unit);
-        f"\"value\":{o.value_num},{unit_kv},{sys_kv},{ucode_kv}"
-    };
-    return Ok(f"{out},\"valueQuantity\":{{{vq_inner}}}}}");
 }
 
 /// Builds a FHIR R4 Bundle JSON wrapping pre-serialized resource JSON entries.
@@ -410,7 +611,7 @@ export fn parse_resource_type(doc: str) -> Result<str, FhirError> {
     }
 }
 
-fn parse_patient_fields(doc: str) -> Result<FhirPatient, FhirError> {
+fn parse_raw_patient_fields(doc: str) -> Result<RawPatientFields, FhirError> {
     let rt = parse_resource_type(doc)?;
     if rt != "Patient" {
         return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Patient" });
@@ -450,7 +651,7 @@ fn parse_patient_fields(doc: str) -> Result<FhirPatient, FhirError> {
     if !validate_fhir_date(birth_date) {
         return Err(FhirError { code: "E_FHIR_DATE", detail: "invalid Patient.birthDate" });
     }
-    return Ok(FhirPatient {
+    return Ok(RawPatientFields {
         id: id,
         family: family,
         given: given,
@@ -459,8 +660,18 @@ fn parse_patient_fields(doc: str) -> Result<FhirPatient, FhirError> {
     });
 }
 
-/// Parses a FHIR R4 Patient JSON document into `FhirPatient`.
-/// Rejects unrecognized `modifierExtension` elements anywhere in the document (CL-22).
+fn raw_patient_to_protected(raw: &RawPatientFields) -> FhirPatient {
+    FhirPatient {
+        id: PatientId::new(raw.id),
+        family: fhir_non_empty_phi(raw.family),
+        given: fhir_non_empty_phi(raw.given),
+        birth_date: fhir_non_empty_phi(raw.birth_date),
+        gender: fhir_non_empty_opt(raw.gender),
+    }
+}
+
+/// Parses a FHIR R4 Patient JSON document into a PHI-protected `FhirPatient` by default (CL-04, CL-22).
+/// Rejects unrecognized `modifierExtension` elements anywhere in the document.
 #[req("REQ-MED-FHIR")]
 export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
     if !json::is_valid(doc) {
@@ -469,38 +680,51 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
     if contains_modifier_extension_key(doc) {
         return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
     }
-    return parse_patient_fields(doc);
+    let raw = parse_raw_patient_fields(doc)?;
+    Ok(raw_patient_to_protected(&raw))
 }
 
 /// Parses a FHIR R4 Patient JSON document into an opaque `Unverified<FhirPatient>` handle for display-only fallback when `modifierExtension` may be present (CL-22).
-/// Use `unverified_patient_display(&u)` to inspect display fields; promotion via `.verify(...)` fails closed when an unknown `modifierExtension` is present.
+/// Use `unverified_patient_display(&u)` to inspect non-PHI display state; promotion via `.verify(...)` fails closed when an unknown `modifierExtension` is present.
 #[req("REQ-MED-FHIR")]
 export fn parse_patient_unverified(doc: str) -> Result<Unverified<FhirPatient>, FhirError> {
     if !json::is_valid(doc) {
         return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
     }
     let has_mod = contains_modifier_extension_key(doc);
-    let p = parse_patient_fields(doc)?;
-    return Ok(Unverified::<FhirPatient> { inner: p, has_unknown_modifier: has_mod });
+    let raw = parse_raw_patient_fields(doc)?;
+    return Ok(Unverified::<FhirPatient> { inner: raw_patient_to_protected(&raw), has_unknown_modifier: has_mod });
 }
 
-/// Converts a parsed `FhirPatient` into a PHI-wrapped `FhirPatientPhi` boundary view.
+/// Converts a parsed `FhirPatient` into a `FhirPatientPhi` boundary view.
 #[req("REQ-MED-FHIR")]
 export fn patient_to_phi(p: &FhirPatient) -> FhirPatientPhi {
     return FhirPatientPhi {
-        id: Phi::new(p.id),
-        family: fhir_non_empty_phi(p.family),
-        given: fhir_non_empty_phi(p.given),
-        birth_date: fhir_non_empty_phi(p.birth_date),
-        gender: fhir_non_empty_opt(p.gender),
+        id: Phi::new("PATIENT_ID_OPAQUE"),
+        family: p.family.clone(),
+        given: p.given.clone(),
+        birth_date: p.birth_date.clone(),
+        gender: p.gender.clone(),
     };
 }
 
-/// Parses a FHIR R4 Patient JSON document into a PHI-wrapped `FhirPatientPhi` (CL-22).
+/// Parses a FHIR R4 Patient JSON document into a PHI-wrapped `FhirPatientPhi` (CL-04, CL-22).
 #[req("REQ-MED-FHIR")]
 export fn parse_patient_phi(doc: str) -> Result<FhirPatientPhi, FhirError> {
-    let p = parse_patient(doc)?;
-    return Ok(patient_to_phi(&p));
+    if !json::is_valid(doc) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
+    }
+    if contains_modifier_extension_key(doc) {
+        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+    }
+    let raw = parse_raw_patient_fields(doc)?;
+    return Ok(FhirPatientPhi {
+        id: Phi::new(raw.id),
+        family: fhir_non_empty_phi(raw.family),
+        given: fhir_non_empty_phi(raw.given),
+        birth_date: fhir_non_empty_phi(raw.birth_date),
+        gender: fhir_non_empty_opt(raw.gender),
+    });
 }
 
 /// Parses and validates `status` from a FHIR R4 Observation JSON document (CL-22).
@@ -772,61 +996,75 @@ fn find_json_member_raw(members: &Vec<JsonMember>, want_key: str) -> str {
     return "";
 }
 
-/// Parses a FHIR R4 Observation JSON document into `FhirObservation` (CL-22).
+fn subject_ref_to_patient_id(subj: str) -> PatientId? {
+    let trimmed = strings::trim(subj);
+    if strings::is_empty(trimmed) {
+        return None;
+    }
+    let raw_id = if strings::starts_with(trimmed, "Patient/") {
+        text::slice(trimmed, 8, text::byte_len(trimmed))
+    } else {
+        trimmed
+    };
+    let pid = PatientId::new(raw_id);
+    if pid.is_empty() {
+        return None;
+    }
+    Some(pid)
+}
+
+/// Parses a FHIR R4 Observation JSON document via the `JsonValue` DOM into a typed `FhirObservation`
+/// with validated `Code<Loinc>`, typed UCUM `ClinicalQuantity`, and protected `PatientId?` subject (CL-04, CL-22).
 #[req("REQ-MED-FHIR")]
 export fn parse_observation(doc: str) -> Result<FhirObservation, FhirError> {
-    if !json::is_valid(doc) {
-        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
-    }
+    let dom = match json::parse(doc) {
+        Some(v) => v,
+        None => return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" }),
+    };
     if contains_modifier_extension_key(doc) {
         return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
     }
-    let rt = parse_resource_type(doc)?;
+    let rt = json::dom_get_str(&dom, "resourceType").unwrap_or("");
     if rt != "Observation" {
         return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Observation" });
     }
-    let id = json::try_get_str(doc, "id").unwrap_or("");
+    let id = json::dom_get_str(&dom, "id").unwrap_or("");
     if !validate_fhir_id(id) {
         return Err(FhirError { code: "E_FHIR_ID", detail: "missing or invalid Observation.id" });
     }
-    let status = json::try_get_str(doc, "status").unwrap_or("");
+    let status = json::dom_get_str(&dom, "status").unwrap_or("");
     if !validate_observation_status(status) {
         return Err(FhirError { code: "E_FHIR_STATUS", detail: "missing or invalid Observation.status" });
     }
-    let loinc_code = json::try_get_str(doc, "code.coding.0.code").unwrap_or("");
-    let code_text = json::try_get_str(doc, "code.text").unwrap_or("");
-    let display = json::try_get_str(doc, "code.coding.0.display").unwrap_or(code_text);
-    if strings::is_empty(loinc_code) && strings::is_empty(code_text) {
-        return Err(FhirError { code: "E_FHIR_CODE", detail: "missing Observation.code coding or text" });
+    let loinc_raw = json::dom_get_str(&dom, "code.coding.0.code").unwrap_or("");
+    let code = match loinc::parse(loinc_raw) {
+        Ok(c) => c,
+        Err(_) => return Err(FhirError { code: "E_FHIR_CODE", detail: "missing or invalid LOINC code in Observation.code.coding[0].code" }),
+    };
+    let code_text = json::dom_get_str(&dom, "code.text").unwrap_or("");
+    let display = json::dom_get_str(&dom, "code.coding.0.display").unwrap_or(code_text);
+    var quantity: ClinicalQuantity? = None;
+    if json::dom_has_path(&dom, "valueQuantity") {
+        let num_raw = json::dom_get_num_str(&dom, "valueQuantity.value").unwrap_or("");
+        let parsed_val = match parse_decimal_f64(num_raw) {
+            Some(v) => v,
+            None => return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid or non-numeric Observation.valueQuantity.value" }),
+        };
+        let unit_raw = json::dom_get_str(&dom, "valueQuantity.code").unwrap_or(
+            json::dom_get_str(&dom, "valueQuantity.unit").unwrap_or("")
+        );
+        let q = clinical_quantity_from_ucum(parsed_val, unit_raw)?;
+        quantity = Some(q);
     }
-    var has_value_quantity: bool = false;
-    var value_num: f64 = 0.0;
-    if json::has_path(doc, "valueQuantity") {
-        has_value_quantity = true;
-        let num_raw = json::try_get_num_str(doc, "valueQuantity.value").unwrap_or("");
-        let parsed_val = parse_decimal_f64(num_raw);
-        match parsed_val {
-            Some(v) => {
-                value_num = v;
-            },
-            None => {
-                return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid or non-numeric Observation.valueQuantity.value" });
-            },
-        }
-    }
-    let unit = json::try_get_str(doc, "valueQuantity.unit").unwrap_or(
-        json::try_get_str(doc, "valueQuantity.code").unwrap_or("")
-    );
-    let subject_ref = json::try_get_str(doc, "subject.reference").unwrap_or("");
+    let subject_ref = json::dom_get_str(&dom, "subject.reference").unwrap_or("");
+    let subject = subject_ref_to_patient_id(subject_ref);
     return Ok(FhirObservation {
         id: id,
         status: status,
-        loinc_code: loinc_code,
+        code: code,
         display: display,
-        has_value_quantity: has_value_quantity,
-        value_num: value_num,
-        unit: unit,
-        subject_ref: subject_ref,
+        quantity: quantity,
+        subject: subject,
     });
 }
 
@@ -886,7 +1124,13 @@ export struct FhirImagingStudy {
 /// Parses a FHIR R4 Patient document into `FhirPatientDoc` without dropping `active`, `extension`, or `_birthDate` (CL-52).
 #[req("REQ-MED-FHIR")]
 export fn parse_patient_doc(doc: str) -> Result<FhirPatientDoc, FhirError> {
-    let base = parse_patient(doc)?;
+    if !json::is_valid(doc) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
+    }
+    if contains_modifier_extension_key(doc) {
+        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+    }
+    let base = parse_raw_patient_fields(doc)?;
     let members = parse_json_object_members(doc).unwrap_or(Vec::<JsonMember>::new());
     var active_present: bool = false;
     var active: bool = false;
@@ -966,7 +1210,7 @@ fn append_extra_members_checked(base_open_json: str, extra: &Vec<str>) -> Result
 #[req("REQ-MED-FHIR")]
 export fn build_patient_doc_json(p: &FhirPatientDoc) -> Result<str, FhirError> {
     let has_raw_name = !strings::is_empty(p.name_raw_json);
-    let base_res = FhirPatient {
+    let base_res = RawPatientFields {
         id: p.id,
         family: if has_raw_name {
             ""
@@ -981,7 +1225,7 @@ export fn build_patient_doc_json(p: &FhirPatientDoc) -> Result<str, FhirError> {
         birth_date: p.birth_date,
         gender: p.gender,
     };
-    let base_json = build_patient_json(&base_res)?;
+    let base_json = build_raw_patient_json(&base_res)?;
     var out = text::slice(base_json, 0, text::byte_len(base_json) - 1);
     if has_raw_name {
         let _ok = check_fragment_safe(p.name_raw_json)?;
@@ -1006,8 +1250,44 @@ export fn build_patient_doc_json(p: &FhirPatientDoc) -> Result<str, FhirError> {
 /// Parses a FHIR R4 Observation into `FhirObservationDoc` preserving exact decimal formatting (e.g. `1.50`) (CL-52).
 #[req("REQ-MED-FHIR")]
 export fn parse_observation_doc(doc: str) -> Result<FhirObservationDoc, FhirError> {
-    let base = parse_observation(doc)?;
+    if !json::is_valid(doc) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
+    }
+    if contains_modifier_extension_key(doc) {
+        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+    }
+    let rt = parse_resource_type(doc)?;
+    if rt != "Observation" {
+        return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Observation" });
+    }
+    let id = json::try_get_str(doc, "id").unwrap_or("");
+    if !validate_fhir_id(id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "missing or invalid Observation.id" });
+    }
+    let status = json::try_get_str(doc, "status").unwrap_or("");
+    if !validate_observation_status(status) {
+        return Err(FhirError { code: "E_FHIR_STATUS", detail: "missing or invalid Observation.status" });
+    }
+    let loinc_code = json::try_get_str(doc, "code.coding.0.code").unwrap_or("");
     let code_text = json::try_get_str(doc, "code.text").unwrap_or("");
+    let display = json::try_get_str(doc, "code.coding.0.display").unwrap_or(code_text);
+    if strings::is_empty(loinc_code) && strings::is_empty(code_text) {
+        return Err(FhirError { code: "E_FHIR_CODE", detail: "missing Observation.code coding or text" });
+    }
+    var has_value_quantity: bool = false;
+    var value_num: f64 = 0.0;
+    if json::has_path(doc, "valueQuantity") {
+        has_value_quantity = true;
+        let num_raw = json::try_get_num_str(doc, "valueQuantity.value").unwrap_or("");
+        match parse_decimal_f64(num_raw) {
+            Some(v) => { value_num = v; },
+            None => return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid or non-numeric Observation.valueQuantity.value" }),
+        }
+    }
+    let unit = json::try_get_str(doc, "valueQuantity.unit").unwrap_or(
+        json::try_get_str(doc, "valueQuantity.code").unwrap_or("")
+    );
+    let subject_ref = json::try_get_str(doc, "subject.reference").unwrap_or("");
     let value_system = json::try_get_str(doc, "valueQuantity.system").unwrap_or("");
     let value_code = json::try_get_str(doc, "valueQuantity.code").unwrap_or("");
     let members = parse_json_object_members(doc).unwrap_or(Vec::<JsonMember>::new());
@@ -1031,19 +1311,19 @@ export fn parse_observation_doc(doc: str) -> Result<FhirObservationDoc, FhirErro
         i += 1;
     }
     return Ok(FhirObservationDoc {
-        id: base.id,
-        status: base.status,
-        loinc_code: base.loinc_code,
-        display: base.display,
+        id: id,
+        status: status,
+        loinc_code: loinc_code,
+        display: display,
         code_text: code_text,
         code_raw_json: code_raw_json,
-        has_value_quantity: base.has_value_quantity,
-        value_num: base.value_num,
+        has_value_quantity: has_value_quantity,
+        value_num: value_num,
         value_decimal_raw: value_decimal_raw,
-        unit: base.unit,
+        unit: unit,
         value_system: value_system,
         value_code: value_code,
-        subject_ref: base.subject_ref,
+        subject_ref: subject_ref,
         extension_json: extension_json,
         extra_json_kv: extra,
     });
@@ -1731,13 +2011,13 @@ export fn validate_against_profile_bundle(resource_json: str, bundle_json: str, 
     return make_profile_invalid(profile_url, "ERR_IG_PROFILE_NOT_FOUND", profile_url);
 }
 
-/// Display-only projection of an unverified FHIR R4 Patient carrying unresolved `modifierExtension` state (CL-22).
+/// Display-only projection of an unverified FHIR R4 Patient carrying unresolved `modifierExtension` state (CL-04, CL-22).
 export struct FhirPatientDisplay {
-    export id: str;
-    export family: str;
-    export given: str;
-    export birth_date: str;
-    export gender: str;
+    export id: PatientId;
+    export family: Phi<str>?;
+    export given: Phi<str>?;
+    export birth_date: Phi<str>?;
+    export gender: str?;
     export unverified_modifier_present: bool;
 }
 
@@ -1770,15 +2050,15 @@ export fn unverified<T>(value: T) -> Unverified<T> {
     return Unverified::<T> { inner: value, has_unknown_modifier: false };
 }
 
-/// Extracts a read-only display projection from an unverified Patient handle without promoting it to a verified `FhirPatient` (CL-22).
+/// Extracts a read-only PHI-protected display projection from an unverified Patient handle without promoting it to a verified `FhirPatient` (CL-04, CL-22).
 #[req("REQ-MED-FHIR")]
 export fn unverified_patient_display(u: &Unverified<FhirPatient>) -> FhirPatientDisplay {
     return FhirPatientDisplay {
-        id: u.inner.id,
-        family: u.inner.family,
-        given: u.inner.given,
-        birth_date: u.inner.birth_date,
-        gender: u.inner.gender,
+        id: u.inner.id.clone(),
+        family: u.inner.family.clone(),
+        given: u.inner.given.clone(),
+        birth_date: u.inner.birth_date.clone(),
+        gender: u.inner.gender.clone(),
         unverified_modifier_present: u.has_unknown_modifier,
     };
 }

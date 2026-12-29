@@ -72,7 +72,7 @@ salus replay timeout.salrec --debug                         # Replays inside the
 ```
 
 ```text
-{"version":1,"engine":"ast","input":"empty","events":3}
+{"version":1,"engine":"mir","input":"empty","events":3}
 ```
 
 Before running, replay verifies that the source and input match the recording; during execution, it checks that task scheduling and virtual clock ticks match; at the end, it verifies that the return value or panic location matches.

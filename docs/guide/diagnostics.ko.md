@@ -32,7 +32,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | 메시지 | 원인 및 해결 방법 |
 |---|---|
 | `cannot assign to immutable binding … declare it with var` | `let`으로 선언한 불변 바인딩에 대입함. `var`로 선언하도록 변경 |
-| `operator … needs two i32 operands … got f64 and i32` | 타입을 명시하지 않은 숫자 리터럴의 기본 타입은 `f64`. `let n: i32 = 8;`처럼 타입 어노테이션 추가 |
+| `operator … needs two i32 operands … got f64 and i32` | `i32` 피연산자와 `f64` 값이나 소수점 리터럴(`1.0`)을 섞어 씀. 의도에 맞게 `as f64`로 변환하거나 양쪽을 `i32`로 맞춤 |
 | `unused Result; handle it or bind it with let _ =` | `Result`를 반환받고 처리하지 않음. `match`나 `?`로 처리하거나 `let _ = …;`로 명시적으로 폐기 |
 | ``unused Result bound to `saved` `` · `unused owned future bound to …` | 이름에 바인딩해 두고 한 번도 읽지 않음. 해당 바인딩을 `match`, `?`, `.await`로 처리하거나, 의도적으로 버릴 때는 이름 대신 `let _ = …;` 사용 |
 | ``unused Result in `pending` is overwritten`` · ``unused Result assigned to `pending` `` | `var`에 저장된 `Result`를 어떤 경로에서 읽지 않은 채 덮어썼거나(첫 번째), 마지막에 대입한 값을 해당 `var`의 선언 스코프를 벗어나거나 `return`·`break`·`continue`로 빠져나가기 전까지 읽지 않음(두 번째). 재대입 전에 모든 분기(branch)에서 `match`·`?`로 처리하거나 `let _ = pending;`으로 폐기해야 함. 반복문에서는 다음 반복(iteration)의 대입 전에 읽어야 함. owned Future는 `unused owned future in …` 메시지를 출력하며 `.await`로 처리 |
@@ -98,7 +98,11 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 
 ### E_MIR — MIR lowering 미지원 구문
 
-`check`와 AST 실행은 통과하지만 `run --engine mir`, `build`, `debug`가 해당 구문을 아직 MIR lowering하지 못하는 경우입니다. AST 인터프리터(`salus run`)를 사용하거나, 지적된 위치의 구문을 지원하는 형태로 수정해야 합니다.
+`check`와 AST 실행은 통과하지만 `run`, `build`, `debug`가 해당 구문을 아직 MIR lowering하지 못하는 경우입니다. AST 인터프리터(`salus run --engine ast`)를 사용하거나, 지적된 위치의 구문을 지원하는 형태로 수정해야 합니다.
+
+### E_AST — 동결된 AST 인터프리터 미지원 구문
+
+AST 인터프리터는 제한된 비교용 기능 집합에서 동결되어 있습니다([ADR-017](../adr/adr-017-execution-engine-consolidation.ko.md)). `check`, 기본 `salus run`(`--engine mir`), `salus build`는 해당 구문을 지원하지만, `--engine ast`는 프로그램 출력 전에 거부하고 기본 `salus repl`은 셀 커밋 전에 거부해 이전 바인딩을 유지합니다. 기본 `salus run`(`--engine mir`), `salus build`, 또는 `salus repl --engine native`를 사용해야 합니다.
 
 ### E_PROFILE — 안전 등급 프로파일 규칙 위반
 

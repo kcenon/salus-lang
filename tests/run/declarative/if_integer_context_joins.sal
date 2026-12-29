@@ -3,7 +3,7 @@
 // expect-stdout: 3
 // expect-stdout: 3
 // expect-stdout: 13
-// expect-stdout: 3.5
+// expect-stdout: 3
 module if_joins;
 
 fn main() {
