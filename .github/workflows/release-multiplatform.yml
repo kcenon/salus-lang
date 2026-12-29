@@ -1,7 +1,7 @@
 name: Multi-Platform Native Toolchain Release
 
-# Multi-platform release builds run only on release tags and PRs targeting main
-# to avoid hosted macOS arm64 runner queue timeouts on develop PRs.
+# PRs verify Darwin archives in the isolated local macOS job.
+# Hosted macOS is reserved for signed release builds on tag pushes.
 on:
   push:
     tags: ["v*"]
@@ -54,14 +54,8 @@ jobs:
             vsix_target: linux-arm64
             docker_platform: linux/arm64
             cxx: clang++
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-            artifact: salus-darwin-arm64
-            vsix_target: darwin-arm64
-            docker_platform: ""
-            cxx: clang++
 
-    steps:
+    steps: &archive-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -579,9 +573,25 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-darwin-release:
+    name: Build Native Toolchain (${{ matrix.target }})
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            artifact: salus-darwin-arm64
+            vsix_target: darwin-arm64
+            docker_platform: ""
+            cxx: clang++
+    steps: *archive-steps
+
   publish-release:
     name: Publish Multi-Platform GitHub Release
-    needs: build-native-archive
+    needs: [build-native-archive, build-darwin-release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15

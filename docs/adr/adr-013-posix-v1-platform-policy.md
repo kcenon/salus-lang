@@ -28,7 +28,7 @@ Rewrite file descriptor/reactor/spawn layers for Win32 HANDLEs, replace C99 POSI
 - **Cons**: Unacceptable solo-maintainer (`bus factor = 1`) complexity across security-critical unwind, sandbox, CSPRNG, and TLS/DICOM C shims before v0.2.0 alpha stabilization.
 
 ### Option B: Explicit POSIX-Only v0.x/v1 Boundary + Fail-Closed Diagnostics (Adopted)
-Formalize the three supported POSIX target triples as the sole v0.x/v1 supported targets, expand `macos-latest` CI regression coverage (`safety-pr`, `test_cli.py`, 5-shim C99 ASan/UBSan) alongside `ubuntu-24.04` and target-approval CI while explicitly bounding per-platform scope, fail closed at CMake configure time, C++ preprocessor time, and CLI `--target` validation for Windows hosts/triples, and defer native Windows target qualification to [#89](https://github.com/kcenon/salus-lang/issues/89).
+Formalize the three supported POSIX target triples as the sole v0.x/v1 supported targets, expand macOS arm64 CI regression coverage (`safety-pr`, `test_cli.py`, 5-shim C99 ASan/UBSan) alongside `ubuntu-24.04` and target-approval CI while explicitly bounding per-platform scope, fail closed at CMake configure time, C++ preprocessor time, and CLI `--target` validation for Windows hosts/triples, and defer native Windows target qualification to [#89](https://github.com/kcenon/salus-lang/issues/89).
 
 ## Decision
 
@@ -47,7 +47,7 @@ Adopt **Option B (Explicit POSIX-Only v0.x/v1 Platform Boundary)**:
    - Engineers on Windows hosts run Salus inside **WSL2** or the official Linux **Docker / Dev Container** images (`linux/amd64`, `linux/arm64`).
 4. **Explicit Per-Platform CI Scope Matrix (No Overclaimed Parity)**:
    - `ubuntu-24.04` (`Linux-x86_64`): primary full gate (`safety-pr`, `test_cli.py`, `safety-pr-sanitizers` with LSan `detect_leaks=1`, TSan/MSan/quality, `prototype-lint`, G3/G3b workflows, `vscode-vsix` with `editor.cjs`).
-   - `macos-latest` (`Darwin-arm64`) runs smoke, target approval, `safety-pr`, `test_perf_guarantees.py`, CLI, five C99 shims under ASan/UBSan (`detect_leaks=0`) and native REPL checks in one `macos-arm64-target-approval.yml` job on PRs targeting `main`. Matching paths also run `kcenon-live-link` and release packaging. Branch pushes and schedules request no hosted Mac. Manual dispatch and `v*` tag releases remain available.
+   - `Darwin-arm64` runs in three disposable local macOS VMs on reviewed in-repository PRs to `develop` and on `develop` to `main` promotions. The first runs smoke, target approval, `safety-pr`, `test_perf_guarantees.py`, CLI, five C99 shims under ASan/UBSan (`detect_leaks=0`) and native REPL checks. The other two verify live adapters and Darwin packaging. `macos-arm64-target-approval.yml` verifies the owner's status for the current merge candidate and cleanup. Only `v*` tag pushes use hosted macOS for release artifacts.
    - `ubuntu-24.04-arm` (`Linux-aarch64`): runs the 4-suite `linux-arm64-target-approval.yml`, `docker-multiarch.yml`, and `release-multiplatform.yml`; does not run `safety-pr`, `test_cli.py`, compiler sanitizers, or VSIX PR workflows.
 
 ## Consequences
