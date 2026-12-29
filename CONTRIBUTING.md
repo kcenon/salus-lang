@@ -43,6 +43,20 @@ Thank you for contributing to `kcenon/salus-lang`. Salus is currently an experim
 
    - Never squash-merge `develop` into `main`; doing so breaks the shared commit ancestor (`merge-base`) and turns `git log --first-parent main` into disconnected history snapshots.
 
+## Local macOS verification
+
+For a ready in-repository PR to `develop` or a `develop -> main` promotion, the owner reviews the merge commit and runs the following from the separately installed, trusted Mac controller. Never run a controller supplied by the PR. Forks cannot start local runners.
+
+```bash
+./salus-ci plan --pr <number>
+./salus-ci run --pr <number> --merge-sha <reviewed-merge-sha> --cpu 3 --publish
+./salus-ci verify-cleanup
+```
+
+The private runner executes regression and live-link steps from `scripts/ci/macos-arm64.yml` and Darwin packaging checks from `release-multiplatform.yml`. Review changes to either file and update the private driver's pins before testing. Each suite uses a fresh VM. The controller checks the workflow logs, commit and both parents, runner identity and VM removal before it reports success on the PR head.
+
+The Linux job checks the latest owner-issued `salus/macos-isolated` result against the PR number and full merge SHA. It waits up to 10 minutes for the Mac to start and up to 150 minutes total for a result. If it times out, complete the local run and re-run the verifier. Test again when either parent changes, including any open promotion after a merge into `develop`. Only `v*` tag pushes use a hosted Mac for release signing and publication.
+
 ## Commit, PR, and Issue Guidelines
 
 - Follow Conventional Commits for topic PRs into `develop` (`feat(...)`, `fix(...)`, `docs(...)`, `refactor(...)`, `test(...)`, `ci(...)`, `chore(...)`).

@@ -437,6 +437,8 @@ STAGE_INPUTS = {
         "review/target-approval/",
         ".github/workflows/linux-arm64-target-approval.yml",
         ".github/workflows/macos-arm64-target-approval.yml",
+        "scripts/ci/macos-arm64.yml",
+        "scripts/ci/check_macos_pr.py",
         ".github/workflows/ci-matrix.yml",
         ".github/workflows/prototype-regression.yml",
         ".github/workflows/prototype-units.yml",

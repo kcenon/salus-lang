@@ -47,6 +47,8 @@ Canonical rules live in [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTIN
     `milestone(MXX): <Official Phase/Gate/Decision Name> - <Key Deliverable>`
   - This preserves `merge-base(main, develop) == develop` and keeps `git log --first-parent main` clean without branch divergence.
 
+- **macOS PR checks** use [local macOS verification](CONTRIBUTING.md#local-macos-verification) for same-repository PRs into `develop` and `develop -> main`. Verify the new promotion candidate after updating `develop`.
+
 ## Key Project Constraints
 
 - **Pure 7-bit ASCII English & no AI attribution**: All git commits, PR titles/bodies, and GitHub issue titles/comments must be 7-bit ASCII English with zero AI attribution or `Co-Authored-By` trailers.

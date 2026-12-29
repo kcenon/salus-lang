@@ -36,6 +36,8 @@ Key deliverables:
 
 ## 3. CI Gate and Failure Handling
 
+- Run [local macOS verification](CONTRIBUTING.md#local-macos-verification) for every ready same-repository PR into `develop` and for `develop -> main`. After updating `develop`, check any open promotion for a new merge candidate. Use the trusted Mac controller outside the checkout. Require both `salus/macos-isolated` and the read-only PR check for the exact candidate.
+
 - A PR or task is **NOT complete** while any `gh pr checks` entry is failing, cancelled, pending, or incomplete.
 - Follow the **3-fail rule**: stop and propose alternatives after 3 identical failures. Do not run blind retry loops on hosted runner capacity timeouts.
 
