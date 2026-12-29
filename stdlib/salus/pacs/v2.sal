@@ -1,0 +1,739 @@
+#![safety_class(B)]
+module salus.pacs.v2;
+
+import salus.json;
+import salus.strings;
+
+/// Category of rejection produced while decoding and validating a PACS v2 patient list response.
+export enum DecodeErrorKind {
+    ErrorStatus,
+    InvalidMediaType,
+    InvalidEncoding,
+    MalformedJson,
+    DuplicateKey,
+    InvalidSchema,
+    DisallowedField,
+    MissingField,
+    NullValue,
+    EmptyValue,
+    InvalidType,
+    CountMismatch,
+}
+
+/// Structured non-PHI error returned when a PACS v2 response fails validation (V42).
+export struct DecodeError {
+    export kind: DecodeErrorKind;
+    export http_status: i32;
+    export detail: str;
+}
+
+/// Returns the canonical variant name for a `DecodeErrorKind`.
+#[req("REQ-MED-PACS-V2")]
+export fn kind_name(kind: &DecodeErrorKind) -> str {
+    match *kind {
+        DecodeErrorKind::ErrorStatus => "ErrorStatus",
+        DecodeErrorKind::InvalidMediaType => "InvalidMediaType",
+        DecodeErrorKind::InvalidEncoding => "InvalidEncoding",
+        DecodeErrorKind::MalformedJson => "MalformedJson",
+        DecodeErrorKind::DuplicateKey => "DuplicateKey",
+        DecodeErrorKind::InvalidSchema => "InvalidSchema",
+        DecodeErrorKind::DisallowedField => "DisallowedField",
+        DecodeErrorKind::MissingField => "MissingField",
+        DecodeErrorKind::NullValue => "NullValue",
+        DecodeErrorKind::EmptyValue => "EmptyValue",
+        DecodeErrorKind::InvalidType => "InvalidType",
+        DecodeErrorKind::CountMismatch => "CountMismatch",
+    }
+}
+
+/// Role-scoped field policy for `GET /api/v2/patients` list responses.
+export struct ListFieldPolicy {
+    export allow_patient_name: bool;
+}
+
+/// Returns the list field policy for principals permitted to view `patient_name` (`U1`, `UA`).
+#[req("REQ-MED-PACS-V2")]
+export fn policy_with_name() -> ListFieldPolicy {
+    ListFieldPolicy { allow_patient_name: true }
+}
+
+/// Returns the list field policy for principals restricted to `patient_ref` and `patient_id` (`U2`, `U0`).
+#[req("REQ-MED-PACS-V2")]
+export fn policy_without_name() -> ListFieldPolicy {
+    ListFieldPolicy { allow_patient_name: false }
+}
+
+/// Resolves the W03 list field policy for a principal ID (`U1`, `U2`, `U0`, `UA`), or `None` if unauthorized/unknown.
+#[req("REQ-MED-PACS-V2")]
+export fn policy_for_principal(principal: str) -> ListFieldPolicy? {
+    if principal == "U1" || principal == "UA" {
+        return Some(policy_with_name());
+    }
+    if principal == "U2" || principal == "U0" {
+        return Some(policy_without_name());
+    }
+    return None;
+}
+
+/// Protected page metadata (status, counts, presence, pagination continuation, and role name permission).
+export struct PageMeta {
+    export http_status: i32;
+    export count: i64;
+    export total: i64;
+    export has_rows: bool;
+    export has_more: bool;
+    export allow_patient_name: bool;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn clone(&self) -> PageMeta {
+        PageMeta {
+            http_status: self.http_status,
+            count: self.count,
+            total: self.total,
+            has_rows: self.has_rows,
+            has_more: self.has_more,
+            allow_patient_name: self.allow_patient_name,
+        }
+    }
+}
+
+/// Protected patient list row decoded from a W03 `/api/v2/patients` item.
+export struct PatientListRow {
+    export patient_ref: Phi<str>;
+    export patient_id: PatientId;
+    export patient_name: Phi<str>?;
+
+    #[req("REQ-MED-PACS-V2")]
+    export fn clone(&self) -> PatientListRow {
+        let name_copy = match &self.patient_name {
+            Some(n) => Some(n.clone()),
+            None => None,
+        };
+        PatientListRow {
+            patient_ref: self.patient_ref.clone(),
+            patient_id: self.patient_id.clone(),
+            patient_name: name_copy,
+        }
+    }
+}
+
+/// Decoded `/api/v2/patients` page keeping counts, status, presence, and rows behind PHI/PatientId protection (V45).
+export struct ProtectedPatientListPage {
+    meta: Phi<PageMeta>;
+    rows: Vec<PatientListRow>;
+
+    /// Returns a cloned protected handle to the page metadata.
+    #[req("REQ-MED-PACS-V2")]
+    export fn meta_phi(&self) -> Phi<PageMeta> {
+        self.meta.clone()
+    }
+
+    /// Returns the protected HTTP status via pure `Phi.map`.
+    #[req("REQ-MED-PACS-V2")]
+    export fn status_phi(&self) -> Phi<i32> {
+        self.meta.clone().map(|m| m.http_status)
+    }
+
+    /// Returns the protected page row count via pure `Phi.map`.
+    #[req("REQ-MED-PACS-V2")]
+    export fn count_phi(&self) -> Phi<i64> {
+        self.meta.clone().map(|m| m.count)
+    }
+
+    /// Returns the protected total matching row count via pure `Phi.map`.
+    #[req("REQ-MED-PACS-V2")]
+    export fn total_phi(&self) -> Phi<i64> {
+        self.meta.clone().map(|m| m.total)
+    }
+
+    /// Returns whether the page contains at least one row inside `Phi<bool>`.
+    #[req("REQ-MED-PACS-V2")]
+    export fn has_rows_phi(&self) -> Phi<bool> {
+        self.meta.clone().map(|m| m.has_rows)
+    }
+
+    /// Returns whether additional matching rows exist beyond this page inside `Phi<bool>`.
+    #[req("REQ-MED-PACS-V2")]
+    export fn has_more_phi(&self) -> Phi<bool> {
+        self.meta.clone().map(|m| m.has_more)
+    }
+
+    /// Returns row `idx`'s `PatientId`, or an empty `PatientId` if `idx` is out of range.
+    #[req("REQ-MED-PACS-V2")]
+    export fn row_patient_id_or_empty(&self, idx: i32) -> PatientId {
+        if idx < 0 || idx >= self.rows.len() {
+            return PatientId::new("");
+        }
+        self.rows[idx].patient_id.clone()
+    }
+
+    /// Compares row `idx`'s `PatientId` against `expected` without revealing raw identifiers.
+    #[req("REQ-MED-PACS-V2")]
+    export fn row_matches_patient_id(&self, idx: i32, expected: &PatientId) -> Phi<bool> {
+        if idx < 0 || idx >= self.rows.len() {
+            return Phi::<bool>::new(false);
+        }
+        Phi::<bool>::new(self.rows[idx].patient_id.matches(expected))
+    }
+
+    /// Returns row `idx`'s opaque `patient_ref` wrapped inside `Phi<str?>`.
+    #[req("REQ-MED-PACS-V2")]
+    export fn row_ref_phi(&self, idx: i32) -> Phi<str?> {
+        if idx < 0 || idx >= self.rows.len() {
+            return Phi::<str?>::new(None);
+        }
+        self.rows[idx].patient_ref.clone().map(|s| Some(s))
+    }
+
+    /// Returns row `idx`'s optional `patient_name` wrapped inside `Phi<str?>`.
+    #[req("REQ-MED-PACS-V2")]
+    export fn row_name_phi(&self, idx: i32) -> Phi<str?> {
+        if idx < 0 || idx >= self.rows.len() {
+            return Phi::<str?>::new(None);
+        }
+        match &self.rows[idx].patient_name {
+            Some(n) => n.clone().map(|s| Some(s)),
+            None => Phi::<str?>::new(None),
+        }
+    }
+
+    /// Returns whether row `idx` carries a `patient_name` inside `Phi<bool>`.
+    #[req("REQ-MED-PACS-V2")]
+    export fn row_has_name_phi(&self, idx: i32) -> Phi<bool> {
+        if idx < 0 || idx >= self.rows.len() {
+            return Phi::<bool>::new(false);
+        }
+        match &self.rows[idx].patient_name {
+            Some(_) => Phi::<bool>::new(true),
+            None => Phi::<bool>::new(false),
+        }
+    }
+
+    /// Verifies exact row count and row order against `expected_ids` inside `Phi<bool>`.
+    #[req("REQ-MED-PACS-V2")]
+    export fn matches_patient_order(&self, expected_ids: &Vec<PatientId>) -> Phi<bool> {
+        let n = self.rows.len();
+        if n != expected_ids.len() {
+            return Phi::<bool>::new(false);
+        }
+        var i: i32 = 0;
+        while i < n {
+            let exp_i = expected_ids[i].clone();
+            if !self.rows[i].patient_id.matches(&exp_i) {
+                return Phi::<bool>::new(false);
+            }
+            i += 1;
+        }
+        Phi::<bool>::new(true)
+    }
+}
+
+fn make_error(kind: DecodeErrorKind, status: i32, detail: str) -> DecodeError {
+    DecodeError { kind: kind, http_status: status, detail: detail }
+}
+
+fn is_ows(b: i32) -> bool {
+    b == 32 || b == 9
+}
+
+fn ascii_lower(b: i32) -> i32 {
+    if b >= 65 && b <= 90 {
+        return b + 32;
+    }
+    return b;
+}
+
+fn ascii_eq_ci_range(s: str, start: i32, end: i32, lower_lit: str) -> bool {
+    let lit_len = text::byte_len(lower_lit);
+    if end - start != lit_len {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < lit_len {
+        if ascii_lower(text::byte_at(s, start + i)) != text::byte_at(lower_lit, i) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn trim_ows_start(s: str, start: i32, end: i32) -> i32 {
+    var i = start;
+    while i < end && is_ows(text::byte_at(s, i)) {
+        i += 1;
+    }
+    return i;
+}
+
+fn trim_ows_end(s: str, start: i32, end: i32) -> i32 {
+    var i = end;
+    while i > start && is_ows(text::byte_at(s, i - 1)) {
+        i -= 1;
+    }
+    return i;
+}
+
+fn range_has_ows(s: str, start: i32, end: i32) -> bool {
+    var i = start;
+    while i < end {
+        if is_ows(text::byte_at(s, i)) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn find_byte_range(s: str, start: i32, end: i32, target: i32) -> i32 {
+    var i = start;
+    while i < end {
+        if text::byte_at(s, i) == target {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Validates exact `application/json` media type and optional `charset=utf-8` parameter (case-insensitive).
+#[req("REQ-MED-PACS-V2")]
+export fn validate_content_type(content_type: str) -> Result<i32, DecodeError> {
+    let n = text::byte_len(content_type);
+    if n == 0 {
+        return Err(make_error(DecodeErrorKind::InvalidMediaType, 200, "missing Content-Type header"));
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(content_type, i);
+        if (b < 32 && b != 9) || b >= 127 {
+            return Err(make_error(DecodeErrorKind::InvalidMediaType, 200, "invalid byte in Content-Type header"));
+        }
+        i += 1;
+    }
+    let first_semi = find_byte_range(content_type, 0, n, 59);
+    let type_end_raw = if first_semi >= 0 { first_semi } else { n };
+    let mt_start = trim_ows_start(content_type, 0, type_end_raw);
+    let mt_end = trim_ows_end(content_type, mt_start, type_end_raw);
+    if !ascii_eq_ci_range(content_type, mt_start, mt_end, "application/json") {
+        return Err(make_error(DecodeErrorKind::InvalidMediaType, 200, "Content-Type media type must be application/json"));
+    }
+    if first_semi < 0 {
+        return Ok(0);
+    }
+
+    var seen_charset = false;
+    var seg_start = first_semi + 1;
+    while true {
+        let next_semi = find_byte_range(content_type, seg_start, n, 59);
+        let seg_end_raw = if next_semi >= 0 { next_semi } else { n };
+        let p_start = trim_ows_start(content_type, seg_start, seg_end_raw);
+        let p_end = trim_ows_end(content_type, p_start, seg_end_raw);
+        if p_start >= p_end {
+            return Err(make_error(DecodeErrorKind::InvalidMediaType, 200, "empty parameter in Content-Type header"));
+        }
+        let eq = find_byte_range(content_type, p_start, p_end, 61);
+        if eq < 0 || eq == p_start {
+            return Err(make_error(DecodeErrorKind::InvalidMediaType, 200, "malformed Content-Type parameter"));
+        }
+        if range_has_ows(content_type, p_start, eq) {
+            return Err(make_error(DecodeErrorKind::InvalidMediaType, 200, "invalid whitespace in Content-Type parameter name"));
+        }
+        if !ascii_eq_ci_range(content_type, p_start, eq, "charset") {
+            return Err(make_error(DecodeErrorKind::InvalidMediaType, 200, "unsupported Content-Type parameter"));
+        }
+        if seen_charset {
+            return Err(make_error(DecodeErrorKind::InvalidEncoding, 200, "duplicate charset parameter in Content-Type"));
+        }
+        seen_charset = true;
+        var v_start = eq + 1;
+        var v_end = p_end;
+        if v_start >= v_end || is_ows(text::byte_at(content_type, v_start)) {
+            return Err(make_error(DecodeErrorKind::InvalidEncoding, 200, "empty or malformed charset parameter"));
+        }
+        let first_q = text::byte_at(content_type, v_start) == 34;
+        let last_q = text::byte_at(content_type, v_end - 1) == 34;
+        if first_q || last_q {
+            if !(first_q && last_q && v_end - v_start >= 2) {
+                return Err(make_error(DecodeErrorKind::InvalidEncoding, 200, "malformed quoted charset parameter"));
+            }
+            v_start += 1;
+            v_end -= 1;
+        }
+        if !ascii_eq_ci_range(content_type, v_start, v_end, "utf-8") {
+            return Err(make_error(DecodeErrorKind::InvalidEncoding, 200, "Content-Type charset must be utf-8"));
+        }
+        if next_semi < 0 {
+            break;
+        }
+        seg_start = next_semi + 1;
+    }
+    return Ok(0);
+}
+
+fn is_utf8_cont(b: i32) -> bool {
+    b >= 128 && b <= 191
+}
+
+/// Validates strict RFC 3629 UTF-8 encoding while rejecting UTF-8 BOM and embedded NUL bytes.
+#[req("REQ-MED-PACS-V2")]
+export fn is_valid_utf8_text(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n >= 3 &&
+       text::byte_at(s, 0) == 239 &&
+       text::byte_at(s, 1) == 187 &&
+       text::byte_at(s, 2) == 191 {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b0 = text::byte_at(s, i);
+        if b0 == 0 {
+            return false;
+        }
+        if b0 < 128 {
+            i += 1;
+            continue;
+        }
+        if b0 < 194 || b0 > 244 {
+            return false;
+        }
+        if b0 < 224 {
+            if i + 2 > n || !is_utf8_cont(text::byte_at(s, i + 1)) {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if b0 < 240 {
+            if i + 3 > n {
+                return false;
+            }
+            let b1 = text::byte_at(s, i + 1);
+            let b2 = text::byte_at(s, i + 2);
+            if !is_utf8_cont(b1) || !is_utf8_cont(b2) {
+                return false;
+            }
+            if (b0 == 224 && b1 < 160) || (b0 == 237 && b1 >= 160) {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        if i + 4 > n {
+            return false;
+        }
+        let b1 = text::byte_at(s, i + 1);
+        let b2 = text::byte_at(s, i + 2);
+        let b3 = text::byte_at(s, i + 3);
+        if !is_utf8_cont(b1) || !is_utf8_cont(b2) || !is_utf8_cont(b3) {
+            return false;
+        }
+        if (b0 == 240 && b1 < 144) || (b0 == 244 && b1 >= 144) {
+            return false;
+        }
+        i += 4;
+    }
+    return true;
+}
+
+/// Recursively inspects parsed `JsonValue` DOM nodes to detect duplicate object keys at any depth.
+#[req("REQ-MED-PACS-V2")]
+export fn has_duplicate_keys(v: &json::JsonValue) -> bool {
+    match v {
+        json::JsonValue::Object(fields) => {
+            let n = fields.len();
+            var i: i32 = 0;
+            while i < n {
+                var j: i32 = i + 1;
+                while j < n {
+                    if fields[i].key == fields[j].key {
+                        return true;
+                    }
+                    j += 1;
+                }
+                if has_duplicate_keys(&fields[i].value) {
+                    return true;
+                }
+                i += 1;
+            }
+            false
+        }
+        json::JsonValue::Array(items) => {
+            let n = items.len();
+            var i: i32 = 0;
+            while i < n {
+                if has_duplicate_keys(&items[i]) {
+                    return true;
+                }
+                i += 1;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn find_field_index(fields: &Vec<json::JsonField>, target: str) -> i32 {
+    let n = fields.len();
+    var i: i32 = 0;
+    while i < n {
+        if fields[i].key == target {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn is_blocked_row_key(key: str) -> bool {
+    key == "pk" || key == "other_ids" || key == "ethnic_group" || key == "comments"
+}
+
+fn is_allowed_row_key(key: str, policy: &ListFieldPolicy) -> bool {
+    if key == "patient_ref" || key == "patient_id" {
+        return true;
+    }
+    if key == "patient_name" {
+        return policy.allow_patient_name;
+    }
+    return false;
+}
+
+fn extract_required_i64(fields: &Vec<json::JsonField>, key: str, status: i32) -> Result<i64, DecodeError> {
+    let idx = find_field_index(fields, key);
+    if idx < 0 {
+        return Err(make_error(DecodeErrorKind::MissingField, status, "missing required integer field"));
+    }
+    match &fields[idx].value {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "integer field must not be null")),
+        json::JsonValue::Int(n) => Ok(n),
+        _ => Err(make_error(DecodeErrorKind::InvalidType, status, "field must be a JSON integer")),
+    }
+}
+
+fn extract_required_str(fields: &Vec<json::JsonField>, key: str, status: i32) -> Result<str, DecodeError> {
+    let idx = find_field_index(fields, key);
+    if idx < 0 {
+        return Err(make_error(DecodeErrorKind::MissingField, status, "missing required string field"));
+    }
+    match &fields[idx].value {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "string field must not be null")),
+        json::JsonValue::Str(s) => {
+            if has_nul(s) {
+                return Err(make_error(DecodeErrorKind::InvalidEncoding, status, "string field contains NUL byte"));
+            }
+            if text::byte_len(strings::trim(s)) == 0 {
+                return Err(make_error(DecodeErrorKind::EmptyValue, status, "string field must not be empty"));
+            }
+            Ok(s)
+        }
+        _ => Err(make_error(DecodeErrorKind::InvalidType, status, "field must be a JSON string")),
+    }
+}
+
+struct ParsedPagination {
+    count: i64;
+    total: i64;
+}
+
+fn decode_pagination(v: &json::JsonValue, status: i32) -> Result<ParsedPagination, DecodeError> {
+    match v {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "pagination must not be null")),
+        json::JsonValue::Object(fields) => {
+            let n = fields.len();
+            var i: i32 = 0;
+            while i < n {
+                let k = fields[i].key;
+                if k != "count" && k != "total" {
+                    return Err(make_error(DecodeErrorKind::InvalidSchema, status, "unexpected key in pagination object"));
+                }
+                i += 1;
+            }
+            let count = extract_required_i64(fields, "count", status)?;
+            let total = extract_required_i64(fields, "total", status)?;
+            Ok(ParsedPagination { count: count, total: total })
+        }
+        _ => Err(make_error(DecodeErrorKind::InvalidType, status, "pagination must be a JSON object")),
+    }
+}
+
+fn decode_row(v: &json::JsonValue, status: i32, policy: &ListFieldPolicy) -> Result<PatientListRow, DecodeError> {
+    match v {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "patient row must not be null")),
+        json::JsonValue::Object(fields) => {
+            let n = fields.len();
+            var i: i32 = 0;
+            while i < n {
+                let k = fields[i].key;
+                if is_blocked_row_key(k) || !is_allowed_row_key(k, policy) {
+                    return Err(make_error(DecodeErrorKind::DisallowedField, status, "row contains disallowed or blocked field"));
+                }
+                i += 1;
+            }
+            let pref = extract_required_str(fields, "patient_ref", status)?;
+            let pid_raw = extract_required_str(fields, "patient_id", status)?;
+            let pid = PatientId::new(pid_raw);
+            if pid.is_empty() {
+                return Err(make_error(DecodeErrorKind::EmptyValue, status, "patient_id must not be empty"));
+            }
+            var pname: Phi<str>? = None;
+            if policy.allow_patient_name {
+                let raw_name = extract_required_str(fields, "patient_name", status)?;
+                pname = Some(Phi::new(raw_name));
+            }
+            Ok(PatientListRow {
+                patient_ref: Phi::new(pref),
+                patient_id: pid,
+                patient_name: pname,
+            })
+        }
+        _ => Err(make_error(DecodeErrorKind::InvalidType, status, "patient row must be a JSON object")),
+    }
+}
+
+fn decode_rows(v: &json::JsonValue, status: i32, policy: &ListFieldPolicy) -> Result<Vec<PatientListRow>, DecodeError> {
+    match v {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "data must not be null")),
+        json::JsonValue::Array(items) => {
+            var rows = Vec::<PatientListRow>::new();
+            let n = items.len();
+            var i: i32 = 0;
+            while i < n {
+                let row = decode_row(&items[i], status, policy)?;
+                rows.push(row);
+                i += 1;
+            }
+            Ok(rows)
+        }
+        _ => Err(make_error(DecodeErrorKind::InvalidType, status, "data must be a JSON array")),
+    }
+}
+
+fn decode_root(root: &json::JsonValue, status: i32, policy: &ListFieldPolicy) -> Result<ProtectedPatientListPage, DecodeError> {
+    match root {
+        json::JsonValue::Null => Err(make_error(DecodeErrorKind::NullValue, status, "response body must not be null")),
+        json::JsonValue::Object(fields) => {
+            let n = fields.len();
+            var i: i32 = 0;
+            while i < n {
+                let k = fields[i].key;
+                if k != "data" && k != "pagination" {
+                    return Err(make_error(DecodeErrorKind::InvalidSchema, status, "unexpected top-level key in list response"));
+                }
+                i += 1;
+            }
+            let data_idx = find_field_index(fields, "data");
+            let pag_idx = find_field_index(fields, "pagination");
+            if data_idx < 0 || pag_idx < 0 {
+                return Err(make_error(DecodeErrorKind::MissingField, status, "missing required top-level key in list response"));
+            }
+            let pag = decode_pagination(&fields[pag_idx].value, status)?;
+            let rows = decode_rows(&fields[data_idx].value, status, policy)?;
+            let row_len_i64: i64 = rows.len().into();
+            if pag.count < 0 || pag.total < 0 || pag.count != row_len_i64 || pag.count > pag.total || pag.count > 100 {
+                return Err(make_error(DecodeErrorKind::CountMismatch, status, "pagination count/total mismatch"));
+            }
+            let meta = PageMeta {
+                http_status: status,
+                count: pag.count,
+                total: pag.total,
+                has_rows: pag.count > 0,
+                has_more: pag.total > pag.count,
+                allow_patient_name: policy.allow_patient_name,
+            };
+            Ok(ProtectedPatientListPage {
+                meta: Phi::<PageMeta>::new(meta),
+                rows: rows,
+            })
+        }
+        _ => Err(make_error(DecodeErrorKind::InvalidSchema, status, "response root must be a JSON object")),
+    }
+}
+
+fn decode_patient_list_utf8(status: i32, body: str, policy: &ListFieldPolicy) -> Result<ProtectedPatientListPage, DecodeError> {
+    if !is_valid_utf8_text(body) {
+        return Err(make_error(DecodeErrorKind::InvalidEncoding, status, "body is not valid UTF-8"));
+    }
+    let parsed = json::parse(body);
+    match &parsed {
+        None => Err(make_error(DecodeErrorKind::MalformedJson, status, "malformed JSON payload")),
+        Some(root) => {
+            if has_duplicate_keys(root) {
+                return Err(make_error(DecodeErrorKind::DuplicateKey, status, "duplicate JSON object key rejected"));
+            }
+            decode_root(root, status, policy)
+        }
+    }
+}
+
+/// Decodes and validates a `GET /api/v2/patients` UTF-8 text response into a PHI-protected list page.
+#[req("REQ-MED-PACS-V2")]
+export fn decode_patient_list(
+    status: i32,
+    content_type: str,
+    body: str,
+    policy: &ListFieldPolicy
+) -> Result<ProtectedPatientListPage, DecodeError> {
+    if status != 200 {
+        return Err(make_error(DecodeErrorKind::ErrorStatus, status, "non-200 HTTP status rejected"));
+    }
+    validate_content_type(content_type)?;
+    decode_patient_list_utf8(status, body, policy)
+}
+
+/// Decodes and validates a raw-byte `GET /api/v2/patients` response while dropping `body` on every exit path.
+#[req("REQ-MED-PACS-V2")]
+export fn decode_patient_list_bytes(
+    status: i32,
+    content_type: str,
+    body: Bytes,
+    policy: &ListFieldPolicy
+) -> Result<ProtectedPatientListPage, DecodeError> {
+    if status != 200 {
+        bytes::drop(body);
+        return Err(make_error(DecodeErrorKind::ErrorStatus, status, "non-200 HTTP status rejected"));
+    }
+    match validate_content_type(content_type) {
+        Err(e) => {
+            bytes::drop(body);
+            return Err(e);
+        }
+        Ok(_) => {}
+    }
+    let n = bytes::len(body);
+    if n >= 3 &&
+       bytes::get(body, 0) == 239 &&
+       bytes::get(body, 1) == 187 &&
+       bytes::get(body, 2) == 191 {
+        bytes::drop(body);
+        return Err(make_error(DecodeErrorKind::InvalidEncoding, status, "UTF-8 BOM is rejected"));
+    }
+    var i: i32 = 0;
+    while i < n {
+        if bytes::get(body, i) == 0 {
+            bytes::drop(body);
+            return Err(make_error(DecodeErrorKind::InvalidEncoding, status, "embedded NUL byte is rejected"));
+        }
+        i += 1;
+    }
+    if bytes::is_valid_utf8(body) == 0 {
+        bytes::drop(body);
+        return Err(make_error(DecodeErrorKind::InvalidEncoding, status, "invalid UTF-8 byte sequence"));
+    }
+    let text_body = bytes::to_text(body);
+    bytes::drop(body);
+    decode_patient_list_utf8(status, text_body, policy)
+}

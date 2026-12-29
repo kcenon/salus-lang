@@ -81,6 +81,7 @@ STAGE_PREREQUISITES = {
     "stage7-phi-ownership": ("native-runtime",),
     "phase2c-box-vec-ptr-json": ("native-runtime",),
     "phase3-secret-phi-dogfooding": ("native-runtime",),
+    "pacs-v2-decoder": ("native-runtime",),
     **{sid: ("sanitizer-build",) for sid in
        ("sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend", "sanitizer-engines")},
 }
@@ -201,6 +202,13 @@ REGRESSION_SUITES = {
     "opus55-compiler-soundness": ("tests/prototype/test_opus55_compiler_soundness.py", PROCESSOR, "stdlib/", "tests/fuzz/"),
     "opus55-runtime-systems": ("tests/prototype/test_opus55_runtime_systems.py", PROCESSOR, "stdlib/", "runtime/"),
     "opus55-stdlib-pure": ("tests/prototype/test_opus55_stdlib_pure.py", PROCESSOR, "stdlib/", "runtime/"),
+    "pacs-v2-decoder": (
+        "tests/prototype/test_pacs_v2_decoder.py",
+        PROCESSOR,
+        "stdlib/",
+        "tests/run/declarative/",
+        "tests/ui/declarative/",
+    ),
     "ref-returns-and-concept-check": ("tests/prototype/test_ref_returns_and_concept_check.py", PROCESSOR),
     "safety-class-and-phi-map": ("tests/prototype/test_safety_class_and_phi_map.py", PROCESSOR),
     "stdlib-core-modules": ("tests/prototype/test_stdlib_core_modules.py", PROCESSOR, "stdlib/", "runtime/"),
@@ -576,7 +584,7 @@ CI_PROFILES = {
         "generic-destructor-debug-repl", "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
         "lang-ergonomics-and-combinators", "local-and-disjoint-borrows", "multi-param-generics",
         "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
-        "opus55-runtime-systems", "opus55-stdlib-pure", "ref-returns-and-concept-check",
+        "opus55-runtime-systems", "opus55-stdlib-pure", "pacs-v2-decoder", "ref-returns-and-concept-check",
         "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules", "stdlib-tui", "sync-collections",
         "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref", "g1-comparison", "suite-registry",
         "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
