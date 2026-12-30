@@ -10,11 +10,11 @@
  */
 
 #include "../abi/salus_rt_net.h"
-#include "kcenon_bounded_http.hpp"
 #include "kcenon_handle_registry.hpp"
 
 #if defined(SALUS_USE_KCENON_NETWORK) && SALUS_USE_KCENON_NETWORK
 
+#include "kcenon_bounded_http.hpp"
 #include <kcenon/network/facade/http_facade.h>
 #include <kcenon/network/http/http_types.h>
 #include <kcenon/network/result.h>
