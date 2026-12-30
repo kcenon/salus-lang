@@ -160,14 +160,6 @@ static int parse_extra_headers_canonical_ex(
     return SALUS_NET_OK;
 }
 
-static int parse_extra_headers_canonical(
-    const char* extra_headers_crlf,
-    int forbid_ct,
-    char** out_crlf,
-    size_t* out_len) {
-    return parse_extra_headers_canonical_ex(extra_headers_crlf, forbid_ct, 0, out_crlf, out_len);
-}
-
 static int validate_and_parse_response_headers_bounded(
     const char* headers,
     size_t hdr_len,
@@ -1531,7 +1523,15 @@ static int32_t read_bounded_https_response(
     size_t body_len = 0u;
     size_t body_cap = 0u;
     int32_t err = SALUS_NET_OK;
-    char wire[8192];
+    const size_t wire_cap = 8192u;
+    char* wire = (char*)malloc(wire_cap);
+    if (!wire) {
+        free_header_pairs(hdrs, hdr_count);
+        if (hdrs_crlf) { secure_zero_mem(hdrs_crlf, strlen(hdrs_crlf)); free(hdrs_crlf); }
+        secure_zero_mem(hdr_buf, hdr_len);
+        free(hdr_buf);
+        return SALUS_NET_ERR_IO;
+    }
 
     if (is_chunked) {
         BoundedChunkCtx cctx;
@@ -1546,7 +1546,7 @@ static int32_t read_bounded_https_response(
         hdr_buf = NULL;
         while (err == SALUS_NET_OK && cctx.state != BCHUNK_DONE) {
             int step_to = 0, step_eof = 0;
-            int n = drive_ssl_read_once_deadline(ssl, sfd, wire, (int)sizeof(wire), deadline_ms, &step_to, &step_eof);
+            int n = drive_ssl_read_once_deadline(ssl, sfd, wire, (int)wire_cap, deadline_ms, &step_to, &step_eof);
             if (n > 0) {
                 err = feed_bounded_chunk_bytes(
                     &cctx, wire, (size_t)n, &body_buf, &body_len, &body_cap, max_header_bytes, max_body_bytes);
@@ -1575,7 +1575,7 @@ static int32_t read_bounded_https_response(
         hdr_buf = NULL;
         while (err == SALUS_NET_OK && body_len < expected_cl) {
             int step_to = 0, step_eof = 0;
-            int n = drive_ssl_read_once_deadline(ssl, sfd, wire, (int)sizeof(wire), deadline_ms, &step_to, &step_eof);
+            int n = drive_ssl_read_once_deadline(ssl, sfd, wire, (int)wire_cap, deadline_ms, &step_to, &step_eof);
             if (n > 0) {
                 if ((size_t)n > expected_cl - body_len) {
                     err = SALUS_NET_ERR_HTTP_PARSE;
@@ -1614,7 +1614,7 @@ static int32_t read_bounded_https_response(
         hdr_buf = NULL;
         while (err == SALUS_NET_OK) {
             size_t avail_budget = max_body_bytes - body_len;
-            size_t want = avail_budget > 0u ? (avail_budget < sizeof(wire) ? avail_budget : sizeof(wire)) : 1u;
+            size_t want = avail_budget > 0u ? (avail_budget < wire_cap ? avail_budget : wire_cap) : 1u;
             int step_to = 0, step_eof = 0;
             int n = drive_ssl_read_once_deadline(ssl, sfd, wire, (int)want, deadline_ms, &step_to, &step_eof);
             if (n > 0) {
@@ -1635,7 +1635,8 @@ static int32_t read_bounded_https_response(
             }
         }
     }
-    secure_zero_mem(wire, sizeof(wire));
+    secure_zero_mem(wire, wire_cap);
+    free(wire);
     if (hdr_buf) { secure_zero_mem(hdr_buf, hdr_len); free(hdr_buf); }
 
     if (err != SALUS_NET_OK) {
@@ -1959,7 +1960,7 @@ int32_t salus_rt_http_send_response_ex(
     if (has_crlf_or_ctl(ct, 0)) return SALUS_NET_ERR_INVALID;
     char* extra_canon = NULL;
     size_t extra_len = 0u;
-    int32_t hrc = parse_extra_headers_canonical(extra_headers_crlf, 1, &extra_canon, &extra_len);
+    int32_t hrc = parse_extra_headers_canonical_ex(extra_headers_crlf, 1, 0, &extra_canon, &extra_len);
     if (hrc != SALUS_NET_OK) return hrc;
 
     uint8_t* decoded_bin = NULL;

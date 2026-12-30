@@ -32,6 +32,19 @@ inline void cleanse_bytes(std::vector<uint8_t>& v) noexcept {
     std::vector<uint8_t>{}.swap(v);
 }
 
+inline void cleanse_chars(std::vector<char>& v) noexcept {
+    if (!v.empty()) {
+        OPENSSL_cleanse(v.data(), v.size());
+    }
+    std::vector<char>{}.swap(v);
+}
+
+struct ScopedCleanseCharBuf {
+    std::vector<char> buf;
+    explicit ScopedCleanseCharBuf(std::size_t size) : buf(size, '\0') {}
+    ~ScopedCleanseCharBuf() { cleanse_chars(buf); }
+};
+
 inline void cleanse_headers(std::vector<std::pair<std::string, std::string>>& hdrs) noexcept {
     for (auto& kv : hdrs) {
         cleanse_string(kv.first);
@@ -376,6 +389,7 @@ int32_t read_bounded_https_response(
     const std::size_t hdr_max_cap = max_header_bytes + 4u + 4096u;
     std::string hdr_buf;
     hdr_buf.reserve(std::min<std::size_t>(hdr_max_cap, 4096u));
+    ScopedCleanseCharBuf chunk(4096u);
 
     std::size_t hdr_end_pos = std::string::npos;
     int32_t status = 0;
@@ -386,15 +400,14 @@ int32_t read_bounded_https_response(
                 cleanse_string(hdr_buf);
                 return SALUS_NET_ERR_HEADER_TOO_LARGE;
             }
-            char chunk[4096];
             const std::size_t remain_cap = hdr_max_cap - hdr_buf.size();
-            const int want = static_cast<int>(std::min<std::size_t>(sizeof(chunk), remain_cap));
+            const int want = static_cast<int>(std::min<std::size_t>(chunk.buf.size(), remain_cap));
             bool step_to = false;
             bool step_eof = false;
-            const int n = read_once(ssl, sfd, chunk, want, deadline, step_to, step_eof);
+            const int n = read_once(ssl, sfd, chunk.buf.data(), want, deadline, step_to, step_eof);
             if (n > 0) {
-                hdr_buf.append(chunk, static_cast<std::size_t>(n));
-                OPENSSL_cleanse(chunk, static_cast<std::size_t>(n));
+                hdr_buf.append(chunk.buf.data(), static_cast<std::size_t>(n));
+                OPENSSL_cleanse(chunk.buf.data(), static_cast<std::size_t>(n));
                 continue;
             }
             cleanse_string(hdr_buf);
@@ -457,7 +470,7 @@ int32_t read_bounded_https_response(
 
     std::vector<uint8_t> body;
     int32_t err = SALUS_NET_OK;
-    char wire[8192];
+    ScopedCleanseCharBuf wire(8192u);
 
     if (is_chunked) {
         BoundedChunkCtx cctx;
@@ -469,10 +482,10 @@ int32_t read_bounded_https_response(
         while (err == SALUS_NET_OK && cctx.state != ChunkState::Done) {
             bool step_to = false;
             bool step_eof = false;
-            const int n = read_once(ssl, sfd, wire, static_cast<int>(sizeof(wire)), deadline, step_to, step_eof);
+            const int n = read_once(ssl, sfd, wire.buf.data(), static_cast<int>(wire.buf.size()), deadline, step_to, step_eof);
             if (n > 0) {
                 err = feed_bounded_chunk_bytes(
-                    cctx, wire, static_cast<std::size_t>(n), body, max_header_bytes, max_body_bytes);
+                    cctx, wire.buf.data(), static_cast<std::size_t>(n), body, max_header_bytes, max_body_bytes);
             } else if (n == 0) {
                 err = step_eof ? SALUS_NET_ERR_HTTP_PARSE : SALUS_NET_ERR_IO;
                 break;
@@ -496,13 +509,13 @@ int32_t read_bounded_https_response(
         while (err == SALUS_NET_OK && body.size() < expected_cl) {
             bool step_to = false;
             bool step_eof = false;
-            const int n = read_once(ssl, sfd, wire, static_cast<int>(sizeof(wire)), deadline, step_to, step_eof);
+            const int n = read_once(ssl, sfd, wire.buf.data(), static_cast<int>(wire.buf.size()), deadline, step_to, step_eof);
             if (n > 0) {
                 if (static_cast<std::size_t>(n) > expected_cl - body.size()) {
                     err = SALUS_NET_ERR_HTTP_PARSE;
                     break;
                 }
-                const auto* wbytes = reinterpret_cast<const uint8_t*>(wire);
+                const auto* wbytes = reinterpret_cast<const uint8_t*>(wire.buf.data());
                 body.insert(body.end(), wbytes, wbytes + n);
             } else if (n == 0) {
                 err = step_eof ? SALUS_NET_ERR_HTTP_PARSE : SALUS_NET_ERR_IO;
@@ -532,10 +545,10 @@ int32_t read_bounded_https_response(
         cleanse_string(hdr_buf);
         while (err == SALUS_NET_OK) {
             const std::size_t avail_budget = max_body_bytes - body.size();
-            const std::size_t want = avail_budget > 0u ? std::min(avail_budget, sizeof(wire)) : 1u;
+            const std::size_t want = avail_budget > 0u ? std::min(avail_budget, wire.buf.size()) : 1u;
             bool step_to = false;
             bool step_eof = false;
-            const int n = read_once(ssl, sfd, wire, static_cast<int>(want), deadline, step_to, step_eof);
+            const int n = read_once(ssl, sfd, wire.buf.data(), static_cast<int>(want), deadline, step_to, step_eof);
             if (n > 0) {
                 if (avail_budget == 0u || static_cast<std::size_t>(n) > avail_budget) {
                     err = SALUS_NET_ERR_BODY_TOO_LARGE;
@@ -543,7 +556,7 @@ int32_t read_bounded_https_response(
                 }
                 err = reserve_body_bounded(body, body.size() + static_cast<std::size_t>(n), max_body_bytes);
                 if (err != SALUS_NET_OK) break;
-                const auto* wbytes = reinterpret_cast<const uint8_t*>(wire);
+                const auto* wbytes = reinterpret_cast<const uint8_t*>(wire.buf.data());
                 body.insert(body.end(), wbytes, wbytes + n);
             } else if (n == 0) {
                 if (!step_eof) err = SALUS_NET_ERR_IO;
@@ -555,7 +568,7 @@ int32_t read_bounded_https_response(
         }
     }
 
-    OPENSSL_cleanse(wire, sizeof(wire));
+    cleanse_chars(wire.buf);
     cleanse_string(hdr_buf);
 
     if (err != SALUS_NET_OK) {
