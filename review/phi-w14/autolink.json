@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "work_item": "W14",
+  "issue_ref": "kcenon/salus-lang#581",
+  "salus_base_revision": "6da663926066e6961dffb08e7247d06de7ef2a0a",
+  "kcenon_lock_sha256": "214cba9ed28cad3adfe43863c57b5f9fcb5668d188073208050d18182a50fe0e",
+  "kcenon_lock_unchanged": true,
+  "captured_at_utc": "2026-12-30T15:11:17Z",
+  "host_target": "Darwin-arm64",
+  "status": "passed",
+  "synthetic_only": true,
+  "sensitive_marker_leaks": 0,
+  "reviewer": "pending_independent_review",
+  "verification_id": "V48",
+  "expected_cases": [
+    "V48-standalone-backend-identities",
+    "V48-explicit-link-args-combined-identities",
+    "V48-cli-autolink-zero-python-identities",
+    "V48-salproj-autolink-zero-python-identities",
+    "V48-single-adapter-missing-artifact-failures",
+    "V48-v41-v46-rerun-against-linked-kcenon-network"
+  ],
+  "executed_cases": [
+    "test_build_autolink::test_combined_pacs_network_client_autolink_and_provenance",
+    "test_v41_destination_capabilities_tls_redirects_cancel_timeout_and_secret_wipe",
+    "test_v42_wire_endpoints_and_header_enforcement",
+    "test_v43_preallocation_body_and_header_limits",
+    "test_v44_raii_handle_lifecycle_unwind_and_close_suppression",
+    "test_v46_reveal_audit_durability_revocation_correlation_and_growth"
+  ],
+  "evidence_summary": {
+    "backend_identities": {
+      "standalone": [
+        "standalone-openssl",
+        "standalone-dicom"
+      ],
+      "explicit_link_args": [
+        "kcenon::network",
+        "kcenon::pacs+pacs_bridge"
+      ],
+      "cli_autolink": [
+        "kcenon::network",
+        "kcenon::pacs+pacs_bridge"
+      ],
+      "salproj_autolink": [
+        "kcenon::network",
+        "kcenon::pacs+pacs_bridge"
+      ]
+    },
+    "single_adapter_missing_artifact_rejections": {
+      "network_only_prefix_rejected_missing": "libsalus_rt_kcenon_pacs.a",
+      "pacs_only_prefix_rejected_missing": "libsalus_rt_kcenon_net.a"
+    },
+    "linked_v41_v46_against_network_plus_pacs_prefix": {
+      "script": "tests/prototype/test_pacs_v2_client.py",
+      "backend": "kcenon::network",
+      "count": 5,
+      "duration_s": 11.93,
+      "cases": [
+        "test_v41_destination_capabilities_tls_redirects_cancel_timeout_and_secret_wipe",
+        "test_v42_wire_endpoints_and_header_enforcement",
+        "test_v43_preallocation_body_and_header_limits",
+        "test_v44_raii_handle_lifecycle_unwind_and_close_suppression",
+        "test_v46_reveal_audit_durability_revocation_correlation_and_growth"
+      ]
+    }
+  }
+}

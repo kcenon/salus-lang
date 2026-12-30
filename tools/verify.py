@@ -482,7 +482,7 @@ STAGE_INPUTS = {
                              "tests/prototype/support/pacs_before_ack.c", "examples/dicom/"),
     "rt-observability-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_observability_abi.py"),
     "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py"),
-    "kcenon-live-link": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py"),
+    "kcenon-live-link": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py", "tests/prototype/test_pacs_v2_client.py"),
     "build-autolink": (PROCESSOR, "stdlib/", "runtime/", "tools/kcenon_deps.py", "tests/prototype/test_build_autolink.py"),
     "i64-arithmetic": (PROCESSOR, "tests/prototype/test_i64_arithmetic.py"),
     "pkg-lock-imports": (PROCESSOR, "stdlib/salus/", "tests/prototype/test_pkg_lock_imports.py"),

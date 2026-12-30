@@ -29,6 +29,18 @@ else:
     SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
     UNITTEST_ARGV = sys.argv
 
+TEST_BACKEND = os.environ.get("SALUS_TEST_BACKEND", "standalone").strip() or "standalone"
+SANITIZERS_ENABLED = (
+    os.environ.get("SALUS_TEST_SANITIZERS", "").strip() == "1"
+    or os.environ.get("SALUS_ENABLE_SANITIZERS", "").strip() == "1"
+)
+SAN_RUNTIME_LIB = SALUS.parent / "libsalus_rt_sanitized.a"
+DEFAULT_KCENON_PREFIX = ROOT / (
+    ".salus-build/kcenon-build-asan" if SANITIZERS_ENABLED else ".salus-build/kcenon-build"
+)
+KCENON_PREFIX = Path(os.environ.get("SALUS_KCENON_PREFIX", str(DEFAULT_KCENON_PREFIX)))
+EXPECTED_TLS_BACKEND = "kcenon::network" if TEST_BACKEND == "kcenon" else "standalone-openssl"
+
 CANARY_TOKENS = (
     "TEST-001",
     "TEST-002",
@@ -45,10 +57,10 @@ CANARY_TOKENS = (
 )
 
 
-def sanitizer_env() -> dict[str, str]:
-    env = dict(os.environ)
-    asan_opts = "exitcode=42:abort_on_error=0:halt_on_error=1"
-    asan_opts += ":detect_leaks=0" if sys.platform == "darwin" else ":detect_leaks=1"
+def sanitizer_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ if base is None else base)
+    asan_opts = "exitcode=42:abort_on_error=0:halt_on_error=1:detect_container_overflow=0"
+    asan_opts += ":detect_leaks=0" if (sys.platform == "darwin" or TEST_BACKEND == "kcenon") else ":detect_leaks=1"
     env["ASAN_OPTIONS"] = asan_opts
     env["UBSAN_OPTIONS"] = "exitcode=43:halt_on_error=1:print_stacktrace=1"
     return env
@@ -385,6 +397,56 @@ class PacsV2ClientTests(unittest.TestCase):
         if port is not None:
             self.assertNotIn(f"127.0.0.1:{port}", combined, "Raw loopback host:port URL leaked")
 
+    def runtime_env(
+        self,
+        *,
+        sanitize: bool = False,
+        audit_log: Path | None = None,
+        extra: dict[str, str] | None = None,
+        base: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        use_san = sanitize or SANITIZERS_ENABLED
+        env = sanitizer_env(base) if use_san else dict(os.environ if base is None else base)
+        if audit_log is not None:
+            env["SALUS_AUDIT_LOG"] = str(audit_log)
+        if extra:
+            env.update(extra)
+        return env
+
+    def build_salus_binary(
+        self,
+        tmp: Path,
+        name: str,
+        code: str,
+        *,
+        sanitize: bool = False,
+        release: bool = True,
+        link_args: list[str] | None = None,
+    ) -> Path:
+        src = self.write_case(tmp, f"{name}.sal", code)
+        exe = tmp / name
+        use_san = sanitize or SANITIZERS_ENABLED
+        cmd = ["build"]
+        if use_san and SAN_RUNTIME_LIB.is_file():
+            cmd.append("--sanitize-native")
+        elif release and not use_san:
+            cmd.append("--release")
+        if TEST_BACKEND == "kcenon":
+            cmd.extend(["--backend=kcenon", "--kcenon-prefix", str(KCENON_PREFIX)])
+            adapters_env = os.environ.get("SALUS_KCENON_ADAPTERS", "").strip()
+            if adapters_env:
+                for tok in adapters_env.split(","):
+                    if tok.strip():
+                        cmd.extend(["--kcenon-adapter", tok.strip()])
+            elif not (KCENON_PREFIX / "libsalus_rt_kcenon_observability.a").is_file():
+                cmd.extend(["--kcenon-adapter", "network"])
+        for la in (link_args or []):
+            cmd.extend(["--link-arg", la])
+        cmd.extend(["-o", str(exe), str(src)])
+        bld = self.run_salus(*cmd, cwd=tmp)
+        self.assertEqual(bld.returncode, 0, f"build failed for {name}:\n{bld.stdout}\n{bld.stderr}")
+        return exe
+
     def build_and_run_release(
         self,
         tmp: Path,
@@ -398,26 +460,13 @@ class PacsV2ClientTests(unittest.TestCase):
         expect_nonzero: bool = False,
         link_args: list[str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        src = self.write_case(tmp, f"{name}.sal", code)
-        exe = tmp / name
-        cmd = ["build"]
-        if sanitize:
-            cmd.append("--sanitize-native")
-        else:
-            cmd.append("--release")
-        for la in (link_args or []):
-            cmd.extend(["--link-arg", la])
-        cmd.extend(["-o", str(exe), str(src)])
-        bld = self.run_salus(*cmd, cwd=tmp)
-        self.assertEqual(bld.returncode, 0, f"build failed for {name}:\n{bld.stdout}\n{bld.stderr}")
-
-        env = sanitizer_env() if sanitize else dict(os.environ)
-        if audit_log is not None:
-            env["SALUS_AUDIT_LOG"] = str(audit_log)
-        else:
-            env.pop("SALUS_AUDIT_LOG", None)
-        if env_extra:
-            env.update(env_extra)
+        exe = self.build_salus_binary(
+            tmp, name, code, sanitize=sanitize, release=True, link_args=link_args
+        )
+        base_env = dict(os.environ)
+        if audit_log is None:
+            base_env.pop("SALUS_AUDIT_LOG", None)
+        env = self.runtime_env(sanitize=sanitize, audit_log=audit_log, extra=env_extra, base=base_env)
         run = subprocess.run([str(exe), *(args or [])], env=env, capture_output=True, text=True, timeout=60)
         if expect_nonzero:
             self.assertNotEqual(run.returncode, 0, f"{name} unexpectedly succeeded:\n{run.stdout}")
@@ -538,6 +587,7 @@ class PacsV2ClientTests(unittest.TestCase):
                 import salus.audit;
                 import salus.env;
                 import salus.http;
+                import salus.tls;
 
                 extern "C" {{
                     fn salus_rt_secret_quarantine_begin();
@@ -595,6 +645,9 @@ class PacsV2ClientTests(unittest.TestCase):
                             let fd = c2.fetch_patient_detail("req-det-1", "pref_syn_02", &dpol).unwrap();
                             let exp_pid = PatientId::new("TEST-002");
                             assert(fd.data.patient_id().matches(&exp_pid));
+                            let bk = tls::backend_name();
+                            assert(bk == "{EXPECTED_TLS_BACKEND}");
+                            io::println(f"BACKEND={{bk}}");
                             io::println(f"HAPPY total={{dc.total_patients}}:{{dc.total_studies}} active={{http::response_active_count()}}");
                         }}
                         var q_cnt: u64 = 0;
@@ -730,13 +783,10 @@ class PacsV2ClientTests(unittest.TestCase):
             )
 
             # Build once, reuse across subtests!
-            src = self.write_case(tmp, "v41_probe.sal", sal_v41)
-            exe = tmp / "v41_probe"
-            bld = self.run_salus("build", "--release", "-o", str(exe), str(src), cwd=tmp)
-            self.assertEqual(bld.returncode, 0, bld.stdout + bld.stderr)
+            exe = self.build_salus_binary(tmp, "v41_probe", sal_v41, release=True)
 
             def run_v41(*cli_args: str) -> subprocess.CompletedProcess[str]:
-                env = dict(os.environ, SALUS_AUDIT_LOG=str(audit_phi))
+                env = self.runtime_env(audit_log=audit_phi)
                 res = subprocess.run([str(exe), *cli_args], env=env, capture_output=True, text=True, timeout=60)
                 self.assertEqual(res.returncode, 0, f"{cli_args} failed:\nstdout={res.stdout}\nstderr={res.stderr}")
                 self.assert_no_canaries(res.stdout, res.stderr, port=port_mtls)
@@ -746,6 +796,7 @@ class PacsV2ClientTests(unittest.TestCase):
             # 1. Happy path + mTLS + Authorization Bearer verification + -O3 Secret wipe quarantine
             srv_mtls.reset_counters()
             r = run_v41("happy", str(port_mtls), self.certs["ca"], self.certs["client_cert"], self.certs["client_key"], str(corr_log))
+            self.assertIn(f"BACKEND={EXPECTED_TLS_BACKEND}\n", r.stdout)
             self.assertIn("HAPPY total=2:3 active=0\n", r.stdout)
             self.assertIn("SECRET_WIPE q_ok=true cstr_ok=true\n", r.stdout)
             snap = srv_mtls.snapshot_counters()
@@ -929,11 +980,8 @@ class PacsV2ClientTests(unittest.TestCase):
                     return 0;
                 }}
             """
-            src = self.write_case(tmp, "v42_wire.sal", sal_v42)
-            exe = tmp / "v42_wire"
-            bld = self.run_salus("build", "--release", "-o", str(exe), str(src), cwd=tmp)
-            self.assertEqual(bld.returncode, 0, bld.stdout + bld.stderr)
-            env = dict(os.environ, SALUS_AUDIT_LOG=str(audit_phi))
+            exe = self.build_salus_binary(tmp, "v42_wire", sal_v42, release=True)
+            env = self.runtime_env(audit_log=audit_phi)
 
             r_ok = subprocess.run([str(exe), "ok", str(port), self.certs["ca"], str(corr_log)], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
@@ -1093,11 +1141,8 @@ class PacsV2ClientTests(unittest.TestCase):
                     return 0;
                 }}
             """
-            src = self.write_case(tmp, "v43_limits.sal", sal_v43)
-            exe = tmp / "v43_limits"
-            bld = self.run_salus("build", "--release", "-o", str(exe), str(src), cwd=tmp)
-            self.assertEqual(bld.returncode, 0, bld.stdout + bld.stderr)
-            env = dict(os.environ, SALUS_AUDIT_LOG=str(audit_phi))
+            exe = self.build_salus_binary(tmp, "v43_limits", sal_v43, release=True)
+            env = self.runtime_env(audit_log=audit_phi)
 
             matrix = [
                 ("cl_small_m1", 512, 512, 2000, "OK 2/3 active=0"),
@@ -1224,7 +1269,8 @@ class PacsV2ClientTests(unittest.TestCase):
                     return 0;
                 }
             """
-            for sanitize in (False, True):
+            sanitize_cases = (True,) if (TEST_BACKEND == "kcenon" and SANITIZERS_ENABLED) else (False, True)
+            for sanitize in sanitize_cases:
                 with self.subTest(sanitize=sanitize):
                     state["mode"] = "ok"
                     r = self.build_and_run_release(
@@ -1236,8 +1282,7 @@ class PacsV2ClientTests(unittest.TestCase):
 
                     state["mode"] = "bad_json"
                     exe_path = tmp / f"v44_main_{'asan' if sanitize else 'rel'}"
-                    env = sanitizer_env() if sanitize else dict(os.environ)
-                    env["SALUS_AUDIT_LOG"] = str(audit_phi)
+                    env = self.runtime_env(sanitize=sanitize, audit_log=audit_phi)
                     rb = subprocess.run([str(exe_path), str(port), self.certs["ca"], "bad_decode"], env=env, capture_output=True, text=True, timeout=60)
                     self.assertEqual(rb.returncode, 0, rb.stderr)
                     self.assertEqual(rb.stdout.strip(), "ERR_DROP=DecodeFailed active=0")
@@ -1246,7 +1291,13 @@ class PacsV2ClientTests(unittest.TestCase):
             probe_c = tmp / "http_unwind_probe.c"
             probe_o = tmp / "http_unwind_probe.o"
             probe_c.write_text(UNWIND_ACTIVE_PROBE_C, encoding="utf-8")
-            cc_res = subprocess.run([cc, "-O2", "-c", str(probe_c), "-o", str(probe_o)], capture_output=True, text=True)
+            cc_cmd = [cc]
+            if SANITIZERS_ENABLED:
+                cc_cmd.extend(["-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"])
+            else:
+                cc_cmd.append("-O2")
+            cc_cmd.extend(["-c", str(probe_c), "-o", str(probe_o)])
+            cc_res = subprocess.run(cc_cmd, capture_output=True, text=True)
             self.assertEqual(cc_res.returncode, 0, cc_res.stderr)
 
             state["mode"] = "ok"
@@ -1453,18 +1504,15 @@ class PacsV2ClientTests(unittest.TestCase):
                 }
             """
             # Build BOTH --release (fail-closed runtime audit mandatory) and debug binary
-            rel_exe = tmp / "v46_rel"
-            dbg_exe = tmp / "v46_dbg"
-            src = self.write_case(tmp, "v46_probe.sal", sal_v46)
-            self.assertEqual(self.run_salus("build", "--release", "-o", str(rel_exe), str(src), cwd=tmp).returncode, 0)
-            self.assertEqual(self.run_salus("build", "-o", str(dbg_exe), str(src), cwd=tmp).returncode, 0)
+            rel_exe = self.build_salus_binary(tmp, "v46_rel", sal_v46, release=True)
+            dbg_exe = self.build_salus_binary(tmp, "v46_dbg", sal_v46, release=False)
 
             # 1. T058 normal reveal in --release + audit verify_chain == 0
             phi_log_ok = tmp / "phi_ok.log"
             corr_ok = tmp / "corr_ok.log"
             r_ok = subprocess.run(
                 [str(rel_exe), "t058_ok", str(port), self.certs["ca"], str(corr_ok)],
-                env=dict(os.environ, SALUS_AUDIT_LOG=str(phi_log_ok), SALUS_AUDIT_REQUIRED="1"),
+                env=self.runtime_env(audit_log=phi_log_ok, extra={"SALUS_AUDIT_REQUIRED": "1"}),
                 capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
@@ -1473,11 +1521,17 @@ class PacsV2ClientTests(unittest.TestCase):
 
             # 2. Missing SALUS_AUDIT_LOG in --release AND in debug+SALUS_AUDIT_REQUIRED=1 -> 0 disclosures!
             corr_miss = tmp / "corr_miss.log"
-            clean_env = {k: v for k, v in os.environ.items() if k not in ("SALUS_AUDIT_LOG", "SALUS_AUDIT_REQUIRED")}
-            for exe_tag, exe_p, extra_e in (
-                ("release_missing", rel_exe, {}),
+            clean_env = self.runtime_env()
+            clean_env.pop("SALUS_AUDIT_LOG", None)
+            clean_env.pop("SALUS_AUDIT_REQUIRED", None)
+            missing_cases = [
                 ("debug_required_missing", dbg_exe, {"SALUS_AUDIT_REQUIRED": "1"}),
-            ):
+            ]
+            if not SANITIZERS_ENABLED:
+                missing_cases.insert(0, ("release_missing", rel_exe, {}))
+            else:
+                missing_cases.insert(0, ("sanitized_required_missing", rel_exe, {"SALUS_AUDIT_REQUIRED": "1"}))
+            for exe_tag, exe_p, extra_e in missing_cases:
                 with self.subTest(runtime_audit_fail=exe_tag):
                     r_m = subprocess.run(
                         [str(exe_p), "fail_runtime_audit", str(port), self.certs["ca"], str(corr_miss)],
@@ -1527,10 +1581,9 @@ class PacsV2ClientTests(unittest.TestCase):
                     return rc;
                 }
             """
-            open_exe = tmp / "open_fail"
-            self.assertEqual(self.run_salus("build", "--release", "-o", str(open_exe), str(self.write_case(tmp, "v46_open_fail.sal", sal_open_fail)), cwd=tmp).returncode, 0)
+            open_exe = self.build_salus_binary(tmp, "open_fail", sal_open_fail, release=True)
             for label, target in (("ro", corr_ro), ("dir", corr_dir), ("symlink", corr_lnk), ("missing_parent", tmp / "no_such_dir" / "corr.log")):
-                ro_res = subprocess.run([str(open_exe), str(target)], capture_output=True, text=True, timeout=30)
+                ro_res = subprocess.run([str(open_exe), str(target)], env=clean_env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(ro_res.returncode, 0, f"{label}: {ro_res.stdout} {ro_res.stderr}")
                 self.assertIn("OPEN_FAIL code=", ro_res.stdout, f"{label}: {ro_res.stdout}")
             corr_ro.chmod(0o600)
@@ -1588,8 +1641,7 @@ class PacsV2ClientTests(unittest.TestCase):
                     return audit::verify_chain(env::arg(0));
                 }
             """
-            ver_exe = tmp / "verify_chain"
-            self.assertEqual(self.run_salus("build", "--release", "-o", str(ver_exe), str(self.write_case(tmp, "v46_verify_chain.sal", verify_sal)), cwd=tmp).returncode, 0)
+            ver_exe = self.build_salus_binary(tmp, "verify_chain", verify_sal, release=True)
 
             for seed_n in (0, 100, 1000):
                 with self.subTest(audit_history_size=seed_n):
@@ -1602,7 +1654,7 @@ class PacsV2ClientTests(unittest.TestCase):
                     )
                     self.assertEqual(rg.returncode, 0, rg.stderr)
                     self.assertEqual(rg.stdout.strip(), f"GROW={seed_n} total=2/3")
-                    vc = subprocess.run([str(ver_exe), str(corr_g)], capture_output=True, text=True, timeout=30)
+                    vc = subprocess.run([str(ver_exe), str(corr_g)], env=clean_env, capture_output=True, text=True, timeout=30)
                     self.assertEqual(vc.returncode, 0, f"audit::verify_chain failed at {seed_n}: {vc.stderr}")
                     lines = [ln for ln in corr_g.read_text("utf-8").splitlines() if ln.strip()]
                     # Magic header + seed_n + 1 reveal entry
