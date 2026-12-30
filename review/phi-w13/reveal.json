@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "work_item": "W13",
+  "issue_ref": "kcenon/salus-lang#580",
+  "salus_base_revision": "3801d5018ba83214eca328fde53f81aa74a89f48",
+  "pacs_w03_spec_revision": "28e16bcdd8b7d4c434f447d33536845165563222",
+  "kcenon_lock_sha256": "214cba9ed28cad3adfe43863c57b5f9fcb5668d188073208050d18182a50fe0e",
+  "captured_at_utc": "2026-12-30T13:09:30Z",
+  "host_target": "Darwin-arm64",
+  "configuration": {
+    "backend": "standalone-tls-http",
+    "engines": [
+      "mir",
+      "native"
+    ],
+    "sanitizers": [
+      "asan",
+      "ubsan"
+    ],
+    "release_mode_tested": true
+  },
+  "status": "passed",
+  "synthetic_only": true,
+  "sensitive_marker_leaks": 0,
+  "reviewer": "pending_independent_review",
+  "verification_id": "V46",
+  "expected_cases": [
+    "T058-release-audit-chain-verified",
+    "V46-missing-and-unwritable-salus-audit-log",
+    "T059-correlation-audit-sync-failure-preserves-receipt",
+    "T060-T062-missing-dup-mismatch-ref-blocks-disclosure",
+    "T063-prior-session-and-revocation-blocks-disclosure",
+    "V46-growing-audit-history-0-100-1000"
+  ],
+  "executed_cases": [
+    "test_pacs_v2_client::test_v46_reveal_audit_durability_revocation_correlation_and_growth"
+  ],
+  "evidence_summary": {
+    "zero_local_disclosures_on_failure": true,
+    "server_transfer_correlation_receipts_preserved": true,
+    "audit_history_sizes_verified": [
+      0,
+      100,
+      1000
+    ]
+  }
+}

@@ -1026,6 +1026,10 @@ export fn validate_approved_destination(dest: &ApprovedDestination) -> Result<i3
     return Ok(0);
 }
 
+fn is_hex_digit(b: i32) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
 fn is_url_safe_value(s: str) -> bool {
     let n = text::byte_len(s);
     if n == 0 || n > 128 || text::contains(s, "..") {
@@ -1040,6 +1044,38 @@ fn is_url_safe_value(s: str) -> bool {
             return false;
         }
         i += 1;
+    }
+    return true;
+}
+
+fn is_url_safe_filter_value(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n == 0 || n > 256 || text::contains(s, "..") {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        let is_alnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+        let is_unreserved_or_wild = b == 45 || b == 46 || b == 95 || b == 126 || b == 42;
+        if is_alnum || is_unreserved_or_wild {
+            i += 1;
+            continue;
+        }
+        if b == 37 && i + 2 < n {
+            let h1 = text::byte_at(s, i + 1);
+            let h2 = text::byte_at(s, i + 2);
+            if !is_hex_digit(h1) || !is_hex_digit(h2) {
+                return false;
+            }
+            // Reject percent-encoded NUL (%00), LF (%0A), and CR (%0D).
+            if h1 == 48 && (h2 == 48 || h2 == 65 || h2 == 97 || h2 == 68 || h2 == 100) {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        return false;
     }
     return true;
 }
@@ -1072,7 +1108,7 @@ export fn validate_patient_ref_token(patient_ref: str) -> Result<i32, DecodeErro
     return Ok(0);
 }
 
-/// Validates W03 query bounds (`limit`, `offset`, `sort`, single filter) and constructs `/api/v2/patients` path.
+/// Validates W03 query bounds (`limit`, `offset`, `sort_by`, single filter) and constructs `/api/v2/patients` path.
 #[req("REQ-MED-PACS-V2")]
 export fn build_patients_list_path(
     limit: i32,
@@ -1084,25 +1120,25 @@ export fn build_patients_list_path(
     if limit < 1 || limit > 100 || offset < 0 {
         return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "invalid pagination parameters"));
     }
-    let sort_ok = sort == "" || sort == "patient_id:asc" || sort == "patient_id:desc" ||
-                  sort == "patient_name:asc" || sort == "patient_name:desc";
+    let sort_ok = sort == "" || sort == "patient_id_asc" || sort == "patient_name_asc";
     if !sort_ok {
-        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "unsupported sort parameter"));
+        return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "unsupported sort_by parameter"));
     }
     let fk_ok = filter_key == "" || filter_key == "patient_id" || filter_key == "patient_name" ||
-                filter_key == "modality" || filter_key == "study_date";
+                filter_key == "birth_date" || filter_key == "birth_date_from" ||
+                filter_key == "birth_date_to" || filter_key == "sex";
     if !fk_ok {
         return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "unsupported filter key"));
     }
     if filter_key == "" && text::byte_len(filter_val) > 0 {
         return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "filter_val requires non-empty filter_key"));
     }
-    if filter_key != "" && !is_url_safe_value(filter_val) {
+    if filter_key != "" && !is_url_safe_filter_value(filter_val) {
         return Err(make_error(DecodeErrorKind::InvalidSchema, 0, "invalid filter_val syntax"));
     }
     var path = f"/api/v2/patients?limit={limit}&offset={offset}";
     if sort != "" {
-        path = f"{path}&sort={sort}";
+        path = f"{path}&sort_by={sort}";
     }
     if filter_key != "" {
         path = f"{path}&{filter_key}={filter_val}";

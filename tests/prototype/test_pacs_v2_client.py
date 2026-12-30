@@ -334,12 +334,17 @@ DEFAULT_CAPS_JSON = json.dumps(
         "max_limit": 100,
         "default_limit": 20,
         "supported_sorts": [
-            "patient_id:asc",
-            "patient_id:desc",
-            "patient_name:asc",
-            "patient_name:desc",
+            "patient_id_asc",
+            "patient_name_asc",
         ],
-        "supported_filters": ["patient_id", "patient_name", "modality", "study_date"],
+        "supported_filters": [
+            "patient_id",
+            "patient_name",
+            "birth_date",
+            "birth_date_from",
+            "birth_date_to",
+            "sex",
+        ],
         "legacy_patient_routes_closed": True,
         "direct_qido_closed": True,
     },
@@ -900,7 +905,7 @@ class PacsV2ClientTests(unittest.TestCase):
                         let fc = match cli.fetch_counts("req-c") {{ Ok(v) => v, Err(_) => return 13 }};
                         let dc = match cli.authorize_reveal_counts(&mut alog, "UA", &fc.receipt, &fc.data, "v42-wire-cnt", 1700000000000) {{ Ok(v) => v, Err(_) => return 14 }};
                         let lpol = v2::policy_with_name();
-                        let fl = match cli.fetch_patients("req-l", 20, 0, "patient_id:asc", "", "", &lpol) {{ Ok(v) => v, Err(_) => return 15 }};
+                        let fl = match cli.fetch_patients("req-l", 20, 0, "patient_id_asc", "patient_name", "%ED%95%A9%EC%84%B1*", &lpol) {{ Ok(v) => v, Err(_) => return 15 }};
                         let exp3 = PatientId::new("TEST-003");
                         assert(fl.data.row_patient_id_or_empty(0).matches(&exp3));
                         let dpol = match v2::detail_policy_for_principal("UA") {{ Some(v) => v, None => return 16 }};

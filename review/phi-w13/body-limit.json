@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "work_item": "W13",
+  "issue_ref": "kcenon/salus-lang#580",
+  "salus_base_revision": "3801d5018ba83214eca328fde53f81aa74a89f48",
+  "pacs_w03_spec_revision": "28e16bcdd8b7d4c434f447d33536845165563222",
+  "kcenon_lock_sha256": "214cba9ed28cad3adfe43863c57b5f9fcb5668d188073208050d18182a50fe0e",
+  "captured_at_utc": "2026-12-30T13:09:30Z",
+  "host_target": "Darwin-arm64",
+  "configuration": {
+    "backend": "standalone-tls-http",
+    "engines": [
+      "mir",
+      "native"
+    ],
+    "sanitizers": [
+      "asan",
+      "ubsan"
+    ],
+    "release_mode_tested": true
+  },
+  "status": "passed",
+  "synthetic_only": true,
+  "sensitive_marker_leaks": 0,
+  "reviewer": "pending_independent_review",
+  "verification_id": "V43",
+  "expected_cases": [
+    "V43-cl-n-minus-1-n-n-plus-1",
+    "V43-cl-1gib-preallocation-reject",
+    "V43-cl-1mib-w03-boundary",
+    "V43-fragmented-13byte-tls-records",
+    "V43-declared-vs-actual-short-eof-and-extra-bytes",
+    "V43-chunked-and-close-delimited-limits",
+    "V43-header-byte-cap-and-slow-chunk-timeout"
+  ],
+  "executed_cases": [
+    "test_pacs_v2_client::test_v43_preallocation_body_and_header_limits"
+  ],
+  "evidence_summary": {
+    "max_header_bytes": 8192,
+    "max_response_body_bytes": 1048576,
+    "active_response_handles_after_rejection": 0,
+    "note": "Linked kcenon::network adapter V43 matrix is verified in #581 (W14)."
+  }
+}

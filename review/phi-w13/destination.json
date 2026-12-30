@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "work_item": "W13",
+  "issue_ref": "kcenon/salus-lang#580",
+  "salus_base_revision": "3801d5018ba83214eca328fde53f81aa74a89f48",
+  "pacs_w03_spec_revision": "28e16bcdd8b7d4c434f447d33536845165563222",
+  "kcenon_lock_sha256": "214cba9ed28cad3adfe43863c57b5f9fcb5668d188073208050d18182a50fe0e",
+  "captured_at_utc": "2026-12-30T13:09:30Z",
+  "host_target": "Darwin-arm64",
+  "configuration": {
+    "backend": "standalone-tls-http",
+    "engines": [
+      "mir",
+      "native"
+    ],
+    "sanitizers": [
+      "asan",
+      "ubsan"
+    ],
+    "release_mode_tested": true
+  },
+  "status": "passed",
+  "synthetic_only": true,
+  "sensitive_marker_leaks": 0,
+  "reviewer": "pending_independent_review",
+  "verification_id": "V41",
+  "expected_cases": [
+    "T064-capabilities-gate",
+    "V41-destination-allowlist",
+    "V41-tls-verify-and-mtls",
+    "V41-tls-profile-downgrade-reject",
+    "V41-redirect-reject",
+    "V41-cancel-and-timeout",
+    "V41-secret-bearer-wipe"
+  ],
+  "executed_cases": [
+    "test_pacs_v2_client::test_v41_destination_capabilities_tls_redirects_cancel_timeout_and_secret_wipe",
+    "pacs_v2_contracts.sal"
+  ],
+  "evidence_summary": {
+    "capabilities_probe_stops_patient_requests_on_v1_and_404": true,
+    "secret_bearer_token_zeroized_after_ffi_and_wire_send": true,
+    "raw_urls_and_tokens_absent_from_logs": true,
+    "client_suite": {
+      "script": "tests/prototype/test_pacs_v2_client.py",
+      "count": 5,
+      "duration_s": 9.552,
+      "cases": [
+        "test_v41_destination_capabilities_tls_redirects_cancel_timeout_and_secret_wipe",
+        "test_v42_wire_endpoints_and_header_enforcement",
+        "test_v43_preallocation_body_and_header_limits",
+        "test_v44_raii_handle_lifecycle_unwind_and_close_suppression",
+        "test_v46_reveal_audit_durability_revocation_correlation_and_growth"
+      ]
+    }
+  }
+}

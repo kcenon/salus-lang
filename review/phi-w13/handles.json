@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "work_item": "W13",
+  "issue_ref": "kcenon/salus-lang#580",
+  "salus_base_revision": "3801d5018ba83214eca328fde53f81aa74a89f48",
+  "pacs_w03_spec_revision": "28e16bcdd8b7d4c434f447d33536845165563222",
+  "kcenon_lock_sha256": "214cba9ed28cad3adfe43863c57b5f9fcb5668d188073208050d18182a50fe0e",
+  "captured_at_utc": "2026-12-30T13:09:30Z",
+  "host_target": "Darwin-arm64",
+  "configuration": {
+    "backend": "standalone-tls-http",
+    "engines": [
+      "mir",
+      "native"
+    ],
+    "sanitizers": [
+      "asan",
+      "ubsan"
+    ],
+    "release_mode_tested": true
+  },
+  "status": "passed",
+  "synthetic_only": true,
+  "sensitive_marker_leaks": 0,
+  "reviewer": "pending_independent_review",
+  "verification_id": "V44",
+  "expected_cases": [
+    "V44-single-close-and-double-close-error",
+    "V44-close-failure-disclosure-suppression",
+    "V44-80-sequential-requests-above-64-pool-cap",
+    "V44-decode-error-drop-no-leak",
+    "V44-panic-unwind-c-destructor-active-count-zero"
+  ],
+  "executed_cases": [
+    "test_pacs_v2_client::test_v44_raii_handle_lifecycle_unwind_and_close_suppression"
+  ],
+  "evidence_summary": {
+    "release_and_asan_ubsan_verified": true,
+    "leaked_handles_on_normal_error_and_unwind": 0
+  }
+}

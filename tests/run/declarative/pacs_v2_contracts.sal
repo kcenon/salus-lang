@@ -13,7 +13,7 @@
 // expect-stdout: DET T003=true:200:8:8:0 T005=true:200:13:8:0 T009=true:200:0:0:0 T010=true:200:0:0:0 T023=true:200:8:8:1 T024=true:200:8:8:1 T025=true:200:13:8:1 T058=true:200:0:0:0 bytes=true
 // expect-stdout: DET_REJ s404=ErrorStatus:404 blocked=DisallowedField:DisallowedField:DisallowedField:DisallowedField u1_sex=DisallowedField u2_name_empty=DisallowedField u2_name_null=DisallowedField miss=MissingField null=NullValue empty=EmptyValue typ=InvalidType
 // expect-stdout: HDR ok200=2.0:req-1:rel-1 ok404=true okcap=true rej=MissingReleaseRef:DuplicateReleaseRef:RequestRefMismatch:UnexpectedReleaseRef:UnsupportedVersion:InvalidHeader:InvalidHeader
-// expect-stdout: DEST ok=true bad_host=InvalidDestination bad_port=InvalidDestination no_ca=InvalidDestination bad_ref=InvalidSchema:InvalidSchema:InvalidSchema bad_q=InvalidSchema:InvalidSchema:InvalidSchema path=/api/v2/patients?limit=20&offset=0&sort=patient_id:asc&modality=CT
+// expect-stdout: DEST ok=true bad_host=InvalidDestination bad_port=InvalidDestination no_ca=InvalidDestination bad_ref=InvalidSchema:InvalidSchema:InvalidSchema bad_q=InvalidSchema:InvalidSchema:InvalidSchema:InvalidSchema:InvalidSchema path=/api/v2/patients?limit=20&offset=0&sort_by=patient_id_asc&patient_name=SAMPLE* kor=/api/v2/patients?limit=20&offset=0&patient_name=%ED%95%A9%EC%84%B1* sex=/api/v2/patients?limit=10&offset=5&sort_by=patient_name_asc&sex=F
 // expect-audit: v42-cnt-t001
 // expect-audit: v42-cnt-t006
 // expect-audit: v42-cnt-t011
@@ -160,7 +160,7 @@ fn check_detail_case(doc: str, principal: str, exp_pid: str, exp_name_b: i32, ex
 }
 
 fn run_capabilities() {
-    let ok_doc = "{\"contract_version\":\"2.0\",\"protected_patient_reads\":true,\"endpoints\":[\"/api/v2/capabilities\",\"/api/v2/dashboard/counts\",\"/api/v2/patients\",\"/api/v2/patients/{patient_ref}\"],\"max_limit\":100,\"default_limit\":20,\"supported_sorts\":[\"patient_id:asc\",\"patient_id:desc\"],\"supported_filters\":[\"patient_id\",\"modality\"],\"legacy_patient_routes_closed\":true,\"direct_qido_closed\":true}";
+    let ok_doc = "{\"contract_version\":\"2.0\",\"protected_patient_reads\":true,\"endpoints\":[\"/api/v2/capabilities\",\"/api/v2/dashboard/counts\",\"/api/v2/patients\",\"/api/v2/patients/{patient_ref}\"],\"max_limit\":100,\"default_limit\":20,\"supported_sorts\":[\"patient_id_asc\",\"patient_name_asc\"],\"supported_filters\":[\"patient_id\",\"patient_name\",\"birth_date\",\"birth_date_from\",\"birth_date_to\",\"sex\"],\"legacy_patient_routes_closed\":true,\"direct_qido_closed\":true}";
     let c = match v2::decode_capabilities(200, "application/json", ok_doc) {
         Ok(v) => v,
         Err(_) => { assert(false); v2::Capabilities { contract_version: "", protected_patient_reads: false, max_limit: 0, default_limit: 0, legacy_patient_routes_closed: false, direct_qido_closed: false, has_all_required_endpoints: false } }
@@ -289,13 +289,23 @@ fn run_headers_and_dest() {
     let ref_pid = err_tag_i32(v2::validate_patient_ref_token("PAT-001"));
     let ref_trav = err_tag_i32(v2::validate_patient_ref_token("../secret"));
     let q_lim = err_tag_str(v2::build_patients_list_path(101, 0, "", "", ""));
-    let q_sort = err_tag_str(v2::build_patients_list_path(20, 0, "pk:asc", "", ""));
-    let q_smug = err_tag_str(v2::build_patients_list_path(20, 0, "", "modality", "CT&limit=1000"));
-    let good_path = match v2::build_patients_list_path(20, 0, "patient_id:asc", "modality", "CT") {
+    let q_sort = err_tag_str(v2::build_patients_list_path(20, 0, "patient_id:asc", "", ""));
+    let q_mod = err_tag_str(v2::build_patients_list_path(20, 0, "", "modality", "CT"));
+    let q_smug = err_tag_str(v2::build_patients_list_path(20, 0, "", "patient_name", "A&limit=1000"));
+    let q_pct = err_tag_str(v2::build_patients_list_path(20, 0, "", "patient_name", "A%0aB"));
+    let good_path = match v2::build_patients_list_path(20, 0, "patient_id_asc", "patient_name", "SAMPLE*") {
         Ok(p) => p,
         Err(_) => "ERR",
     };
-    io::println(f"DEST ok={dest_ok} bad_host={bh} bad_port={bp} no_ca={nc} bad_ref={ref_num}:{ref_pid}:{ref_trav} bad_q={q_lim}:{q_sort}:{q_smug} path={good_path}");
+    let kor_path = match v2::build_patients_list_path(20, 0, "", "patient_name", "%ED%95%A9%EC%84%B1*") {
+        Ok(p) => p,
+        Err(_) => "ERR",
+    };
+    let sex_path = match v2::build_patients_list_path(10, 5, "patient_name_asc", "sex", "F") {
+        Ok(p) => p,
+        Err(_) => "ERR",
+    };
+    io::println(f"DEST ok={dest_ok} bad_host={bh} bad_port={bp} no_ca={nc} bad_ref={ref_num}:{ref_pid}:{ref_trav} bad_q={q_lim}:{q_sort}:{q_mod}:{q_smug}:{q_pct} path={good_path} kor={kor_path} sex={sex_path}");
 }
 
 fn main() {
