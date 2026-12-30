@@ -64,6 +64,24 @@ extern "C" {
         tls_profile: i32,
         timeout_ms: i32
     ) -> i32;
+    fn salus_rt_https_request_bounded_secret(
+        method: str,
+        host: str,
+        port: i32,
+        path: str,
+        content_type: str,
+        extra_headers_crlf: str,
+        bearer_token_secret: &Secret<str>,
+        body_or_hex: str,
+        binary_body: i32,
+        ca_pem: str,
+        client_cert_pem: str,
+        client_key_pem: str,
+        tls_profile: i32,
+        max_header_bytes: i32,
+        max_response_body_bytes: i32,
+        timeout_ms: i32
+    ) -> i32;
     fn salus_rt_http_response_status(resp_handle: i32) -> i32;
     fn salus_rt_http_response_body(resp_handle: i32) -> str;
     fn salus_rt_http_response_header(resp_handle: i32, name: str) -> str;
@@ -71,6 +89,7 @@ extern "C" {
     fn salus_rt_http_response_body_len(resp_handle: i32) -> i32;
     fn salus_rt_http_response_body_hex(resp_handle: i32) -> str;
     fn salus_rt_http_response_close(resp_handle: i32) -> i32;
+    fn salus_rt_http_response_active_count() -> i32;
     fn salus_rt_http_send_response(
         tls_stream_handle: i32,
         status_code: i32,
@@ -92,6 +111,24 @@ extern "C" {
 #[req("REQ-STD-HTTP")]
 export fn err_nul() -> i32 {
     -10
+}
+
+#[req("REQ-STD-HTTP")]
+export fn err_body_too_large() -> i32 {
+    -12
+}
+
+#[req("REQ-STD-HTTP")]
+export fn err_header_too_large() -> i32 {
+    -13
+}
+
+#[req("REQ-STD-HTTP")]
+export fn response_active_count() -> i32 {
+    #[safety("salus_rt_http_response_active_count reads active HTTP response slot count under runtime mutex")]
+    unsafe {
+        salus_rt_http_response_active_count()
+    }
 }
 
 fn has_nul(s: str) -> bool {
@@ -378,6 +415,58 @@ export fn response_body_hex(resp_handle: i32) -> str {
     #[safety("salus_rt_http_response_body_hex encodes raw response body bytes as lowercase ASCII hex")]
     unsafe {
         salus_rt_http_response_body_hex(resp_handle)
+    }
+}
+
+/// Bounded HTTPS/mTLS request sending an optional bearer token from a pinned `Secret<str>`
+/// (wiped after FFI & wire serialization) and rejecting oversized response headers/bodies prior to allocation.
+#[req("REQ-STD-HTTP")]
+export fn https_request_bounded_secret(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    extra_headers_crlf: str,
+    bearer_token_secret: &Secret<str>,
+    body_or_hex: str,
+    binary_body: bool,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    tls_profile: i32,
+    max_header_bytes: i32,
+    max_response_body_bytes: i32,
+    timeout_ms: i32
+) -> i32 {
+    if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) ||
+    has_nul(extra_headers_crlf) || has_nul(body_or_hex) || has_nul(ca_pem) ||
+    has_nul(client_cert_pem) || has_nul(client_key_pem) {
+        return -10;
+    }
+    if text::byte_len(method) == 0 || text::byte_len(host) == 0 || text::byte_len(path) == 0 ||
+    text::byte_len(ca_pem) == 0 ||
+    (tls_profile != 0 && tls_profile != 1) ||
+    port < 1 || port > 65535 || timeout_ms < 1 || timeout_ms > 300000 ||
+    max_header_bytes < 1 || max_header_bytes > 4194304 ||
+    max_response_body_bytes < 0 || max_response_body_bytes > 4194304 ||
+    has_ctl_or_ws(method, true) || has_ctl_or_ws(host, true) ||
+    has_ctl_or_ws(path, true) || has_ctl_or_ws(content_type, false) {
+        return -1;
+    }
+    let bin_flag: i32 = if binary_body {
+        1
+    } else {
+        0
+    };
+    #[safety("salus_rt_https_request_bounded_secret validates secret bearer token NUL bytes, wipes FFI/wire buffers, and enforces pre-allocation header/body limits")]
+    unsafe {
+        salus_rt_https_request_bounded_secret(
+            method, host, port, path, content_type, extra_headers_crlf,
+            bearer_token_secret, body_or_hex, bin_flag,
+            ca_pem, client_cert_pem, client_key_pem, tls_profile,
+            max_header_bytes, max_response_body_bytes, timeout_ms
+        )
     }
 }
 
@@ -1005,6 +1094,20 @@ export struct HttpResponse {
     export fn headers(&self) -> str {
         response_headers(self.handle)
     }
+
+    #[req("REQ-STD-HTTP")]
+    export fn close(&mut self) -> Result<i32, HttpError> {
+        if self.handle <= 0 {
+            return Err(HttpError { code: -8, op: "response_close" });
+        }
+        let h = self.handle;
+        self.handle = 0;
+        let rc = response_close(h);
+        if rc != 0 {
+            return Err(HttpError { code: rc, op: "response_close" });
+        }
+        return Ok(0);
+    }
 }
 
 #[req("REQ-STD-HTTP")]
@@ -1118,6 +1221,38 @@ export fn https_request_profile_raii(
     );
     if h <= 0 {
         return Err(HttpError { code: h, op: "https_request_profile" });
+    }
+    return Ok(HttpResponse { handle: h });
+}
+
+/// Bounded RAII HTTPS/mTLS request returning an `HttpResponse` using a pinned `Secret<str>` bearer token.
+#[req("REQ-STD-HTTP")]
+export fn https_request_bounded_secret_raii(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    extra_headers_crlf: str,
+    bearer_token_secret: &Secret<str>,
+    body_or_hex: str,
+    binary_body: bool,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    tls_profile: i32,
+    max_header_bytes: i32,
+    max_response_body_bytes: i32,
+    timeout_ms: i32
+) -> Result<HttpResponse, HttpError> {
+    let h = https_request_bounded_secret(
+        method, host, port, path, content_type,
+        extra_headers_crlf, bearer_token_secret, body_or_hex, binary_body,
+        ca_pem, client_cert_pem, client_key_pem, tls_profile,
+        max_header_bytes, max_response_body_bytes, timeout_ms
+    );
+    if h <= 0 {
+        return Err(HttpError { code: h, op: "https_request_bounded_secret" });
     }
     return Ok(HttpResponse { handle: h });
 }

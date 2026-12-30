@@ -1,0 +1,31 @@
+// forbid-output: TEST-001
+// forbid-output: SAMPLE^A
+// forbid-output: SYN-REF-
+module decl.ui.pacs_v2_phi_map_cell_reject;
+
+import salus.pacs.v2;
+
+fn sample_page() -> v2::ProtectedPatientListPage {
+    let pol = v2::policy_with_name();
+    let doc = "{\"data\":[{\"patient_ref\":\"SYN-REF-U1-P1\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\"}],\"pagination\":{\"count\":1,\"total\":1}}";
+    match v2::decode_patient_list(200, "application/json", doc, &pol) {
+        Ok(p) => p,
+        Err(_) => {
+            assert(false);
+            sample_page()
+        }
+    }
+}
+
+fn impure_mutate_cell(n: i64) -> i64 {
+    let c = Cell::new(0);
+    c.set(1);
+    n
+}
+
+fn bad_map_impure_cell() {
+    let page = sample_page();
+    let _b = page.count_phi().map(|n| impure_mutate_cell(n)); // expect-error: E_TYPE
+}
+
+fn main() {}

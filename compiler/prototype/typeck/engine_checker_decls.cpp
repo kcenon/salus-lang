@@ -1302,7 +1302,8 @@ void Checker::collect_signatures() {
                name == "salus_rt_crypto_aead_open_bytes_hex_secret" ||
                name == "salus_rt_crypto_pseudonymize_pid_secret" ||
                name == "salus_rt_audit_write_checkpoint_secret" ||
-               name == "salus_rt_audit_verify_with_checkpoint_secret";
+               name == "salus_rt_audit_verify_with_checkpoint_secret" ||
+               name == "salus_rt_https_request_bounded_secret";
     };
     for (const ExternFunction& ext : program_.extern_functions) {
         Signature sig;

@@ -1,0 +1,72 @@
+// forbid-output: TEST-001
+// forbid-output: SAMPLE^A
+// forbid-output: SYN-REF-
+module decl.ui.pacs_v2_phi_output_reject;
+
+import salus.pacs.v2;
+
+fn sample_page() -> v2::ProtectedPatientListPage {
+    let pol = v2::policy_with_name();
+    let doc = "{\"data\":[{\"patient_ref\":\"SYN-REF-U1-P1\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\"}],\"pagination\":{\"count\":1,\"total\":1}}";
+    match v2::decode_patient_list(200, "application/json", doc, &pol) {
+        Ok(p) => p,
+        Err(_) => {
+            assert(false);
+            sample_page()
+        }
+    }
+}
+
+fn bad_print_patient_id() {
+    let page = sample_page();
+    io::println(page.row_patient_id_or_empty(0)); // expect-error: E_PHI
+}
+
+fn bad_print_meta_phi() {
+    let page = sample_page();
+    io::println(page.meta_phi()); // expect-error: E_PHI
+}
+
+fn bad_print_count_phi() {
+    let page = sample_page();
+    io::println(page.count_phi()); // expect-error: E_PHI
+}
+
+fn bad_print_total_phi() {
+    let page = sample_page();
+    io::println(page.total_phi()); // expect-error: E_PHI
+}
+
+fn bad_print_has_rows_phi() {
+    let page = sample_page();
+    io::println(page.has_rows_phi()); // expect-error: E_PHI
+}
+
+fn bad_print_status_phi() {
+    let page = sample_page();
+    io::println(page.status_phi()); // expect-error: E_PHI
+}
+
+fn bad_print_name_phi() {
+    let page = sample_page();
+    io::println(page.row_name_phi(0)); // expect-error: E_PHI
+}
+
+fn bad_print_mapped_phi() {
+    let page = sample_page();
+    let mapped = page.meta_phi().map(|m| m.has_rows);
+    io::println(mapped); // expect-error: E_PHI
+}
+
+fn bad_format_patient_id() {
+    let page = sample_page();
+    let pid = page.row_patient_id_or_empty(0);
+    let _s = f"{pid}"; // expect-error: E_PHI
+}
+
+fn bad_log_ref_phi() {
+    let page = sample_page();
+    log::info(page.row_ref_phi(0)); // expect-error: E_PHI
+}
+
+fn main() {}

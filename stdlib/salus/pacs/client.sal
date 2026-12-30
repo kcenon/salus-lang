@@ -1,0 +1,690 @@
+#![safety_class(B)]
+module salus.pacs.client;
+
+import salus.pacs.v2;
+import salus.http;
+import salus.audit;
+
+/// Maximum bounded HTTP response body size accepted for W03 PACS v2 reads (1 MiB).
+#[req("REQ-MED-PACS-V2-CLIENT")]
+export fn max_response_body_bytes() -> i32 {
+    1048576
+}
+
+/// Maximum bounded HTTP response header block size accepted for W03 PACS v2 reads (8 KiB).
+#[req("REQ-MED-PACS-V2-CLIENT")]
+export fn max_header_bytes() -> i32 {
+    8192
+}
+
+/// Failure classification returned by `PacsClient` without leaking URLs, tokens, or PHI (V41–V46).
+export enum ClientErrorKind {
+    UnapprovedDestination,
+    CapabilitiesNotVerified,
+    UnsupportedServer,
+    RedirectForbidden,
+    TlsVerifyFailed,
+    TlsHandshakeFailed,
+    BodyTooLarge,
+    HeaderTooLarge,
+    Timeout,
+    TransportError,
+    Cancelled,
+    SessionRevoked,
+    ResponseCloseFailed,
+    HeaderValidationFailed,
+    MissingReleaseRef,
+    DuplicateReleaseRef,
+    UnexpectedReleaseRef,
+    RequestRefMismatch,
+    SessionMismatch,
+    DecodeFailed,
+    AuditSyncFailed,
+}
+
+/// Structured non-PHI client error.
+export struct ClientError {
+    export kind: ClientErrorKind;
+    export http_status: i32;
+    export net_code: i32;
+    export detail: str;
+}
+
+/// Returns the canonical variant name for a `ClientErrorKind`.
+#[req("REQ-MED-PACS-V2-CLIENT")]
+export fn client_error_name(kind: &ClientErrorKind) -> str {
+    match *kind {
+        ClientErrorKind::UnapprovedDestination => "UnapprovedDestination",
+        ClientErrorKind::CapabilitiesNotVerified => "CapabilitiesNotVerified",
+        ClientErrorKind::UnsupportedServer => "UnsupportedServer",
+        ClientErrorKind::RedirectForbidden => "RedirectForbidden",
+        ClientErrorKind::TlsVerifyFailed => "TlsVerifyFailed",
+        ClientErrorKind::TlsHandshakeFailed => "TlsHandshakeFailed",
+        ClientErrorKind::BodyTooLarge => "BodyTooLarge",
+        ClientErrorKind::HeaderTooLarge => "HeaderTooLarge",
+        ClientErrorKind::Timeout => "Timeout",
+        ClientErrorKind::TransportError => "TransportError",
+        ClientErrorKind::Cancelled => "Cancelled",
+        ClientErrorKind::SessionRevoked => "SessionRevoked",
+        ClientErrorKind::ResponseCloseFailed => "ResponseCloseFailed",
+        ClientErrorKind::HeaderValidationFailed => "HeaderValidationFailed",
+        ClientErrorKind::MissingReleaseRef => "MissingReleaseRef",
+        ClientErrorKind::DuplicateReleaseRef => "DuplicateReleaseRef",
+        ClientErrorKind::UnexpectedReleaseRef => "UnexpectedReleaseRef",
+        ClientErrorKind::RequestRefMismatch => "RequestRefMismatch",
+        ClientErrorKind::SessionMismatch => "SessionMismatch",
+        ClientErrorKind::DecodeFailed => "DecodeFailed",
+        ClientErrorKind::AuditSyncFailed => "AuditSyncFailed",
+    }
+}
+
+fn make_client_err(kind: ClientErrorKind, http_status: i32, net_code: i32, detail: str) -> ClientError {
+    ClientError {
+        kind: kind,
+        http_status: http_status,
+        net_code: net_code,
+        detail: detail,
+    }
+}
+
+fn is_safe_corr_token(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n == 0 || n > 128 {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b <= 32 || b >= 127 || b == 124 || b == 59 {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Server-transfer correlation receipt preserved even when local reveal fails (V46).
+export struct TransferReceipt {
+    export request_ref: str;
+    export release_ref: str;
+    export session_id: str;
+    export endpoint: str;
+
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn clone(&self) -> TransferReceipt {
+        TransferReceipt {
+            request_ref: self.request_ref,
+            release_ref: self.release_ref,
+            session_id: self.session_id,
+            endpoint: self.endpoint,
+        }
+    }
+}
+
+/// Result of `fetch_counts` bundling server correlation metadata with `ProtectedDashboardCounts`.
+export struct FetchedCounts {
+    export receipt: TransferReceipt;
+    export data: v2::ProtectedDashboardCounts;
+}
+
+/// Result of `fetch_patients` bundling server correlation metadata with `ProtectedPatientListPage`.
+export struct FetchedPatientList {
+    export receipt: TransferReceipt;
+    export data: v2::ProtectedPatientListPage;
+}
+
+/// Result of `fetch_patient_detail` bundling server correlation metadata with `ProtectedPatientDetail`.
+export struct FetchedPatientDetail {
+    export receipt: TransferReceipt;
+    export data: v2::ProtectedPatientDetail;
+}
+
+fn map_decode_err(err: &v2::DecodeError, unsupported_status: bool) -> ClientError {
+    let kn = v2::kind_name(&err.kind);
+    if kn == "ErrorStatus" {
+        return make_client_err(
+            if unsupported_status { ClientErrorKind::UnsupportedServer } else { ClientErrorKind::DecodeFailed },
+            err.http_status, 0, err.detail
+        );
+    }
+    if kn == "MissingReleaseRef" {
+        return make_client_err(ClientErrorKind::MissingReleaseRef, err.http_status, 0, err.detail);
+    }
+    if kn == "DuplicateReleaseRef" {
+        return make_client_err(ClientErrorKind::DuplicateReleaseRef, err.http_status, 0, err.detail);
+    }
+    if kn == "UnexpectedReleaseRef" {
+        return make_client_err(ClientErrorKind::UnexpectedReleaseRef, err.http_status, 0, err.detail);
+    }
+    if kn == "RequestRefMismatch" {
+        return make_client_err(ClientErrorKind::RequestRefMismatch, err.http_status, 0, err.detail);
+    }
+    if kn == "UnsupportedVersion" {
+        return make_client_err(ClientErrorKind::UnsupportedServer, err.http_status, 0, err.detail);
+    }
+    if kn == "InvalidDestination" {
+        return make_client_err(ClientErrorKind::UnapprovedDestination, err.http_status, 0, err.detail);
+    }
+    if kn == "InvalidHeader" {
+        return make_client_err(ClientErrorKind::HeaderValidationFailed, err.http_status, 0, err.detail);
+    }
+    return make_client_err(ClientErrorKind::DecodeFailed, err.http_status, 0, err.detail);
+}
+
+fn map_net_code(code: i32) -> ClientError {
+    if code == -4 {
+        return make_client_err(ClientErrorKind::TlsVerifyFailed, 0, code, "TLS peer verification failed");
+    }
+    if code == -5 {
+        return make_client_err(ClientErrorKind::TlsHandshakeFailed, 0, code, "TLS handshake failed");
+    }
+    if code == -12 {
+        return make_client_err(ClientErrorKind::BodyTooLarge, 0, code, "response body exceeded configured limit");
+    }
+    if code == -13 {
+        return make_client_err(ClientErrorKind::HeaderTooLarge, 0, code, "response headers exceeded configured limit");
+    }
+    if code == -2 {
+        return make_client_err(ClientErrorKind::Timeout, 0, code, "HTTPS request timed out");
+    }
+    if code == -1 || code == -10 {
+        return make_client_err(ClientErrorKind::UnapprovedDestination, 0, code, "invalid destination or request parameters");
+    }
+    return make_client_err(ClientErrorKind::TransportError, 0, code, "HTTPS transport failed");
+}
+
+fn close_resp_or_suppress(resp: &mut http::HttpResponse, http_status: i32) -> Result<i32, ClientError> {
+    match resp.close() {
+        Ok(_) => Ok(0),
+        Err(ce) => Err(make_client_err(ClientErrorKind::ResponseCloseFailed, http_status, ce.code, "response handle close failed; disclosure suppressed")),
+    }
+}
+
+/// Validates W03 headers, decodes `/api/v2/dashboard/counts`, and enforces explicit single-close RAII completion (V42/V44/V46).
+#[req("REQ-MED-PACS-V2-CLIENT")]
+export fn finalize_and_decode_counts(
+    resp: http::HttpResponse,
+    expected_request_ref: str,
+    session_id: str
+) -> Result<FetchedCounts, ClientError> {
+    var r = resp;
+    if !is_safe_corr_token(session_id) {
+        let _ = r.close();
+        return Err(make_client_err(ClientErrorKind::SessionMismatch, 0, 0, "invalid session identifier"));
+    }
+    let status = r.status();
+    if status <= 0 {
+        return match close_resp_or_suppress(&mut r, status) {
+            Err(e) => Err(e),
+            Ok(_) => Err(make_client_err(ClientErrorKind::ResponseCloseFailed, status, 0, "stale response handle")),
+        };
+    }
+    let hdrs = r.headers();
+    let ct = r.header("Content-Type");
+    let body = r.body();
+    let req_rel = status == 200;
+    let vh = match v2::validate_v2_headers(status, hdrs, expected_request_ref, req_rel) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = r.close();
+            return Err(map_decode_err(&e, false));
+        }
+    };
+    let decoded = match v2::decode_dashboard_counts(status, ct, body) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = r.close();
+            return Err(map_decode_err(&e, false));
+        }
+    };
+    close_resp_or_suppress(&mut r, status)?;
+    let receipt = TransferReceipt {
+        request_ref: vh.request_ref,
+        release_ref: vh.release_ref,
+        session_id: session_id,
+        endpoint: "dashboard_counts",
+    };
+    return Ok(FetchedCounts { receipt: receipt, data: decoded });
+}
+
+/// Validates W03 headers, decodes `/api/v2/patients`, and enforces explicit single-close RAII completion.
+#[req("REQ-MED-PACS-V2-CLIENT")]
+export fn finalize_and_decode_patients(
+    resp: http::HttpResponse,
+    expected_request_ref: str,
+    session_id: str,
+    policy: &v2::ListFieldPolicy
+) -> Result<FetchedPatientList, ClientError> {
+    var r = resp;
+    if !is_safe_corr_token(session_id) {
+        let _ = r.close();
+        return Err(make_client_err(ClientErrorKind::SessionMismatch, 0, 0, "invalid session identifier"));
+    }
+    let status = r.status();
+    if status <= 0 {
+        return match close_resp_or_suppress(&mut r, status) {
+            Err(e) => Err(e),
+            Ok(_) => Err(make_client_err(ClientErrorKind::ResponseCloseFailed, status, 0, "stale response handle")),
+        };
+    }
+    let hdrs = r.headers();
+    let ct = r.header("Content-Type");
+    let body = r.body();
+    let req_rel = status == 200;
+    let vh = match v2::validate_v2_headers(status, hdrs, expected_request_ref, req_rel) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = r.close();
+            return Err(map_decode_err(&e, false));
+        }
+    };
+    let decoded = match v2::decode_patient_list(status, ct, body, policy) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = r.close();
+            return Err(map_decode_err(&e, false));
+        }
+    };
+    close_resp_or_suppress(&mut r, status)?;
+    let receipt = TransferReceipt {
+        request_ref: vh.request_ref,
+        release_ref: vh.release_ref,
+        session_id: session_id,
+        endpoint: "patients_list",
+    };
+    return Ok(FetchedPatientList { receipt: receipt, data: decoded });
+}
+
+/// Validates W03 headers, decodes `/api/v2/patients/{patient_ref}`, and enforces explicit single-close RAII completion.
+#[req("REQ-MED-PACS-V2-CLIENT")]
+export fn finalize_and_decode_patient_detail(
+    resp: http::HttpResponse,
+    expected_request_ref: str,
+    session_id: str,
+    policy: &v2::DetailFieldPolicy
+) -> Result<FetchedPatientDetail, ClientError> {
+    var r = resp;
+    if !is_safe_corr_token(session_id) {
+        let _ = r.close();
+        return Err(make_client_err(ClientErrorKind::SessionMismatch, 0, 0, "invalid session identifier"));
+    }
+    let status = r.status();
+    if status <= 0 {
+        return match close_resp_or_suppress(&mut r, status) {
+            Err(e) => Err(e),
+            Ok(_) => Err(make_client_err(ClientErrorKind::ResponseCloseFailed, status, 0, "stale response handle")),
+        };
+    }
+    let hdrs = r.headers();
+    let ct = r.header("Content-Type");
+    let body = r.body();
+    let req_rel = status == 200;
+    let vh = match v2::validate_v2_headers(status, hdrs, expected_request_ref, req_rel) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = r.close();
+            return Err(map_decode_err(&e, false));
+        }
+    };
+    let decoded = match v2::decode_patient_detail(status, ct, body, policy) {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = r.close();
+            return Err(map_decode_err(&e, false));
+        }
+    };
+    close_resp_or_suppress(&mut r, status)?;
+    let receipt = TransferReceipt {
+        request_ref: vh.request_ref,
+        release_ref: vh.release_ref,
+        session_id: session_id,
+        endpoint: "patient_detail",
+    };
+    return Ok(FetchedPatientDetail { receipt: receipt, data: decoded });
+}
+
+/// Fail-closed HTTPS/mTLS PACS v2 client with mandatory capability verification,
+/// pinned `Secret<str>` bearer credential, pre-allocation bounds, RAII handles, and reveal gate.
+export struct PacsClient {
+    dest: v2::ApprovedDestination;
+    bearer_token: Secret<str>;
+    session_id: str;
+    timeout_ms: i32;
+    max_header_bytes: i32;
+    max_body_bytes: i32;
+    capabilities_verified: bool;
+    cancelled: bool;
+    revoked: bool;
+
+    /// Constructs a `PacsClient` enforcing W03 limits (8 KiB headers, 1 MiB body) and destination approval.
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn new(
+        dest: v2::ApprovedDestination,
+        bearer_token: Secret<str>,
+        session_id: str,
+        timeout_ms: i32
+    ) -> Result<PacsClient, ClientError> {
+        PacsClient::with_limits(
+            dest, bearer_token, session_id,
+            max_header_bytes(), max_response_body_bytes(), timeout_ms
+        )
+    }
+
+    /// Constructs a `PacsClient` with caller-configured response header and body byte caps.
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn with_limits(
+        dest: v2::ApprovedDestination,
+        bearer_token: Secret<str>,
+        session_id: str,
+        hdr_limit: i32,
+        body_limit: i32,
+        timeout_ms: i32
+    ) -> Result<PacsClient, ClientError> {
+        match v2::validate_approved_destination(&dest) {
+            Err(e) => return Err(map_decode_err(&e, false)),
+            Ok(_) => {}
+        }
+        if !is_safe_corr_token(session_id) {
+            return Err(make_client_err(ClientErrorKind::SessionMismatch, 0, 0, "invalid session_id"));
+        }
+        if hdr_limit < 1 || hdr_limit > 4194304 || body_limit < 0 || body_limit > 4194304 ||
+           timeout_ms < 1 || timeout_ms > 300000 {
+            return Err(make_client_err(ClientErrorKind::UnapprovedDestination, 0, -1, "invalid bounded transport configuration"));
+        }
+        Ok(PacsClient {
+            dest: dest,
+            bearer_token: bearer_token,
+            session_id: session_id,
+            timeout_ms: timeout_ms,
+            max_header_bytes: hdr_limit,
+            max_body_bytes: body_limit,
+            capabilities_verified: false,
+            cancelled: false,
+            revoked: false,
+        })
+    }
+
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn cancel(&mut self) {
+        self.cancelled = true;
+    }
+
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn revoke(&mut self) {
+        self.revoked = true;
+    }
+
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn is_revoked(&self) -> bool {
+        self.revoked
+    }
+
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn is_capabilities_verified(&self) -> bool {
+        self.capabilities_verified
+    }
+
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn session_id(&self) -> str {
+        self.session_id
+    }
+
+    fn execute_get(&self, path: str, request_ref: str) -> Result<http::HttpResponse, ClientError> {
+        if self.cancelled {
+            return Err(make_client_err(ClientErrorKind::Cancelled, 0, 0, "request cancelled prior to send"));
+        }
+        if self.revoked {
+            return Err(make_client_err(ClientErrorKind::SessionRevoked, 0, 0, "session revoked prior to send"));
+        }
+        match v2::validate_approved_destination(&self.dest) {
+            Err(e) => return Err(map_decode_err(&e, false)),
+            Ok(_) => {}
+        }
+        if !is_safe_corr_token(request_ref) {
+            return Err(make_client_err(ClientErrorKind::HeaderValidationFailed, 0, 0, "invalid request_ref token"));
+        }
+        let extra = f"Accept: application/json\r\nX-PACS-Request-Ref: {request_ref}\r\n";
+        let resp = match http::https_request_bounded_secret_raii(
+            "GET", self.dest.host, self.dest.port, path, "application/json",
+            extra, &self.bearer_token, "", false,
+            self.dest.ca_pem, self.dest.client_cert_pem, self.dest.client_key_pem,
+            self.dest.tls_profile, self.max_header_bytes, self.max_body_bytes, self.timeout_ms
+        ) {
+            Ok(r) => r,
+            Err(he) => return Err(map_net_code(he.code)),
+        };
+        let status = resp.status();
+        if status >= 300 && status <= 399 {
+            var tmp = resp;
+            let _ = tmp.close();
+            return Err(make_client_err(ClientErrorKind::RedirectForbidden, status, 0, "HTTP redirects are rejected"));
+        }
+        return Ok(resp);
+    }
+
+    /// Probes `GET /api/v2/capabilities` and unlocks v2 patient reads only on exact v2.0 contract confirmation (`T064`).
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn discover_capabilities(&mut self, request_ref: str) -> Result<v2::Capabilities, ClientError> {
+        self.capabilities_verified = false;
+        var resp = self.execute_get("/api/v2/capabilities", request_ref)?;
+        let status = resp.status();
+        if status <= 0 {
+            return match close_resp_or_suppress(&mut resp, status) {
+                Err(e) => Err(e),
+                Ok(_) => Err(make_client_err(ClientErrorKind::ResponseCloseFailed, status, 0, "stale response handle")),
+            };
+        }
+        if status != 200 {
+            let rel = resp.header("X-PACS-Release-Ref");
+            let _ = resp.close();
+            if text::byte_len(rel) > 0 {
+                return Err(make_client_err(ClientErrorKind::UnexpectedReleaseRef, status, 0, "non-200 capabilities response emitted release_ref"));
+            }
+            return Err(make_client_err(ClientErrorKind::UnsupportedServer, status, 0, "capabilities endpoint failed"));
+        }
+        let hdrs = resp.headers();
+        let ct = resp.header("Content-Type");
+        let body = resp.body();
+        match v2::validate_v2_headers(status, hdrs, request_ref, false) {
+            Err(e) => {
+                let _ = resp.close();
+                return Err(map_decode_err(&e, true));
+            }
+            Ok(_) => {}
+        }
+        let caps = match v2::decode_capabilities(status, ct, body) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = resp.close();
+                return Err(map_decode_err(&e, true));
+            }
+        };
+        close_resp_or_suppress(&mut resp, status)?;
+        self.capabilities_verified = true;
+        return Ok(caps);
+    }
+
+    fn require_ready_for_patient_read(&self) -> Result<i32, ClientError> {
+        if self.cancelled {
+            return Err(make_client_err(ClientErrorKind::Cancelled, 0, 0, "request cancelled"));
+        }
+        if self.revoked {
+            return Err(make_client_err(ClientErrorKind::SessionRevoked, 0, 0, "session revoked"));
+        }
+        if !self.capabilities_verified {
+            return Err(make_client_err(ClientErrorKind::CapabilitiesNotVerified, 0, 0, "capabilities v2.0 must be verified first"));
+        }
+        return Ok(0);
+    }
+
+    /// Executes a bounded HTTPS request to `/api/v2/dashboard/counts` without sending requests before capabilities succeed.
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn fetch_counts(&self, request_ref: str) -> Result<FetchedCounts, ClientError> {
+        self.require_ready_for_patient_read()?;
+        let resp = self.execute_get("/api/v2/dashboard/counts", request_ref)?;
+        finalize_and_decode_counts(resp, request_ref, self.session_id)
+    }
+
+    /// Executes a raw bounded HTTPS request to `/api/v2/dashboard/counts` returning the RAII `HttpResponse` for lifecycle testing.
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn fetch_counts_raw(&self, request_ref: str) -> Result<http::HttpResponse, ClientError> {
+        self.require_ready_for_patient_read()?;
+        self.execute_get("/api/v2/dashboard/counts", request_ref)
+    }
+
+    /// Executes a bounded HTTPS request to `/api/v2/patients` under principal `policy`.
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn fetch_patients(
+        &self,
+        request_ref: str,
+        limit: i32,
+        offset: i32,
+        sort: str,
+        filter_key: str,
+        filter_val: str,
+        policy: &v2::ListFieldPolicy
+    ) -> Result<FetchedPatientList, ClientError> {
+        self.require_ready_for_patient_read()?;
+        let path = match v2::build_patients_list_path(limit, offset, sort, filter_key, filter_val) {
+            Ok(p) => p,
+            Err(e) => return Err(map_decode_err(&e, false)),
+        };
+        let resp = self.execute_get(path, request_ref)?;
+        finalize_and_decode_patients(resp, request_ref, self.session_id, policy)
+    }
+
+    /// Executes a bounded HTTPS request to `/api/v2/patients/{patient_ref}` rejecting raw IDs or numeric `pk`.
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn fetch_patient_detail(
+        &self,
+        request_ref: str,
+        patient_ref: str,
+        policy: &v2::DetailFieldPolicy
+    ) -> Result<FetchedPatientDetail, ClientError> {
+        self.require_ready_for_patient_read()?;
+        match v2::validate_patient_ref_token(patient_ref) {
+            Err(e) => return Err(map_decode_err(&e, false)),
+            Ok(_) => {}
+        }
+        let path = f"/api/v2/patients/{patient_ref}";
+        let resp = self.execute_get(path, request_ref)?;
+        finalize_and_decode_patient_detail(resp, request_ref, self.session_id, policy)
+    }
+
+    fn precheck_reveal(&self, log: &mut audit::AuditLog, actor: str, receipt: &TransferReceipt, ts_ms: i64) -> Result<i32, ClientError> {
+        if self.cancelled {
+            return Err(make_client_err(ClientErrorKind::Cancelled, 0, 0, "client cancelled; disclosure blocked"));
+        }
+        if self.revoked {
+            return Err(make_client_err(ClientErrorKind::SessionRevoked, 0, 0, "session revoked; disclosure blocked"));
+        }
+        if receipt.session_id != self.session_id {
+            return Err(make_client_err(ClientErrorKind::SessionMismatch, 0, 0, "prior or foreign session response blocked"));
+        }
+        if !is_safe_corr_token(receipt.request_ref) {
+            return Err(make_client_err(ClientErrorKind::RequestRefMismatch, 0, 0, "missing or invalid request_ref"));
+        }
+        if !is_safe_corr_token(receipt.release_ref) {
+            return Err(make_client_err(ClientErrorKind::MissingReleaseRef, 0, 0, "missing or invalid release_ref"));
+        }
+        record_transfer_correlation(log, actor, receipt, "reveal_authorized", ts_ms)
+    }
+
+    /// Gates `Phi<str>` disclosure on session validity, correlation metadata, fsynced audit append, and runtime `SALUS_AUDIT_LOG` (V46).
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn authorize_reveal_str(
+        &self,
+        log: &mut audit::AuditLog,
+        actor: str,
+        receipt: &TransferReceipt,
+        value: &Phi<str>,
+        reason: str,
+        ts_ms: i64
+    ) -> Result<str, ClientError> {
+        self.precheck_reveal(log, actor, receipt, ts_ms)?;
+        let copy = value.clone();
+        return Ok(copy.reveal(reason));
+    }
+
+    /// Gates `Phi<DashboardCounts>` disclosure on correlation audit durability and `#587` runtime enforcement.
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn authorize_reveal_counts(
+        &self,
+        log: &mut audit::AuditLog,
+        actor: str,
+        receipt: &TransferReceipt,
+        counts: &v2::ProtectedDashboardCounts,
+        reason: str,
+        ts_ms: i64
+    ) -> Result<v2::DashboardCounts, ClientError> {
+        self.precheck_reveal(log, actor, receipt, ts_ms)?;
+        return Ok(counts.counts_phi().reveal(reason));
+    }
+
+    /// Gates `Phi<str?>` disclosure on session validity, correlation metadata, fsynced audit append, and runtime `SALUS_AUDIT_LOG` (V46).
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn authorize_reveal_opt_str(
+        &self,
+        log: &mut audit::AuditLog,
+        actor: str,
+        receipt: &TransferReceipt,
+        value: Phi<str?>,
+        reason: str,
+        ts_ms: i64
+    ) -> Result<str?, ClientError> {
+        self.precheck_reveal(log, actor, receipt, ts_ms)?;
+        return Ok(value.reveal(reason));
+    }
+
+    /// Gates `Phi<DetailMeta>` disclosure on correlation audit durability and `#587` runtime enforcement.
+    #[req("REQ-MED-PACS-V2-CLIENT")]
+    export fn authorize_reveal_detail_meta(
+        &self,
+        log: &mut audit::AuditLog,
+        actor: str,
+        receipt: &TransferReceipt,
+        detail: &v2::ProtectedPatientDetail,
+        reason: str,
+        ts_ms: i64
+    ) -> Result<v2::DetailMeta, ClientError> {
+        self.precheck_reveal(log, actor, receipt, ts_ms)?;
+        return Ok(detail.meta_phi().reveal(reason));
+    }
+}
+
+/// Writes a PHI-free server-transfer correlation entry to `log` (`fsync`ed), failing closed on I/O errors (`T059`).
+#[req("REQ-MED-PACS-V2-CLIENT")]
+export fn record_transfer_correlation(
+    log: &mut audit::AuditLog,
+    actor: str,
+    receipt: &TransferReceipt,
+    outcome: str,
+    ts_ms: i64
+) -> Result<i32, ClientError> {
+    if !is_safe_corr_token(actor) || !is_safe_corr_token(outcome) ||
+       !is_safe_corr_token(receipt.session_id) || !is_safe_corr_token(receipt.request_ref) {
+        return Err(make_client_err(ClientErrorKind::AuditSyncFailed, 0, -1, "invalid correlation audit metadata"));
+    }
+    let rel_tok = if text::byte_len(receipt.release_ref) == 0 {
+        "none"
+    } else if is_safe_corr_token(receipt.release_ref) {
+        receipt.release_ref
+    } else {
+        return Err(make_client_err(ClientErrorKind::AuditSyncFailed, 0, -1, "invalid release_ref metadata"));
+    };
+    let ep_tok = if is_safe_corr_token(receipt.endpoint) {
+        receipt.endpoint
+    } else {
+        "unknown"
+    };
+    let resource_id = f"pacs_v2/ep={ep_tok}/sess={receipt.session_id}/req={receipt.request_ref}/rel={rel_tok}/out={outcome}";
+    match log.append(actor, "pacs_v2_correlation", resource_id, ts_ms) {
+        Ok(_) => Ok(0),
+        Err(ae) => Err(make_client_err(ClientErrorKind::AuditSyncFailed, 0, ae.code, "local correlation audit sync failed")),
+    }
+}

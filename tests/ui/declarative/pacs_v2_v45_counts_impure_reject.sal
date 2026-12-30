@@ -1,0 +1,27 @@
+// forbid-output: TEST-001
+module decl.ui.pacs_v2_v45_counts_impure_reject;
+
+import salus.pacs.v2;
+
+fn sample_counts() -> v2::ProtectedDashboardCounts {
+    let doc = "{\"total_patients\":2,\"total_studies\":3}";
+    match v2::decode_dashboard_counts(200, "application/json", doc) {
+        Ok(c) => c,
+        Err(_) => {
+            assert(false);
+            sample_counts()
+        }
+    }
+}
+
+fn impure_sink(v: i64) -> i64 {
+    io::println(v);
+    v
+}
+
+fn bad_map_impure_counts() {
+    let cnt = sample_counts();
+    let _x = cnt.total_studies_phi().map(|n| impure_sink(n)); // expect-error: E_TYPE
+}
+
+fn main() {}
