@@ -19,7 +19,11 @@ on:
     branches: [develop, main]
     paths:
       - "runtime/**"
+      - "stdlib/salus/pacs/**"
       - "tools/kcenon_deps.py"
+      - "tests/prototype/test_build_autolink.py"
+      - "tests/prototype/test_kcenon_live_link.py"
+      - "tests/prototype/test_pacs_v2_client.py"
       - "scripts/ci/install_openssl35.sh"
       - ".github/workflows/kcenon-live-link.yml"
 

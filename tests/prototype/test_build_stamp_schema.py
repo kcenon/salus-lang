@@ -216,6 +216,115 @@ class BuildStampSchemaTests(unittest.TestCase):
             self.assertIn("dirty working tree", str(ctx.exception))
             self.assertIn("simdutf", str(ctx.exception))
 
+    def test_verify_build_stamp_valid_and_tamper_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            build_dir = tmp_path / "build_net_pacs"
+            (build_dir / "deps/network_system").mkdir(parents=True)
+            (build_dir / "deps/simdutf/src").mkdir(parents=True)
+
+            net_files = [
+                "libsalus_rt_kcenon_net.a",
+                "deps/network_system/libkcenon_network_facade.a",
+                "deps/network_system/libkcenon_network_http.a",
+                "deps/network_system/libkcenon_network_ws.a",
+                "deps/network_system/libkcenon_network_tls.a",
+                "deps/network_system/libkcenon_network.a",
+                "deps/network_system/libkcenon_network_core.a",
+                "deps/network_system/libkcenon_network_integration.a",
+                "deps/network_system/libkcenon_network_backend_os.a",
+            ]
+            pacs_files = [
+                "libsalus_rt_kcenon_pacs.a",
+                "libsalus_pacs_dimse.a",
+                "libsalus_pacs_bridge_hl7.a",
+                "libpacs_encoding.a",
+                "libpacs_core.a",
+                "libcontainer_system.a",
+                "libthread_system.a",
+                "deps/simdutf/src/libsimdutf.a",
+            ]
+            for rel in [*net_files, *pacs_files]:
+                p = build_dir / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"!<arch>\n" + rel.encode("ascii"))
+
+            adapters = ["network", "pacs"]
+            lm_path = kcenon_deps.write_link_manifest(build_dir, sanitizers=False)
+            archives_sha = kcenon_deps._collect_built_archive_digests(adapters, build_dir)
+            lock_doc = kcenon_deps.load_lockfile(kcenon_deps.DEFAULT_LOCK_PATH)
+            upstream_shas = {
+                name: entry["commit_sha"]
+                for name, entry in lock_doc["repositories"].items()
+                if name in {"common_system", "container_system", "network_system", "pacs_bridge", "pacs_system", "thread_system"}
+            }
+            upstream_shas["simdutf"] = lock_doc["transitive_soup"]["simdutf"]["commit_sha"]
+            stamp_doc = kcenon_deps.build_stamp_payload(
+                sanitizers=False,
+                current_digest=kcenon_deps._adapter_sources_digest(),
+                upstream_shas=upstream_shas,
+                adapters=adapters,
+                archives_sha256=archives_sha,
+                link_manifest_sha256=kcenon_deps._file_sha256(lm_path),
+                fuzzer=False,
+            )
+            stamp_path = build_dir / ".salus_build_stamp.json"
+            stamp_path.write_text(json.dumps(stamp_doc, indent=2) + "\n", encoding="utf-8")
+
+            report = kcenon_deps.verify_build_stamp(
+                build_dir,
+                adapters=adapters,
+                expected_sanitizers=False,
+                expected_fuzzer=False,
+            )
+            self.assertTrue(report["ok"], report["mismatches"])
+            self.assertEqual(len(report["archives"]), 17)
+            self.assertTrue(all(not Path(a["path"]).is_absolute() for a in report["archives"]))
+
+            # CLI exit code 0 when valid
+            cli_ok = subprocess.run(
+                [
+                    sys.executable, "-IB", str(ROOT / "tools/kcenon_deps.py"),
+                    "--verify-build-stamp", str(build_dir),
+                    "--adapter", "network", "--adapter", "pacs",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(cli_ok.returncode, 0, cli_ok.stdout + cli_ok.stderr)
+            self.assertTrue(json.loads(cli_ok.stdout)["ok"])
+
+            # 1) Tampered archive bytes must fail
+            saved = (build_dir / "libsalus_rt_kcenon_net.a").read_bytes()
+            (build_dir / "libsalus_rt_kcenon_net.a").write_bytes(saved + b"tamper")
+            tampered_rep = kcenon_deps.verify_build_stamp(build_dir, adapters=adapters)
+            self.assertFalse(tampered_rep["ok"])
+            self.assertIn("archive sha256 mismatch", "\n".join(tampered_rep["mismatches"]))
+            (build_dir / "libsalus_rt_kcenon_net.a").write_bytes(saved)
+
+            # 2) Drifted upstream SHA must fail
+            drifted_stamp = dict(stamp_doc)
+            drifted_upstream = dict(upstream_shas)
+            drifted_upstream["pacs_system"] = "0" * 40
+            drifted_stamp["upstream_sha"] = drifted_upstream
+            stamp_path.write_text(json.dumps(drifted_stamp, indent=2) + "\n", encoding="utf-8")
+            drift_rep = kcenon_deps.verify_build_stamp(build_dir, adapters=adapters)
+            self.assertFalse(drift_rep["ok"])
+            self.assertIn("upstream_sha mismatch for pacs_system", "\n".join(drift_rep["mismatches"]))
+
+            # 3) Missing requested adapter must fail
+            stamp_path.write_text(json.dumps(stamp_doc, indent=2) + "\n", encoding="utf-8")
+            missing_rep = kcenon_deps.verify_build_stamp(build_dir, adapters=["network", "pacs", "pool"])
+            self.assertFalse(missing_rep["ok"])
+            self.assertIn("adapter missing from build stamp: pool", "\n".join(missing_rep["mismatches"]))
+
+            # 4) Tampered link manifest must fail
+            lm_saved = lm_path.read_text(encoding="utf-8")
+            lm_path.write_text(lm_saved + "# tampered\n", encoding="utf-8")
+            lm_rep = kcenon_deps.verify_build_stamp(build_dir, adapters=adapters)
+            self.assertFalse(lm_rep["ok"])
+            self.assertIn("link_manifest_sha256 mismatch", "\n".join(lm_rep["mismatches"]))
+            lm_path.write_text(lm_saved, encoding="utf-8")
+
 
 if __name__ == "__main__":
     unittest.main()
