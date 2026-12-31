@@ -583,3 +583,399 @@ int32_t salus_rt_bridge_hl7_orm_hex_to_mwl(const char* hl7_orm_hex, int32_t dst_
     free(raw);
     return rc;
 }
+
+/* --- CL-75: Process-isolated sandboxed DICOM frame decoder --- */
+
+static int pacs_write_all_fd(int fd, const void* buf, size_t len) {
+    const uint8_t* p = (const uint8_t*)buf;
+    size_t sent = 0u;
+    while (sent < len) {
+        ssize_t w = write(fd, p + sent, len - sent);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (w == 0) return -1;
+        sent += (size_t)w;
+    }
+    return 0;
+}
+
+static int pacs_read_all_fd(int fd, void* buf, size_t len) {
+    uint8_t* p = (uint8_t*)buf;
+    size_t got = 0u;
+    while (got < len) {
+        ssize_t r = read(fd, p + got, len - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0) return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+static int64_t pacs_monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+static int pacs_read_timed_fd(int fd, void* buf, size_t len, int64_t deadline_ms, int* out_timed_out) {
+    uint8_t* p = (uint8_t*)buf;
+    size_t got = 0u;
+    *out_timed_out = 0;
+    while (got < len) {
+        int64_t rem = deadline_ms - pacs_monotonic_ms();
+        if (rem <= 0) {
+            *out_timed_out = 1;
+            return -1;
+        }
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, (int)(rem > 30000 ? 30000 : rem));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (pr == 0) {
+            *out_timed_out = 1;
+            return -1;
+        }
+        ssize_t r = read(fd, p + got, len - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0) return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+typedef struct {
+    int32_t status;
+    int64_t child_pid;
+    uint32_t payload_len;
+} SandboxedFrameReply;
+
+static void pacs_sandbox_child_main(int in_fd, int out_fd, int32_t frame_idx, int32_t fault_mode) {
+    if (dup2(in_fd, STDIN_FILENO) < 0 || dup2(out_fd, STDOUT_FILENO) < 0) {
+        _exit(126);
+    }
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd < 64 || max_fd > 4096) max_fd = 1024;
+    for (int fd = 2; fd < (int)max_fd; ++fd) {
+        (void)close(fd);
+    }
+    (void)signal(SIGABRT, SIG_DFL);
+    (void)signal(SIGSEGV, SIG_DFL);
+    (void)signal(SIGPIPE, SIG_DFL);
+    if (chdir("/var/empty") != 0) {
+        (void)chdir("/");
+    }
+    struct rlimit rl_zero = {0, 0};
+    struct rlimit rl_cpu = {2, 2};
+    struct rlimit rl_nofile = {2, 2};
+    (void)setrlimit(RLIMIT_CORE, &rl_zero);
+    (void)setrlimit(RLIMIT_FSIZE, &rl_zero);
+    (void)setrlimit(RLIMIT_CPU, &rl_cpu);
+    (void)setrlimit(RLIMIT_NOFILE, &rl_nofile);
+#if defined(__linux__)
+    (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+#endif
+
+    SandboxedFrameReply rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.child_pid = (int64_t)getpid();
+
+    if (fault_mode == 1) {
+        (void)raise(SIGABRT);
+        _exit(134);
+    }
+    if (fault_mode == 2) {
+        int probe = open("/etc/hosts", O_RDONLY);
+        if (probe >= 0) {
+            (void)close(probe);
+            rep.status = SALUS_PACS_ERR_IO;
+        } else {
+            rep.status = SALUS_PACS_ERR_SANDBOX;
+        }
+        (void)pacs_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+        _exit(0);
+    }
+    if (fault_mode == 3) {
+        for (;;) {
+            (void)pause();
+        }
+    }
+
+    uint32_t raw_len = 0u;
+    if (pacs_read_all_fd(STDIN_FILENO, &raw_len, sizeof(raw_len)) != 0 ||
+        raw_len < 132u || raw_len > MAX_TAG_VAL_BYTES) {
+        rep.status = SALUS_PACS_ERR_BAD_DICM;
+        (void)pacs_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+        _exit(0);
+    }
+    uint8_t* raw = (uint8_t*)malloc(raw_len);
+    if (!raw || pacs_read_all_fd(STDIN_FILENO, raw, raw_len) != 0) {
+        free(raw);
+        rep.status = SALUS_PACS_ERR_IO;
+        (void)pacs_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+        _exit(0);
+    }
+    int32_t h = parse_part10_bytes(raw, raw_len, 1);
+    free(raw);
+    if (h < 1) {
+        rep.status = h;
+        (void)pacs_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+        _exit(0);
+    }
+    int32_t rows = salus_rt_dicom_get_tag_u16(h, "00280010");
+    int32_t cols = salus_rt_dicom_get_tag_u16(h, "00280011");
+    int32_t bits = salus_rt_dicom_get_tag_u16(h, "00280100");
+    int32_t nframes = 1;
+    if (salus_rt_dicom_tag_state(h, "00280008") == SALUS_TAG_VALUE) {
+        const char* nf_s = salus_rt_dicom_get_tag(h, "00280008");
+        long parsed_nf = strtol(nf_s, NULL, 10);
+        if (parsed_nf < 1 || parsed_nf > 65535) {
+            rep.status = SALUS_PACS_ERR_BAD_DICM;
+            (void)pacs_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+            _exit(0);
+        }
+        nframes = (int32_t)parsed_nf;
+    }
+    if (rows <= 0 || cols <= 0 || (bits != 8 && bits != 16) || frame_idx < 0 || frame_idx >= nframes) {
+        rep.status = SALUS_PACS_ERR_INVALID;
+        (void)pacs_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+        _exit(0);
+    }
+    size_t frame_bytes = (size_t)rows * (size_t)cols * (size_t)(bits / 8);
+    size_t offset = (size_t)frame_idx * frame_bytes;
+
+    pthread_mutex_lock(&g_pacs_mu);
+    DicomDataset* ds = get_ds_locked(h);
+    const DicomTag* pix = ds ? find_tag_locked(ds, 0x7FE0u, 0x0010u) : NULL;
+    if (!pix || !pix->value || offset + frame_bytes > pix->len || frame_bytes > MAX_TAG_VAL_BYTES) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        rep.status = SALUS_PACS_ERR_BAD_DICM;
+        (void)pacs_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+        _exit(0);
+    }
+    rep.status = SALUS_PACS_OK;
+    rep.payload_len = (uint32_t)frame_bytes;
+    (void)pacs_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+    (void)pacs_write_all_fd(STDOUT_FILENO, pix->value + offset, frame_bytes);
+    pthread_mutex_unlock(&g_pacs_mu);
+    _exit(0);
+}
+
+int32_t salus_rt_dicom_decode_frame_sandboxed(const char* dcm_path, int32_t frame_idx,
+                                              int32_t timeout_ms, int32_t fault_mode) {
+    if (!dcm_path || dcm_path[0] == '\0' || frame_idx < 0 ||
+        timeout_ms < 10 || timeout_ms > 30000 || fault_mode < 0 || fault_mode > 3) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    uint8_t* raw = NULL;
+    size_t raw_len = 0u;
+    if (fault_mode == 0) {
+        struct stat st;
+        if (stat(dcm_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 132 ||
+            (size_t)st.st_size > MAX_TAG_VAL_BYTES) {
+            return SALUS_PACS_ERR_IO;
+        }
+        raw_len = (size_t)st.st_size;
+        FILE* fp = fopen(dcm_path, "rb");
+        if (!fp) return SALUS_PACS_ERR_IO;
+        raw = (uint8_t*)malloc(raw_len);
+        if (!raw) {
+            fclose(fp);
+            return SALUS_PACS_ERR_IO;
+        }
+        if (fread(raw, 1u, raw_len, fp) != raw_len) {
+            free(raw);
+            fclose(fp);
+            return SALUS_PACS_ERR_IO;
+        }
+        fclose(fp);
+    }
+
+    int in_pipe[2] = {-1, -1};
+    int out_pipe[2] = {-1, -1};
+    if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0) {
+        if (in_pipe[0] >= 0) close(in_pipe[0]);
+        if (in_pipe[1] >= 0) close(in_pipe[1]);
+        if (out_pipe[0] >= 0) close(out_pipe[0]);
+        if (out_pipe[1] >= 0) close(out_pipe[1]);
+        free(raw);
+        return SALUS_PACS_ERR_IO;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_pipe[0]); close(in_pipe[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        free(raw);
+        return SALUS_PACS_ERR_IO;
+    }
+    if (pid == 0) {
+        close(in_pipe[1]);
+        close(out_pipe[0]);
+        free(raw);
+        pacs_sandbox_child_main(in_pipe[0], out_pipe[1], frame_idx, fault_mode);
+        _exit(127);
+    }
+    close(in_pipe[0]);
+    close(out_pipe[1]);
+
+    if (fault_mode == 0) {
+        uint32_t len32 = (uint32_t)raw_len;
+        (void)pacs_write_all_fd(in_pipe[1], &len32, sizeof(len32));
+        (void)pacs_write_all_fd(in_pipe[1], raw, raw_len);
+    }
+    free(raw);
+    close(in_pipe[1]);
+
+    SalusPacsTlsState* tls = get_pacs_tls_state(1);
+    if (tls) tls->last_i64 = (int64_t)pid;
+
+    int64_t deadline = pacs_monotonic_ms() + (int64_t)timeout_ms;
+    SandboxedFrameReply rep;
+    memset(&rep, 0, sizeof(rep));
+    int timed_out = 0;
+    int got_hdr = pacs_read_timed_fd(out_pipe[0], &rep, sizeof(rep), deadline, &timed_out);
+    if (timed_out) {
+        (void)kill(pid, SIGKILL);
+        int wst = 0;
+        (void)waitpid(pid, &wst, 0);
+        close(out_pipe[0]);
+        (void)pacs_store_fetched_str_n("SANDBOX_TIMEOUT", 15u);
+        return SALUS_PACS_ERR_SANDBOX;
+    }
+
+    uint8_t* payload = NULL;
+    if (got_hdr == 0 && rep.status == SALUS_PACS_OK && rep.payload_len > 0u) {
+        if (rep.payload_len > MAX_TAG_VAL_BYTES) {
+            (void)kill(pid, SIGKILL);
+            int wst = 0;
+            (void)waitpid(pid, &wst, 0);
+            close(out_pipe[0]);
+            return SALUS_PACS_ERR_BAD_DICM;
+        }
+        payload = (uint8_t*)malloc(rep.payload_len);
+        if (!payload || pacs_read_timed_fd(out_pipe[0], payload, rep.payload_len, deadline, &timed_out) != 0) {
+            free(payload);
+            (void)kill(pid, SIGKILL);
+            int wst = 0;
+            (void)waitpid(pid, &wst, 0);
+            close(out_pipe[0]);
+            return timed_out ? SALUS_PACS_ERR_SANDBOX : SALUS_PACS_ERR_IO;
+        }
+    }
+    close(out_pipe[0]);
+
+    int wstatus = 0;
+    while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
+
+    if (WIFSIGNALED(wstatus)) {
+        free(payload);
+        (void)pacs_store_fetched_str_n("SANDBOX_CHILD_CRASHED", 21u);
+        return SALUS_PACS_ERR_SANDBOX;
+    }
+    if (got_hdr != 0) {
+        free(payload);
+        return SALUS_PACS_ERR_SANDBOX;
+    }
+    if (tls && rep.child_pid > 0) tls->last_i64 = rep.child_pid;
+    if (rep.status == SALUS_PACS_ERR_SANDBOX) {
+        free(payload);
+        (void)pacs_store_fetched_str_n("SANDBOX_ACCESS_DENIED", 21u);
+        return SALUS_PACS_ERR_SANDBOX;
+    }
+    if (rep.status != SALUS_PACS_OK || !WIFEXITED(wstatus) || WEXITSTATUS(wstatus) != 0) {
+        free(payload);
+        return rep.status != SALUS_PACS_OK ? rep.status : SALUS_PACS_ERR_BAD_DICM;
+    }
+
+    static const char kHexDigits[] = "0123456789abcdef";
+    size_t hex_len = (size_t)rep.payload_len * 2u;
+    char* hex_out = (char*)malloc(hex_len + 1u);
+    if (!hex_out) {
+        free(payload);
+        return SALUS_PACS_ERR_IO;
+    }
+    for (size_t i = 0; i < (size_t)rep.payload_len; ++i) {
+        uint8_t b = payload[i];
+        hex_out[i * 2u] = kHexDigits[b >> 4];
+        hex_out[i * 2u + 1u] = kHexDigits[b & 0x0Fu];
+    }
+    hex_out[hex_len] = '\0';
+    int32_t store_rc = pacs_store_fetched_str_n(hex_out, hex_len);
+    free(hex_out);
+    free(payload);
+    if (store_rc != SALUS_PACS_OK) return store_rc;
+    return (int32_t)rep.payload_len;
+}
+
+/* --- CL-68: Deterministic non-contracted IEEE-754 CPU measurement kernels --- */
+
+#pragma STDC FP_CONTRACT OFF
+
+int32_t salus_rt_pacs_det_roi_mean_hu(const char* le16_hex, int32_t signed_rep,
+                                      double slope, double intercept) {
+    if (!le16_hex || (signed_rep != 0 && signed_rep != 1) ||
+        !isfinite(slope) || !isfinite(intercept)) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    size_t hlen = strlen(le16_hex);
+    if (hlen < 4u || (hlen % 4u) != 0u || hlen > (4u * 1024u * 1024u)) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    size_t n = hlen / 4u;
+    volatile double acc = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        int b0h = hex_val((unsigned char)le16_hex[i * 4u]);
+        int b0l = hex_val((unsigned char)le16_hex[i * 4u + 1u]);
+        int b1h = hex_val((unsigned char)le16_hex[i * 4u + 2u]);
+        int b1l = hex_val((unsigned char)le16_hex[i * 4u + 3u]);
+        if (b0h < 0 || b0l < 0 || b1h < 0 || b1l < 0) return SALUS_PACS_ERR_INVALID;
+        uint16_t raw_u16 = (uint16_t)(((uint16_t)((b0h << 4) | b0l)) |
+                                      ((uint16_t)((b1h << 4) | b1l) << 8));
+        double sample = signed_rep ? (double)((int16_t)raw_u16) : (double)raw_u16;
+        volatile double prod = sample * slope;
+        volatile double hu = prod + intercept;
+        volatile double next_acc = acc + hu;
+        acc = next_acc;
+    }
+    volatile double mean = acc / (double)n;
+    double result = mean;
+    if (!isfinite(result)) return SALUS_PACS_ERR_INVALID;
+    SalusPacsTlsState* st = get_pacs_tls_state(1);
+    if (!st) return SALUS_PACS_ERR_IO;
+    st->last_f64 = result;
+    return SALUS_PACS_OK;
+}
+
+int32_t salus_rt_pacs_det_distance3_mm(double ax, double ay, double az,
+                                       double bx, double by, double bz) {
+    if (!isfinite(ax) || !isfinite(ay) || !isfinite(az) ||
+        !isfinite(bx) || !isfinite(by) || !isfinite(bz)) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    volatile double dx = bx - ax;
+    volatile double dy = by - ay;
+    volatile double dz = bz - az;
+    volatile double sx = dx * dx;
+    volatile double sy = dy * dy;
+    volatile double sz = dz * dz;
+    volatile double sxy = sx + sy;
+    volatile double sum = sxy + sz;
+    double dist = sqrt((double)sum);
+    if (!isfinite(dist)) return SALUS_PACS_ERR_INVALID;
+    SalusPacsTlsState* st = get_pacs_tls_state(1);
+    if (!st) return SALUS_PACS_ERR_IO;
+    st->last_f64 = dist;
+    return SALUS_PACS_OK;
+}

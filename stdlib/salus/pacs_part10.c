@@ -23,7 +23,7 @@ static void pacs_tls_key_init(void) {
     }
 }
 
-static SalusPacsTlsState* get_pacs_tls_state(int create) {
+SALUS_PACS_INTERNAL SalusPacsTlsState* get_pacs_tls_state(int create) {
     (void)pthread_once(&g_pacs_tls_once, pacs_tls_key_init);
     if (!g_pacs_tls_ready) return NULL;
     SalusPacsTlsState* st = (SalusPacsTlsState*)pthread_getspecific(g_pacs_tls_key);
@@ -56,7 +56,7 @@ static const char* pacs_copy_thread_local(const char* src) {
     return pacs_copy_thread_local_n(src, strlen(src));
 }
 
-static int32_t pacs_store_fetched_str_n(const char* src, size_t len) {
+SALUS_PACS_INTERNAL int32_t pacs_store_fetched_str_n(const char* src, size_t len) {
     SalusPacsTlsState* st = get_pacs_tls_state(1);
     if (!st) return SALUS_PACS_ERR_IO;
     free(st->fetched_str);
@@ -1865,7 +1865,7 @@ SALUS_PACS_INTERNAL int parse_dataset_span(SpanReader* r, int explicit_vr, int d
     return stop_at_item_delim ? SALUS_PACS_ERR_BAD_DICM : SALUS_PACS_OK;
 }
 
-static int32_t parse_part10_bytes(const uint8_t* raw, size_t raw_len, int strict_sorted) {
+SALUS_PACS_INTERNAL int32_t parse_part10_bytes(const uint8_t* raw, size_t raw_len, int strict_sorted) {
     if (!raw || raw_len < 132u || memcmp(raw + 128, "DICM", 4) != 0) {
         return SALUS_PACS_ERR_BAD_DICM;
     }

@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-57",
+  "status": "tested",
+  "scope": "prototype-dicom-deid-research-export: salus.clinical.deid_export accepts only private-field PseudonymizedDataset or AnonymizedDataset at research export entrypoints (raw datasets rejected with E_TYPE), fails closed on absent/empty/YES (0028,0301) Burned In Annotation, requires explicit PixelReviewTicket for US/SC/OT/XC modalities, and writes (0012,0062)=YES and (0028,0303)=MODIFIED on Part 10 export (legal anonymization and pixel OCR outside type scope)",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/test_claims.py",
+    "tests/prototype/test_stdlib_medical_modules.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

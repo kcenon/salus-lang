@@ -1,0 +1,291 @@
+#![safety_class(B)]
+module salus.clinical.mini_pacs;
+
+import salus.db;
+import salus.dicom;
+import salus.fs;
+import salus.strings;
+
+/// Structured error for mini PACS Archive/Index operations (`CL-74`).
+export struct MiniPacsError {
+    export code: str;
+    export detail: str;
+}
+
+/// Recovery report produced when opening and reconciling the mini PACS archive against its SQLite WAL index (`CL-74`).
+export struct RecoverySummary {
+    export scanned_files: i32;
+    export recovered_entries: i32;
+    export already_indexed: i32;
+}
+
+/// Original-first mini PACS Archive + SQLite WAL Index (`CL-74`).
+/// Originals are durably stored as Part 10 `.dcm` files in `archive_dir` before updating SQLite WAL;
+/// startup reconciliation recovers any archived original missing from the SQLite index without duplicates.
+export struct MiniPacs {
+    archive_dir: str;
+    dbh: db::DbHandle;
+    recovery: RecoverySummary;
+
+    #[req("REQ-CL74-MINIPACS")]
+    export fn recovery_summary(&self) -> RecoverySummary {
+        RecoverySummary {
+            scanned_files: self.recovery.scanned_files,
+            recovered_entries: self.recovery.recovered_entries,
+            already_indexed: self.recovery.already_indexed,
+        }
+    }
+
+    /// Stores a DICOM dataset original-first: writes `<archive_dir>/<sop_uid>.dcm` BEFORE indexing into SQLite WAL.
+    /// When `simulate_crash_before_index` is true, returns after durable original write without updating the index,
+    /// allowing crash-recovery verification upon restart (`CL-74`).
+    #[req("REQ-CL74-MINIPACS")]
+    export fn store_part10(
+        &mut self,
+        ds: &dicom::DicomDataset,
+        now_ms: i64,
+        simulate_crash_before_index: bool,
+    ) -> Result<str, MiniPacsError> {
+        let sop_uid = strings::trim(ds.get_raw("00080018"));
+        let study_uid = strings::trim(ds.get_raw("0020000D"));
+        let series_uid = strings::trim(ds.get_raw("0020000E"));
+        let modality = strings::trim(ds.get_raw("00080060"));
+        if text::byte_len(sop_uid) == 0 || text::byte_len(study_uid) == 0 {
+            return Err(MiniPacsError {
+                code: "E_MISSING_UID",
+                detail: "SOPInstanceUID and StudyInstanceUID are required",
+            });
+        }
+        let dst_path = fs::path_join(self.archive_dir, f"{sop_uid}.dcm");
+        if !fs::exists(dst_path) {
+            if ds.write(dst_path).is_err() {
+                return Err(MiniPacsError {
+                    code: "E_ARCHIVE_WRITE",
+                    detail: "failed to write Part 10 original to archive_dir",
+                });
+            }
+        }
+        if simulate_crash_before_index {
+            return Ok("CRASH_BEFORE_INDEX");
+        }
+        let inserted = index_sop_idempotent(&mut self.dbh, sop_uid, study_uid, series_uid, modality, dst_path, now_ms)?;
+        if inserted {
+            return Ok("STORED_AND_INDEXED");
+        }
+        Ok("ALREADY_INDEXED")
+    }
+
+    /// Queries indexed SOP Instance UIDs for `study_uid` (C-FIND study-level index view),
+    /// returning a deterministic lexicographically sorted list with zero duplicates (`CL-74`).
+    #[req("REQ-CL74-MINIPACS")]
+    export fn c_find_by_study(&self, study_uid: str) -> Vec<str> {
+        let cnt_str = self.dbh.get(f"idx:study:{study_uid}:count").unwrap_or("0");
+        let cnt = strings::parse_i32(cnt_str).unwrap_or(0);
+        var out = Vec::<str>::new();
+        var i: i32 = 0;
+        while i < cnt {
+            match self.dbh.get(f"idx:study:{study_uid}:item:{i}") {
+                Some(uid) => {
+                    if text::byte_len(uid) > 0 {
+                        out.push(uid);
+                    }
+                },
+                None => {},
+            }
+            i += 1;
+        }
+        sort_strings_asc(&mut out);
+        out
+    }
+
+    /// Looks up the indexed metadata record for a specific SOP Instance UID (`CL-74`).
+    #[req("REQ-CL74-MINIPACS")]
+    export fn c_find_sop(&self, sop_uid: str) -> str? {
+        self.dbh.get(f"idx:sop:{sop_uid}")
+    }
+
+    /// Returns total unique SOP Instance UIDs present in the SQLite WAL index (`CL-74`).
+    #[req("REQ-CL74-MINIPACS")]
+    export fn total_indexed(&self) -> i32 {
+        let s = self.dbh.get("idx:total").unwrap_or("0");
+        strings::parse_i32(s).unwrap_or(0)
+    }
+}
+
+fn ends_with_dcm(name: str) -> bool {
+    let n = text::byte_len(name);
+    if n < 5 {
+        return false;
+    }
+    text::byte_at(name, n - 4) == 46 &&
+    text::byte_at(name, n - 3) == 100 &&
+    text::byte_at(name, n - 2) == 99 &&
+    text::byte_at(name, n - 1) == 109
+}
+
+fn split_nonempty_lines(raw: str) -> Vec<str> {
+    var out = Vec::<str>::new();
+    let n = text::byte_len(raw);
+    var start: i32 = 0;
+    var i: i32 = 0;
+    while i <= n {
+        let at_end = i == n;
+        let is_nl = if at_end { true } else { text::byte_at(raw, i) == 10 };
+        if is_nl {
+            var end = i;
+            if end > start && text::byte_at(raw, end - 1) == 13 {
+                end -= 1;
+            }
+            if end > start {
+                let piece = text::slice(raw, start, end);
+                if text::byte_len(piece) > 0 {
+                    out.push(piece);
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn str_lt(a: str, b: str) -> bool {
+    let na = text::byte_len(a);
+    let nb = text::byte_len(b);
+    let lim = if na < nb { na } else { nb };
+    var k: i32 = 0;
+    while k < lim {
+        let ba = text::byte_at(a, k);
+        let bb = text::byte_at(b, k);
+        if ba != bb {
+            return ba < bb;
+        }
+        k += 1;
+    }
+    na < nb
+}
+
+fn sort_strings_asc(items: &mut Vec<str>) {
+    let n = items.len();
+    var i: i32 = 0;
+    while i < n {
+        var j: i32 = i + 1;
+        while j < n {
+            if str_lt(items[j], items[i]) {
+                let tmp = items[i];
+                items[i] = items[j];
+                items[j] = tmp;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+fn index_sop_idempotent(
+    dbh: &mut db::DbHandle,
+    sop_uid: str,
+    study_uid: str,
+    series_uid: str,
+    modality: str,
+    file_path: str,
+    now_ms: i64,
+) -> Result<bool, MiniPacsError> {
+    match dbh.get(f"idx:sop:{sop_uid}") {
+        Some(_) => return Ok(false),
+        None => {},
+    }
+    let study_cnt_key = f"idx:study:{study_uid}:count";
+    let prev_study_cnt = strings::parse_i32(dbh.get(study_cnt_key).unwrap_or("0")).unwrap_or(0);
+    let prev_total = strings::parse_i32(dbh.get("idx:total").unwrap_or("0")).unwrap_or(0);
+
+    if dbh.begin().is_err() {
+        return Err(MiniPacsError { code: "E_DB_BEGIN", detail: "failed to begin WAL transaction" });
+    }
+    let rec = f"{study_uid}|{series_uid}|{modality}|{file_path}";
+    if dbh.put(f"idx:sop:{sop_uid}", rec, now_ms).is_err() {
+        let _ = dbh.rollback();
+        return Err(MiniPacsError { code: "E_DB_PUT", detail: "failed to index sop record" });
+    }
+    if dbh.put(f"idx:study:{study_uid}:item:{prev_study_cnt}", sop_uid, now_ms).is_err() {
+        let _ = dbh.rollback();
+        return Err(MiniPacsError { code: "E_DB_PUT", detail: "failed to index study item" });
+    }
+    if dbh.put(study_cnt_key, f"{prev_study_cnt + 1}", now_ms).is_err() {
+        let _ = dbh.rollback();
+        return Err(MiniPacsError { code: "E_DB_PUT", detail: "failed to update study count" });
+    }
+    if dbh.put("idx:total", f"{prev_total + 1}", now_ms).is_err() {
+        let _ = dbh.rollback();
+        return Err(MiniPacsError { code: "E_DB_PUT", detail: "failed to update total count" });
+    }
+    if dbh.commit().is_err() {
+        let _ = dbh.rollback();
+        return Err(MiniPacsError { code: "E_DB_COMMIT", detail: "failed to commit WAL transaction" });
+    }
+    Ok(true)
+}
+
+/// Opens the mini PACS archive and exclusive SQLite WAL index, then reconciles all `.dcm` originals
+/// in `archive_dir` into the index idempotently with zero omissions and zero duplicates (`CL-74`).
+#[req("REQ-CL74-MINIPACS")]
+export fn open_and_recover(archive_dir: str, db_path: str, now_ms: i64) -> Result<MiniPacs, MiniPacsError> {
+    let _ = fs::mkdir_all(archive_dir);
+    var dbh = match db::open_wal_exclusive_raii(db_path) {
+        Ok(h) => h,
+        Err(e) => {
+            if e.code == db::err_locked() {
+                return Err(MiniPacsError {
+                    code: "E_DB_LOCKED",
+                    detail: "another mini PACS instance holds the exclusive WAL lock",
+                });
+            }
+            return Err(MiniPacsError {
+                code: "E_DB_OPEN",
+                detail: "failed to open SQLite WAL index",
+            });
+        },
+    };
+    let entries = split_nonempty_lines(fs::list_dir(archive_dir));
+    var scanned: i32 = 0;
+    var recovered: i32 = 0;
+    var already: i32 = 0;
+    var i: i32 = 0;
+    let n = entries.len();
+    while i < n {
+        let name = entries[i];
+        if ends_with_dcm(name) {
+            scanned += 1;
+            let full = fs::path_join(archive_dir, name);
+            match dicom::open_part10(full) {
+                Ok(ds) => {
+                    let sop_uid = strings::trim(ds.get_raw("00080018"));
+                    let study_uid = strings::trim(ds.get_raw("0020000D"));
+                    let series_uid = strings::trim(ds.get_raw("0020000E"));
+                    let modality = strings::trim(ds.get_raw("00080060"));
+                    if text::byte_len(sop_uid) > 0 && text::byte_len(study_uid) > 0 {
+                        let inserted = index_sop_idempotent(
+                            &mut dbh, sop_uid, study_uid, series_uid, modality, full, now_ms,
+                        )?;
+                        if inserted {
+                            recovered += 1;
+                        } else {
+                            already += 1;
+                        }
+                    }
+                },
+                Err(_) => {},
+            }
+        }
+        i += 1;
+    }
+    Ok(MiniPacs {
+        archive_dir: archive_dir,
+        dbh: dbh,
+        recovery: RecoverySummary {
+            scanned_files: scanned,
+            recovered_entries: recovered,
+            already_indexed: already,
+        },
+    })
+}

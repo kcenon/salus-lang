@@ -1,0 +1,10 @@
+// claim: CL-33
+// rule: Passing GPU/screen display pixel type Displayed as input to diagnostic measurement APIs fails to compile with E_TYPE.
+module cl33.reject;
+
+import salus.clinical.measure;
+
+fn main() {
+    let px = measure::render_window_level_pixel(40.0, 40.0, 400.0);
+    let _ = measure::sample_hu(&px, 0, 0, 0); // reject: E_TYPE
+}

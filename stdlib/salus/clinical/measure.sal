@@ -1,0 +1,153 @@
+#![safety_class(B)]
+module salus.clinical.measure;
+
+import salus.clinical.volume;
+
+/// GPU / screen display pixel type produced by window-level tone mapping (`CL-33`).
+/// Private field prevents forging and keeps `Displayed` strictly incompatible with diagnostic `Volume3D` measurement APIs.
+export struct Displayed {
+    gray_u8: i32;
+
+    #[req("REQ-CL33-MEASURE")]
+    export fn luminance_u8(&self) -> i32 {
+        self.gray_u8
+    }
+}
+
+/// Rendered 2D display frame composed exclusively of display-only `Displayed` pixels (`CL-33`).
+export struct DisplayedFrame {
+    width: i32;
+    height: i32;
+    window_center: f64;
+    window_width: f64;
+    pixels: Vec<Displayed>;
+
+    #[req("REQ-CL33-MEASURE")]
+    export fn pixel_count(&self) -> i32 {
+        self.pixels.len()
+    }
+
+    #[req("REQ-CL33-MEASURE")]
+    export fn pixel_at(&self, r: i32, c: i32) -> Displayed? {
+        if r < 0 || r >= self.height || c < 0 || c >= self.width {
+            return None;
+        }
+        let idx = (r * self.width) + c;
+        let g = self.pixels[idx].gray_u8;
+        Some(Displayed { gray_u8: g })
+    }
+}
+
+/// Window-level tone mapping from calibrated HU to 8-bit screen `Displayed` pixel (`CL-33`).
+#[req("REQ-CL33-MEASURE")]
+export fn render_window_level_pixel(hu: f64, window_center: f64, window_width: f64) -> Displayed {
+    if window_width <= 0.0 || hu.is_nan() || window_center.is_nan() || window_width.is_nan() {
+        return Displayed { gray_u8: 0 };
+    }
+    let low = window_center - (window_width * 0.5);
+    let high = window_center + (window_width * 0.5);
+    if hu <= low {
+        return Displayed { gray_u8: 0 };
+    }
+    if hu >= high {
+        return Displayed { gray_u8: 255 };
+    }
+    let norm = (hu - low) / window_width;
+    let scaled = (norm * 255.0) + 0.5;
+    var g: i32 = 0;
+    var gf: f64 = 1.0;
+    while g < 255 && gf <= scaled {
+        g += 1;
+        gf = gf + 1.0;
+    }
+    Displayed { gray_u8: g }
+}
+
+/// Renders one slice of a `Volume3D` into a display-only `DisplayedFrame` (`CL-33`).
+#[req("REQ-CL33-MEASURE")]
+export fn render_slice_window_level(
+    vol: &volume::Volume3D,
+    z: i32,
+    window_center: f64,
+    window_width: f64,
+) -> Result<DisplayedFrame, volume::VolumeError> {
+    if z < 0 || z >= vol.depth {
+        return Err(volume::VolumeError { code: "E_SLICE_BOUNDS", detail: "slice index out of volume bounds" });
+    }
+    if window_width <= 0.0 {
+        return Err(volume::VolumeError { code: "E_INVALID_WINDOW", detail: "window_width must be positive" });
+    }
+    var out = Vec::<Displayed>::new();
+    var r: i32 = 0;
+    while r < vol.rows {
+        var c: i32 = 0;
+        while c < vol.cols {
+            let hu = vol.voxel_hu(z, r, c)?;
+            out.push(render_window_level_pixel(hu, window_center, window_width));
+            c += 1;
+        }
+        r += 1;
+    }
+    Ok(DisplayedFrame {
+        width: vol.cols,
+        height: vol.rows,
+        window_center: window_center,
+        window_width: window_width,
+        pixels: out,
+    })
+}
+
+/// Diagnostic single-voxel HU measurement on the deterministic CPU `Volume3D` path (`CL-33`, `CL-68`).
+/// Passing `Displayed` or `DisplayedFrame` fails statically with `E_TYPE`.
+#[req("REQ-CL33-MEASURE")]
+#[req("REQ-CL68-MEASURE")]
+export fn sample_hu(vol: &volume::Volume3D, z: i32, r: i32, c: i32) -> Result<f64, volume::VolumeError> {
+    vol.voxel_hu(z, r, c)
+}
+
+/// Deterministic sequential IEEE-754 CPU rectangular ROI mean HU over `[r0..=r1] x [c0..=c1]` (`CL-33`, `CL-68`).
+/// Passing `Displayed` or `DisplayedFrame` fails statically with `E_TYPE`.
+#[req("REQ-CL33-MEASURE")]
+#[req("REQ-CL68-MEASURE")]
+export fn roi_mean_hu(
+    vol: &volume::Volume3D,
+    z: i32,
+    r0: i32,
+    c0: i32,
+    r1: i32,
+    c1: i32,
+) -> Result<f64, volume::VolumeError> {
+    if z < 0 || z >= vol.depth || r0 < 0 || c0 < 0 || r1 < r0 || c1 < c0 || r1 >= vol.rows || c1 >= vol.cols {
+        return Err(volume::VolumeError { code: "E_ROI_BOUNDS", detail: "ROI coordinates out of volume bounds" });
+    }
+    var acc: f64 = 0.0;
+    var count: i32 = 0;
+    var r: i32 = r0;
+    while r <= r1 {
+        var c: i32 = c0;
+        while c <= c1 {
+            let hu = vol.voxel_hu(z, r, c)?;
+            acc = acc + hu;
+            count += 1;
+            c += 1;
+        }
+        r += 1;
+    }
+    Ok(acc / (count as f64))
+}
+
+/// Deterministic CPU 3D Euclidean distance in patient `Lps` coordinates (`CL-33`, `CL-68`, `CL-11`).
+/// Uses exact IEEE-754 `Point3<Lps>::distance` without FMA contraction or GPU display pixels.
+#[req("REQ-CL33-MEASURE")]
+#[req("REQ-CL68-MEASURE")]
+export fn distance_3d_mm(
+    vol: &volume::Volume3D,
+    z0: i32, r0: i32, c0: i32,
+    z1: i32, r1: i32, c1: i32,
+) -> Result<f64[mm], volume::VolumeError> {
+    let p0 = vol.voxel_to_lps_point(z0, r0, c0)?;
+    let p1 = vol.voxel_to_lps_point(z1, r1, c1)?;
+    let lps0 = Point3::<Lps>::new(p0.x * 1.0[mm], p0.y * 1.0[mm], p0.z * 1.0[mm]);
+    let lps1 = Point3::<Lps>::new(p1.x * 1.0[mm], p1.y * 1.0[mm], p1.z * 1.0[mm]);
+    Ok(lps0.distance(lps1))
+}

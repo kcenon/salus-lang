@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-75",
+  "status": "tested",
+  "scope": "prototype-sandboxed-codec-isolation: salus_rt_dicom_decode_frame_sandboxed (standalone C99 and --backend kcenon) decodes DICOM frames in a separate OS child process with closed FDs, RLIMIT_CORE=0, RLIMIT_FSIZE=0, RLIMIT_CPU=2, RLIMIT_NOFILE=2 (and Linux PR_SET_NO_NEW_PRIVS); verified separate child PID on valid frames, parent survival on injected child SIGABRT crash, denial of unauthorized filesystem open, and SIGKILL timeout recovery",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_rt_pacs_bridge_abi.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}
