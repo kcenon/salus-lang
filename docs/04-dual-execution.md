@@ -155,7 +155,7 @@ The prototype's `run --explore-schedules` performs depth-first exploration of re
 
 ### 4.4.6 REPL
 
-`salus repl [module.sal]` loads a module in the AST interpreter for function-level experimentation, retaining declared bindings, input position, and virtual clock across the session. The same command works in the VS Code integrated terminal. [REPL usage example](usage.md#testing-functions-in-the-interactive-interpreter-repl)
+`salus repl [module.sal]` loads a module in the persistent MIR VM (`--engine mir`) by default (or the frozen AST comparison interpreter with `--engine ast`) for function-level experimentation, retaining declared bindings, input position, and virtual clock across the session. The same command works in the VS Code integrated terminal. [REPL usage example](usage.md#testing-functions-in-the-interactive-interpreter-repl)
 
 | Command | Behavior |
 |---|---|

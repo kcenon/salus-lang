@@ -157,7 +157,7 @@ $ salus run gateway.sal --trace=calls,net,phi --trace-out=trace.json
 
 ### 4.4.6 REPL
 
-`salus repl [모듈.sal]`은 AST 인터프리터에서 모듈을 불러와 함수 단위로 실험합니다. 같은 세션에서 선언한 바인딩, 입력 위치와 가상 시계를 유지합니다. VS Code 통합 터미널에서도 같은 명령을 사용할 수 있습니다. [REPL 사용 예](usage.ko.md#대화형-인터프리터에서-함수-시험하기)
+`salus repl [모듈.sal]`은 기본으로 지속형 MIR VM(`--engine mir`)에서(`--engine ast` 지정 시 비교용 동결 AST 인터프리터에서) 모듈을 불러와 함수 단위로 실험합니다. 같은 세션에서 선언한 바인딩, 입력 위치와 가상 시계를 유지합니다. VS Code 통합 터미널에서도 같은 명령을 사용할 수 있습니다. [REPL 사용 예](usage.ko.md#대화형-인터프리터에서-함수-시험하기)
 
 | 명령 | 동작 |
 |---|---|

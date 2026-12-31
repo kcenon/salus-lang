@@ -248,7 +248,7 @@ salus> :quit
 | `:trace on` / `:trace off` | 태스크 스케줄 이벤트 출력 전환 |
 | `:help`, `:quit` | 도움말 표시 또는 종료 |
 
-타입이나 소유권 오류가 있는 입력은 실행하지 않습니다. 문자열과 PHI 보호 값(`Phi<T>`)의 결과는 `<masked>`로 표시됩니다. `salus repl --engine native 모듈.sal`은 함수를 네이티브 코드로 컴파일한 뒤 호출하며, `:reload`로 함수 본문을 교체할 수 있습니다. [네이티브 REPL에서 함수 본문 교체하기](../usage.ko.md#네이티브-repl에서-함수-본문-교체하기)
+기본 `salus repl`은 지속형 MIR VM(`--engine mir`)에서 실행되며, `--engine ast`를 전달하면 비교용 동결 AST 인터프리터를 사용할 수 있습니다. 타입이나 소유권 오류가 있는 입력은 실행하지 않습니다. 문자열과 PHI 보호 값(`Phi<T>`)의 결과는 `<masked>`로, `Secret<T>`는 `<secret>`으로 표시됩니다. `salus repl --engine native 모듈.sal`은 함수를 네이티브 코드로 컴파일한 뒤 호출하며, `:reload`로 함수 본문을 교체할 수 있습니다. [네이티브 REPL에서 함수 본문 교체하기](../usage.ko.md#네이티브-repl에서-함수-본문-교체하기)
 
 ## AI에게 코드를 맡길 때
 
