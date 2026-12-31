@@ -1,0 +1,17 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-10",
+  "status": "tested",
+  "scope": "salus-gateway-audit-fail-closed: salus.clinical.ops and salus.clinical.gateway block normal reveal and patient-link decisions on audit failure with PHI-free errors, preserve inbound imaging studies in quarantine with pending audit and High alert, and restrict emergency break-glass to product-enabled policy with role/reason/TTL/pending-audit controls (post-reveal tracking out of scope)",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "prototype-quality.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_gateway_product_claims.py",
+    "tests/prototype/test_stdlib_medical_modules.py",
+    "tests/acceptance/test_acceptance.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

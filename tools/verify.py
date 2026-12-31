@@ -41,7 +41,7 @@ CLANG_STAGES = (
     "lint", "cli", "diagnostics", "cli-contract", "examples", "examples-e2e", "frontend-unit", "guide-examples", "compiler-examples",
     "m1", "m1-hu-two-paths", "g2-engines", "g2-parity", "claims", "perf-guarantees", "supervisor-dev",
     "compiler-audit-allow", "phi-generic", "editor-formatter-contract", "coding-parse", "cli-sbom-provenance",
-    "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
+    "cli-evidence-coverage", "gateway-product-claims", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
     "mir-verify", "ast-freeze",
     "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "sbom-sealed-integrity", "m5-evidence", "cvd-drill",
     "qualification-kit", "g4-review-dossier",
@@ -336,6 +336,7 @@ STAGE_INPUTS = {
     ),
     "units-display-entry": (PROCESSOR, "stdlib/salus/clinical/units.sal", "tests/run/p0-units-display-entry.sal", "tests/prototype/test_units_display_entry.py"),
     "release-output-channels": (PROCESSOR, "stdlib/salus/", "tests/prototype/test_release_output_channels.py"),
+    "gateway-product-claims": (PROCESSOR, "runtime/", "stdlib/", "review/m4-gateway/", "tests/prototype/test_gateway_product_claims.py"),
     "scoped-async-borrow": (PROCESSOR, "tests/prototype/test_scoped_async_borrow.py"),
     "multiplatform-docker": (
         "Dockerfile",
@@ -583,6 +584,7 @@ CI_PROFILES = {
         "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io",
         "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib",
         "release-output-channels",
+        "gateway-product-claims",
         "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
         "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
         "build-autolink", "i64-arithmetic", "pkg-lock-imports",
@@ -900,6 +902,14 @@ CASES = (
     Case("net-bounded-timeouts", "tests/run/p0-net-bounded-timeouts.sal",
          check=(0, "", None), run=(0, "", None)),
     Case("idempotent-archive", "tests/run/p0-idempotent-archive.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("audit-fail-closed", "tests/run/p0-audit-fail-closed.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("journal-restart", "tests/run/p0-journal-restart.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("correction-task-lock", "tests/run/p0-correction-task-lock.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("archive-coercion", "tests/run/p0-archive-coercion.sal",
          check=(0, "", None), run=(0, "", None)),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
@@ -1365,6 +1375,7 @@ def full_stages(binary):
     yield "cli-evidence-coverage", "unittest", py + ["tests/prototype/test_cli_evidence_coverage.py"], None
     yield "units-display-entry", "unittest", py + ["tests/prototype/test_units_display_entry.py"], None
     yield "release-output-channels", "unittest", py + ["tests/prototype/test_release_output_channels.py", str(binary)], None
+    yield "gateway-product-claims", "unittest", py + ["tests/prototype/test_gateway_product_claims.py"], binary
     yield "scoped-async-borrow", "unittest", py + ["tests/prototype/test_scoped_async_borrow.py"], None
     yield "multiplatform-docker", "unittest", py + ["tests/prototype/test_multiplatform_docker.py"], None
     yield "devcontainer-contract", "unittest", py + ["tests/prototype/test_devcontainer_contract.py"], None

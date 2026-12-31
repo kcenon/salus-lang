@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-78",
+  "status": "tested",
+  "scope": "salus-gateway-archive-coercion: salus.clinical.gateway first-write main archive coercion updates Part 10 (0010,0020)/(0010,0010)/(0008,0050), preserves originals in (0400,0561) Original Attributes Sequence, verifies idempotency by post-coercion SHA-256 hash, blocks overwrites on conflict and re-coercion of already-archived objects, and routes undefined coercion policies to wiped review export (verified natively and via HZ-P0-23 acceptance scenarios)",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "prototype-quality.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_gateway_product_claims.py",
+    "tests/acceptance/test_acceptance.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

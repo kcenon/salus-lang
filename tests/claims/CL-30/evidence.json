@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-30",
+  "status": "tested",
+  "scope": "salus-gateway-order-and-correction-lock: salus.clinical.gateway and salus.clinical.hazard_models enforce pre-initiation order/patient version checks (ORC-1 XO/CA/DC, ADT A08 hold, ADT A40 survivor-only auto-rematch), additive possible reflection records, open correction-task initiation locking, and order-expiry/reflection-purge blocking across native gateway tests, M4-S01..M4-S08 differential parity, and HZ-P0-22 acceptance scenarios",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "prototype-quality.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_gateway_product_claims.py",
+    "tests/acceptance/test_acceptance.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

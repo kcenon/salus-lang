@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-26",
+  "status": "tested",
+  "scope": "salus-clinical-alert-phi-barrier: salus.clinical.alert sinks, surrogate study keys, and grouping keys statically reject Phi values with E_PHI across check, AST, MIR, Native, and release builds",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/test_claims.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

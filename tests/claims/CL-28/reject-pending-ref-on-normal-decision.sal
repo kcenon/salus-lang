@@ -1,0 +1,26 @@
+// claim: CL-28
+// rule: Audit-outage PendingDecisionRef has a distinct type from DecisionRef and cannot be passed to normal apply_decision (05 5.8).
+module claims.cl28.reject_pending_ref_on_normal_decision;
+
+import salus.audit;
+import salus.workflow;
+
+fn main() {
+    let job = workflow::GatewayJob {
+        job_id: "J-28",
+        study_uid: "1.2.28",
+        patient_id: PatientId::new("PAT-OLD"),
+        order_version: 1,
+        job_version: 1,
+        state: workflow::GatewayState::Quarantined,
+        redecide_flagged: false,
+        has_initiation_marker: false,
+    };
+    let pref = match audit::decide_emergency(
+        "er-1", "D-EM-1", "J-28", 1, PatientId::new("PAT-NEW"), 1, "trauma outage", 1000
+    ) {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let _ = audit::apply_decision(job, pref, workflow::GatewayState::Linked); // reject: E_TYPE
+}

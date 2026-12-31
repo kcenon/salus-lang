@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-28",
+  "status": "tested",
+  "scope": "salus-gateway-decision-ref-and-audit-gate: salus.audit linear DecisionRef vs distinct PendingDecisionRef rejects audit-outage tokens on normal apply_decision with E_TYPE, enforces job_version/order_version matching, and salus.clinical.gateway enforces open correction-task locking across MIR, Native, and release builds",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/test_claims.py",
+    "tests/prototype/test_gateway_product_claims.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

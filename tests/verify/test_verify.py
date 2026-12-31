@@ -141,7 +141,7 @@ class VerificationCLI(unittest.TestCase):
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "optional-chain", "channel-ready",
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
                     "local-modules", "hl7-required-fields-ack", "order-version-effects", "hl7-lenient-profile",
-                    "units-display-entry", "net-bounded-timeouts", "idempotent-archive", "literal-range", "div-zero", "overflow-add",
+                    "units-display-entry", "net-bounded-timeouts", "idempotent-archive", "audit-fail-closed", "journal-restart", "correction-task-lock", "archive-coercion", "literal-range", "div-zero", "overflow-add",
                     "unit", "unit-alias", "forbidden-unit", "range-boundaries", "range-constant", "f32-range-boundaries", "f32-range-constant", "integer-unit-loss", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed",
                     "explicit-discard", "unused-result", "unused-owned-future", "unused-async-call", "nan-min-max"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
@@ -161,16 +161,24 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(rows["HZ-P0-12"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-14"]["cases"], ["units-display-entry"])
         self.assertEqual(rows["HZ-P0-14"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-15"]["cases"], ["audit-fail-closed"])
+        self.assertEqual(rows["HZ-P0-15"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-16"]["cases"], ["net-bounded-timeouts"])
         self.assertEqual(rows["HZ-P0-16"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-17"]["cases"], ["hl7-required-fields-ack"])
         self.assertEqual(rows["HZ-P0-17"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-18"]["cases"], ["journal-restart"])
+        self.assertEqual(rows["HZ-P0-18"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-19"]["cases"], ["order-version-effects"])
         self.assertEqual(rows["HZ-P0-19"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-20"]["cases"], ["hl7-lenient-profile"])
         self.assertEqual(rows["HZ-P0-20"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-21"]["cases"], ["idempotent-archive"])
         self.assertEqual(rows["HZ-P0-21"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-22"]["cases"], ["correction-task-lock"])
+        self.assertEqual(rows["HZ-P0-22"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-23"]["cases"], ["archive-coercion"])
+        self.assertEqual(rows["HZ-P0-23"]["planned_fixtures"], [])
         self.assertTrue(all(row["status"] == ("passed" if row["cases"] else "design_only") for row in rows.values()))
         fixtures = {path for row in rows.values() for path in row["fixtures"]}
         self.assertEqual({item["path"] for item in result["hazard_syntax"]["items"]}, fixtures)
@@ -290,11 +298,15 @@ class VerificationCLI(unittest.TestCase):
         for case in rep_unit["cases"]:
             self.assertLessEqual({"check", "run", "mir", "native"}, {o["phase"] for o in case["observations"]})
         for hid, cid in (("HZ-P0-14", "units-display-entry"),
+                         ("HZ-P0-15", "audit-fail-closed"),
                          ("HZ-P0-16", "net-bounded-timeouts"),
                          ("HZ-P0-17", "hl7-required-fields-ack"),
+                         ("HZ-P0-18", "journal-restart"),
                          ("HZ-P0-19", "order-version-effects"),
                          ("HZ-P0-20", "hl7-lenient-profile"),
-                         ("HZ-P0-21", "idempotent-archive")):
+                         ("HZ-P0-21", "idempotent-archive"),
+                         ("HZ-P0-22", "correction-task-lock"),
+                         ("HZ-P0-23", "archive-coercion")):
             rep = self.report("--hazard", hid)
             row, = rep["hazards"]
             self.assertEqual((row["id"], row["status"]), (hid, "passed"))
@@ -564,7 +576,7 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_editor_formatter_contract.py", "tests/prototype/test_cli_extern_bindgen.py",
                      "tests/prototype/test_coding_parse.py", "tests/prototype/test_cli_sbom_provenance.py",
                      "tests/prototype/test_cli_seal_diagnostics.py", "tests/prototype/test_cli_evidence_coverage.py",
-                     "tests/prototype/test_units_display_entry.py", "tests/prototype/test_release_output_channels.py", "tests/prototype/test_scoped_async_borrow.py",
+                     "tests/prototype/test_units_display_entry.py", "tests/prototype/test_release_output_channels.py", "tests/prototype/test_gateway_product_claims.py", "tests/prototype/test_scoped_async_borrow.py",
                      "tests/prototype/test_multiplatform_docker.py", "tests/prototype/test_devcontainer_contract.py",
                      "tests/prototype/test_cli_cross_target.py", "tests/prototype/test_semantic_units.py",
                      "tests/prototype/test_release_security.py", "tests/prototype/test_mir_verify.py", "tests/prototype/test_ast_freeze.py",
@@ -656,7 +668,7 @@ class VerificationCLI(unittest.TestCase):
             "m2", "g2-audit", "g2-prototype", "g2-engines", "g2-parity", "claims", "claims-evidence", "perf-guarantees",
             "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class",
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
-            "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "release-output-channels", "scoped-async-borrow",
+            "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "release-output-channels", "gateway-product-claims", "scoped-async-borrow",
             "multiplatform-docker", "devcontainer-contract",
             "cli-cross-target", "semantic-units", "release-security", "mir-verify", "ast-freeze", "native-runtime", "native-lifecycle-asan",
             "g2-linux-evidence-contract", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract",
@@ -820,7 +832,7 @@ class VerificationCLI(unittest.TestCase):
             "m2", "g2-audit", "g2-prototype", "g2-engines", "g2-parity", "claims", "claims-evidence", "perf-guarantees",
             "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class",
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
-            "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "release-output-channels", "scoped-async-borrow",
+            "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "release-output-channels", "gateway-product-claims", "scoped-async-borrow",
             "multiplatform-docker", "devcontainer-contract",
             "cli-cross-target", "semantic-units", "release-security", "mir-verify", "ast-freeze", "native-runtime", "native-lifecycle-asan",
             "g2-linux-evidence-contract", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract",
