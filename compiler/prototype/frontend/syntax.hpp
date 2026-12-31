@@ -766,6 +766,8 @@ struct RunOptions {
     WorkerPriorities worker_priorities{}; // 비어 있으면 원래의 공유 디스패치 큐를 선택한다.
     bool debug_show_strings = false;      // MIR 디버거에서 PHI가 아닌 str/String 표시를 허용한다.
     std::string debug_show_strings_reason; // --show-strings 감사 사유(CL-46).
+    bool precise = false;                 // MIR 정밀 모드(CL-16/CL-25/CL-48): UB 검출, 동적 PHI 추적, 시간 여행 디버깅.
+    std::shared_ptr<void> precise_timeline; // mir::debug --precise 세션이 리와인드 간 공유하는 PrecisionTimeline.
 };
 
 inline bool select_schedule(std::string_view order, RunOptions& options) {

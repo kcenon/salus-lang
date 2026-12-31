@@ -1538,14 +1538,14 @@ void collect_param_ranges(const detail::Signature& sig, Function& fn) {
     }
 }
 
-Module lower(const salus::Program& program, bool debug, std::optional<char> safety_class) {
+Module lower(const salus::Program& program, bool debug, std::optional<char> safety_class, bool allow_precise_io) {
     return lower(program, detail::analyze(program, true, nullptr, nullptr, nullptr, safety_class),
-                 debug, false, safety_class);
+                 debug, false, safety_class, allow_precise_io);
 }
 
 // 호출 명령과 소멸자에서 쓸 함수 인덱스를 먼저 정한다. 개별 본문을 변환할 때 아직 변환되지 않은 함수도 가리킬 수 있다.
 Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug, bool retain_destructors,
-             std::optional<char> safety_class) {
+             std::optional<char> safety_class, bool allow_precise_io) {
     Module module;
     FunctionIds ids;
     std::vector<const salus::Function*> declarations;
@@ -1586,7 +1586,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     }
     module.live_io = analysis.live_io;
     module.effectful_functions = analysis.effectful_functions;
-    if (debug && module.live_io)
+    if (debug && module.live_io && !allow_precise_io)
         throw Diagnostic{analysis.main ? analysis.main->pos : Position{}, "E_RUNTIME",
                          "binary I/O is unavailable in debugging (salus debug runs pure Salus under MIR replay; "
                          "use runMode: \"native\" with noDebug: true, `salus run --engine native`, or `salus build` "

@@ -20,6 +20,7 @@ on:
       - "tests/unit/**"
       - "tests/prototype/test_ast_freeze.py"
       - "tests/prototype/test_phase4_tcb_coverage.py"
+      - "tests/prototype/test_mir_precision_mode.py"
       - "tests/prototype/shim_sanitizer_harness.c"
       - "tests/prototype/shim_cov_*.inc"
       - "tests/fuzz/differential/**"
@@ -72,7 +73,7 @@ jobs:
           mkdir -p /tmp/salus-cov
           python3 -IB tools/coverage.py \
             --with-shims \
-            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,pkg-lock-imports,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics,cli-lint-safety-class,cli-extern-bindgen,declarative-sal-runner,scoped-async-borrow,local-disjoint-borrows,mut-borrow-params,nll-cross-feature,ref-returns,build-autolink,filesystem-io,process-env-time-io,ergonomics-text-dx,general-net-and-stdlib,map-and-json,stdlib-crypto-and-doc,phase2c-box-vec-ptr-json,phase3-secret-phi-dogfooding,cli-record-resume,stdlib-tui,phase4-tcb-coverage \
+            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,pkg-lock-imports,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics,cli-lint-safety-class,cli-extern-bindgen,declarative-sal-runner,scoped-async-borrow,local-disjoint-borrows,mut-borrow-params,nll-cross-feature,ref-returns,build-autolink,filesystem-io,process-env-time-io,ergonomics-text-dx,general-net-and-stdlib,map-and-json,stdlib-crypto-and-doc,phase2c-box-vec-ptr-json,phase3-secret-phi-dogfooding,cli-record-resume,stdlib-tui,phase4-tcb-coverage,mir-precision-mode \
             --jobs "$(nproc)" \
             --json /tmp/salus-cov/coverage-default.json \
             | tee /tmp/salus-cov/coverage-report.txt
@@ -97,6 +98,7 @@ jobs:
             --min-file-line cpu_job_pool.cpp=75 \
             --min-file-line mir_breakpoints.cpp=75 \
             --min-file-line mir_debug.cpp=75 \
+            --min-file-line mir_precision.cpp=75 \
             --min-file-line lsp_index.cpp=75 \
             --min-file-line repl.cpp=75 \
             --min-file-line obs_redaction.c=75 \
@@ -113,6 +115,7 @@ jobs:
             --min-file-branch cpu_job_pool.cpp=60 \
             --min-file-branch mir_breakpoints.cpp=60 \
             --min-file-branch mir_debug.cpp=60 \
+            --min-file-branch mir_precision.cpp=60 \
             --min-file-branch lsp_index.cpp=60 \
             --min-file-branch repl.cpp=60 \
             --min-file-branch obs_redaction.c=60 \
