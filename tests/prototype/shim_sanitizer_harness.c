@@ -750,6 +750,9 @@ static int test_db_multithread_tls(const char* dir) {
     return 0;
 }
 
+#include "shim_cov_obs_extra.inc"
+#include "shim_cov_net_extra.inc"
+
 int main(int argc, char** argv) {
     const char* dir = (argc > 1 && argv[1][0] != '\0') ? argv[1] : "/tmp";
     if (test_framing() != 0) return 1;
@@ -758,6 +761,8 @@ int main(int argc, char** argv) {
     if (test_sqlite(dir) != 0) return 4;
     if (test_tls_http_guards() != 0) return 5;
     if (test_db_multithread_tls(dir) != 0) return 6;
+    if (test_obs_redaction_matrix(dir) != 0) return 7;
+    if (test_tls_http_live(dir) != 0) return 8;
     printf("shim_sanitizer_harness: all 5 shims OK under ASan/UBSan\n");
     return 0;
 }
