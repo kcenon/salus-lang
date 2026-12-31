@@ -270,14 +270,16 @@ Index Lowerer::vector_quantifier(const Expr& e, Scope& scope, const detail::Expr
 }
 
 void Lowerer::finish_return(Position pos, Index value) {
-    std::vector<Index> params;
-    for (Index i : fn_.owners) {
-        if (i >= fn_.parameters) break;
-        params.push_back(i);
-    }
-    if (!params.empty()) {
-        std::reverse(params.begin(), params.end());
-        append(Op::Drop, pos, none, std::move(params));
+    if (!persist_repl_bindings_) {
+        std::vector<Index> params;
+        for (Index i : fn_.owners) {
+            if (i >= fn_.parameters) break;
+            params.push_back(i);
+        }
+        if (!params.empty()) {
+            std::reverse(params.begin(), params.end());
+            append(Op::Drop, pos, none, std::move(params));
+        }
     }
     append(Op::Return, pos, none, operand(value));
 }
@@ -340,7 +342,10 @@ Index Lowerer::statements(
         case Statement::Kind::Let: {
             append(Op::Bind, st.pos, local, {v});
             scope.locals.emplace(st.name, local);
-            if (&st == repl_root_) repl_binding_outputs_->push_back(local);
+            if (&st == repl_root_ && repl_binding_outputs_) {
+                if (persist_repl_bindings_) std::erase(active_, local);
+                repl_binding_outputs_->push_back(local);
+            }
             bind(st.name, local, analysis_.locals.at(&st));
             break;
         }
@@ -569,6 +574,12 @@ void Lowerer::pattern_let(const Statement& st, Scope& scope) {
     }
     active_.resize(temps);
     publish_bindings(st.patterns.front(), slots, scope);
+    if (&st == repl_root_ && repl_binding_outputs_) {
+        for (Index s : slots) {
+            if (persist_repl_bindings_) std::erase(active_, s);
+            repl_binding_outputs_->push_back(s);
+        }
+    }
 }
 
 Index Lowerer::match(const Expr& e, Scope& scope, Type type, bool borrowed_result) {

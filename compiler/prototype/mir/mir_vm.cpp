@@ -117,6 +117,39 @@ void Machine::debug_panic(const char* kind, Position pos) { panic(kind, pos); }
 
 void Machine::drop_entry_value(Value v) { drop_value(std::move(v)); }
 
+void Machine::drop_session_bindings(std::vector<Value>& values) {
+    cleanup(values.size(), [&](std::size_t idx) {
+        const std::size_t rev = values.size() - 1 - idx;
+        drop_value(std::exchange(values[rev], Value{}));
+    });
+    values.clear();
+}
+
+void Machine::capture_repl_outputs(Frame& frame) {
+    if (!repl_outputs_) return;
+    const auto& out_slots = frame.image->repl_binding_outputs;
+    repl_outputs_->clear();
+    repl_outputs_->reserve(out_slots.size());
+    if (repl_cell_ref_targets_) {
+        repl_cell_ref_targets_->assign(out_slots.size(), std::nullopt);
+        for (std::size_t i = 0; i < out_slots.size(); ++i) {
+            const Index sidx = out_slots[i];
+            if (frame.function->slots.at(sidx) != Type::CellRef) continue;
+            if (const auto* rp = std::get_if<RawPtrValue>(&frame.slots.at(sidx)); rp && rp->cell) {
+                for (std::size_t j = 0; j < out_slots.size(); ++j) {
+                    if (rp->cell == &frame.slots.at(out_slots[j])) {
+                        (*repl_cell_ref_targets_)[i] = j;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    for (Index sidx : out_slots) {
+        repl_outputs_->push_back(std::exchange(frame.slots.at(sidx), Value{}));
+    }
+}
+
 void Machine::drain_session_channels() {
     if (!session_) return;
     for (auto& entry : session_->channels) {
@@ -1539,6 +1572,12 @@ bool Machine::run_fast(std::size_t base, bool stop_on_fallback) {
                 break;
             }
             case FastOp::ReturnSimple: {
+                if (frames_.size() == 1 && repl_outputs_ != nullptr) {
+                    frame->pc = pc;
+                    if (stop_on_fallback) return false;
+                    step();
+                    break;
+                }
                 Value ret = fi.argc ? std::move(slots[fi.a]) : Value{};
                 const Index result_slot = frame->result_slot;
                 pop_frame();
@@ -1899,8 +1938,19 @@ void Machine::display(const Module& module, std::string& text, Type type, std::s
 }
 
 void Machine::print(const Frame& frame, const Instruction& inst, const Value& value) {
+    const Type slot_type = frame.function->slots.at(inst.args.at(0));
+    if (mask_output_) {
+        if (slot_type == Type::Text || slot_type == Type::Phi || slot_type == Type::PatientId) {
+            out_ << "<masked>\n";
+            return;
+        }
+        if (slot_type == Type::Char) {
+            out_ << salus::format_char_literal(as<std::uint32_t>(value)) << '\n';
+            return;
+        }
+    }
     std::string line;
-    display(*frame.image, line, frame.function->slots.at(inst.args.at(0)), inst.text, value);
+    display(*frame.image, line, slot_type, inst.text, value);
     out_ << line << '\n';
 }
 

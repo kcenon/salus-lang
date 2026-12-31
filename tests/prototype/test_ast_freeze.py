@@ -107,7 +107,7 @@ class TestAstFreeze611(unittest.TestCase):
             self.assertEqual(res.stdout, "")
             self.assertIn("[E_AST]", res.stderr)
 
-    def test_default_repl_rejects_pre_commit_and_keeps_earlier_bindings(self) -> None:
+    def test_ast_repl_rejects_pre_commit_and_keeps_earlier_bindings(self) -> None:
         mod_src = (
             "module repl_freeze;\n"
             "struct Guard {\n"
@@ -144,7 +144,7 @@ class TestAstFreeze611(unittest.TestCase):
             mod = Path(td) / "repl_freeze.sal"
             mod.write_text(mod_src, encoding="utf-8")
 
-            res = run_salus("repl", str(mod), stdin=commands)
+            res = run_salus("repl", "--engine", "ast", str(mod), stdin=commands)
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertNotIn("must-not-print", res.stdout)
             self.assertIn("a : i32\n", res.stdout)
@@ -162,6 +162,63 @@ class TestAstFreeze611(unittest.TestCase):
             self.assertIn("salus repl --engine native", res.stderr)
             self.assertNotIn("bindings cleared", res.stderr)
             self.assertEqual(res.stderr.count("audit:<masked>"), 1, res.stderr)
+
+    def test_default_mir_repl_executes_post_freeze_features(self) -> None:
+        mod_src = (
+            "module repl_mir_post_freeze;\n"
+            "struct Guard {\n"
+            "    id: i32;\n"
+            "    ~Guard() {\n"
+            "        io::println(8800 + self.id);\n"
+            "    }\n"
+            "}\n"
+            "fn make_ptr_opt() -> Option<*const u8> {\n"
+            "    None\n"
+            "}\n"
+            "fn cohort_total() -> i32 {\n"
+            "    let xs: [Phi<i32>; 2] = [Phi::new(10), Phi::new(25)];\n"
+            "    Phi::aggregate_sum_i32(&xs, 2).unwrap_or(0)\n"
+            "}\n"
+        )
+        commands = "\n".join([
+            "let p: Option<*const u8> = make_ptr_opt()",
+            "p.is_none()",
+            "let b = Box::new(Guard { id: 7 })",
+            ":own b",
+            'let s = Secret::new("top-secret-token")',
+            "s.byte_len()",
+            "s",
+            'let pid = PatientId::new("  PT-42  ")',
+            'let pid2 = PatientId::new("PT-42")',
+            "pid.matches(&pid2)",
+            "pid",
+            "var outer: Vec<Vec<i32>> = Vec::<Vec<i32>>::new()",
+            "var inner: Vec<i32> = Vec::<i32>::new()",
+            "inner.push(19)",
+            "outer.push(inner)",
+            "outer.len()",
+            "cohort_total()",
+            'loinc!("2345-7").as_str()',
+            ":quit",
+        ]) + "\n"
+        with tempfile.TemporaryDirectory(prefix="salus_mir_repl_") as td:
+            mod = Path(td) / "repl_mir.sal"
+            mod.write_text(mod_src, encoding="utf-8")
+
+            for extra in ((), ("--engine", "mir")):
+                res = run_salus("repl", *extra, str(mod), stdin=commands)
+                self.assertEqual(res.returncode, 0, (extra, res.stderr))
+                self.assertEqual(res.stderr, "", (extra, res.stderr))
+                self.assertIn("true\n", res.stdout)
+                self.assertIn("b : Box<Guard> (owned)\n", res.stdout)
+                self.assertIn("<secret>\n", res.stdout)
+                self.assertIn("16\n", res.stdout)
+                self.assertIn("<masked>\n", res.stdout)
+                self.assertIn("1\n", res.stdout)
+                self.assertIn("35\n", res.stdout)
+                self.assertIn("8807\n", res.stdout)
+                self.assertNotIn("top-secret-token", res.stdout + res.stderr)
+                self.assertNotIn("PT-42", res.stdout + res.stderr)
 
     def test_engines_both_and_verify_preserve_three_engine_comparison_and_directive(self) -> None:
         safe_fixture = (

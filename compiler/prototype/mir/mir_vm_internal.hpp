@@ -308,6 +308,7 @@ struct MirTaskSession {
     std::map<std::int32_t, coop::AtomicI32> atomics;
     std::int32_t next_handle = 0;
     FastInstCache fast_cache;
+    bool mask_output = false;
     // Destroy scheduler tasks BEFORE channels/groups/atomics/fast_cache (TaskGuard reads them on unwind).
     coop::Scheduler scheduler;
 
@@ -355,7 +356,15 @@ public:
     void finish_debug_task() const noexcept;
     void debug_panic(const char* kind, Position pos);
     void drop_entry_value(Value v);
+    void drop_session_bindings(std::vector<Value>& values);
     void drain_session_channels();
+    void set_mask_output(bool mask) noexcept { mask_output_ = mask; }
+    void set_repl_outputs(std::vector<Value>* outputs,
+                          std::vector<std::optional<std::size_t>>* cell_targets = nullptr) noexcept {
+        repl_outputs_ = outputs;
+        repl_cell_ref_targets_ = cell_targets;
+    }
+    static void display(const Module& module, std::string& text, Type type, std::string_view unit, const Value& value);
 
 private:
     const Module& module_;
@@ -377,8 +386,13 @@ private:
     std::shared_ptr<coop::Group> cancellation_;
     std::vector<std::int32_t> opened_scopes_;
     bool show_strings_ = false;
+    bool mask_output_ = false;
+    std::vector<Value>* repl_outputs_ = nullptr;
+    std::vector<std::optional<std::size_t>>* repl_cell_ref_targets_ = nullptr;
     FastInstCache local_fast_cache_;
     FastInstCache* fast_cache_ptr_;
+
+    void capture_repl_outputs(Frame& frame);
 
     const std::vector<FastInst>& get_fast_code(const Module& image, const Function& fn);
 
@@ -563,11 +577,6 @@ private:
     static bool is_arithmetic(std::string_view op);
 
     Value binary(const Instruction& inst, Type lhs_type, const Value& left, const Value& right);
-
-    // Print와 Format이 사용하는 단일 스칼라 표시이다. 검사된 슬롯
-    // 타입이 렌더링 방식을 고른다. 보호 바이트, 집합체, 핸들,
-    // unit 값은 절대 렌더링하지 않는다. 텍스트 바이트는 그대로 덧붙인다.
-    static void display(const Module& module, std::string& text, Type type, std::string_view unit, const Value& value);
 
     void print(const Frame& frame, const Instruction& inst, const Value& value);
 

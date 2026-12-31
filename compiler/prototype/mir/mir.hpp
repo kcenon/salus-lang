@@ -22,7 +22,7 @@
 #include <string_view>
 #include <vector>
 
-namespace salus::detail { struct Analysis; }
+namespace salus::detail { struct Analysis; struct Signature; }
 namespace salus::modules { struct File; }
 namespace salus::native { struct Array; struct Object; }
 
@@ -411,6 +411,10 @@ Module lower(const salus::Program& program, bool debug = false,
 Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false,
              bool retain_destructors = false, std::optional<char> safety_class = std::nullopt);
 Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& analysis);
+Module lower_mir_repl_cell(const salus::Program& program, const Statement& cell,
+                           const std::vector<Parameter>& params,
+                           const detail::Signature& signature, Position pos,
+                           const detail::Analysis& analysis);
 EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);
 
