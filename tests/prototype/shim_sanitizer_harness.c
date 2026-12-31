@@ -819,7 +819,12 @@ static int test_pacs_sandbox_and_det(const char* dir) {
 
     CHECK(salus_rt_pacs_det_distance3_mm(0.0, 0.0, 0.0, 3.0, 4.0, 12.0) == SALUS_PACS_OK);
     CHECK(salus_rt_dicom_last_f64() == 13.0);
-    CHECK(salus_rt_pacs_det_distance3_mm(0.0 / 0.0, 0.0, 0.0, 1.0, 1.0, 1.0) == SALUS_PACS_ERR_INVALID);
+    {
+        uint64_t nan_bits = 0x7ff8000000000000ULL;
+        double qnan = 0.0;
+        memcpy(&qnan, &nan_bits, sizeof(qnan));
+        CHECK(salus_rt_pacs_det_distance3_mm(qnan, 0.0, 0.0, 1.0, 1.0, 1.0) == SALUS_PACS_ERR_INVALID);
+    }
     return 0;
 }
 

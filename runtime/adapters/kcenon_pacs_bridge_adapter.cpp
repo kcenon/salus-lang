@@ -4033,8 +4033,8 @@ static void kcenon_sandbox_child_main(int in_fd, int out_fd, int32_t frame_idx, 
     (void)std::signal(SIGABRT, SIG_DFL);
     (void)std::signal(SIGSEGV, SIG_DFL);
     (void)std::signal(SIGPIPE, SIG_DFL);
-    if (::chdir("/var/empty") != 0) {
-        (void)::chdir("/");
+    if (::chdir("/var/empty") != 0 && ::chdir("/") != 0) {
+        ::_exit(126);
     }
     struct rlimit rl_zero{0, 0};
     struct rlimit rl_cpu{2, 2};
@@ -4261,7 +4261,9 @@ int32_t salus_rt_dicom_decode_frame_sandboxed(const char* dcm_path, int32_t fram
 
 /* --- CL-68: Deterministic non-contracted IEEE-754 CPU measurement kernels --- */
 
+#if defined(__clang__)
 #pragma STDC FP_CONTRACT OFF
+#endif
 
 int32_t salus_rt_pacs_det_roi_mean_hu(const char* le16_hex, int32_t signed_rep,
                                       double slope, double intercept) {
