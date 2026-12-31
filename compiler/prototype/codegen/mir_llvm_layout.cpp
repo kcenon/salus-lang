@@ -537,6 +537,10 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
                            ins.target < module.functions.size()) {
                     const auto& callee = module.functions[ins.target];
                     for (Index p = 0; p < callee.parameters && p < callee.slots.size(); ++p) {
+                        if (ins.op == Op::Spawn && module.owns(callee.slots[p]) &&
+                            !FunctionEmitter::has_owner_param(callee, p)) {
+                            continue;
+                        }
                         check_cell_limit(callee.slots[p]);
                     }
                 } else if ((ins.op == Op::CellWrite || ins.op == Op::CellSwap) &&

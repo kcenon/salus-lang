@@ -622,6 +622,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             program = command.max_errors > 1 || command.doc_omissions
                 ? salus::parse_for_check(source, diagnostics, command.max_errors, command.doc_omissions, doc_modules)
                 : salus::parse(source, 0, false, doc_modules);
+            if (command.manifest) program.pinned_data_contents = command.manifest->pinned_data_contents;
             if (diagnostics.empty()) {
                 std::optional<std::filesystem::path> root;
                 const std::filesystem::path named(path);
@@ -1948,7 +1949,10 @@ int main(int argc, char** argv) try {
         }
         if (settings.doc_omissions && (settings.action != Action::CheckLibrary || !from_stdin))
             return usage_error("--doc-omissions requires check --library --stdin");
-        if (!from_stdin) return compile_file(entry_file(argv[index]), settings, argv[0]);
+        if (!from_stdin) {
+            if (salus::project::is_manifest(argv[index])) settings.manifest = salus::project::load(argv[index]);
+            return compile_file(entry_file(argv[index]), settings, argv[0]);
+        }
         const auto source = salus::read_bytes(std::cin);
         if (!source) {
             std::cerr << "salus: cannot read standard input\n";
@@ -2183,16 +2187,16 @@ int main(int argc, char** argv) try {
 
     const std::string target_arg = argv[option_end - 1];
     settings.raw_target_arg = target_arg;
-    if ((command == "build" || settings.action == Action::RunNative) && salus::project::is_manifest(target_arg)) {
+    if (salus::project::is_manifest(target_arg)) {
         const auto manifest = salus::project::load(target_arg);
-        if (!settings.backend_cli_set && manifest.runtime_backend)
-            settings.backend.backend = *manifest.runtime_backend;
-        if (settings.backend.kcenon_adapters.empty() && manifest.kcenon_adapters)
-            settings.backend.kcenon_adapters.push_back(*manifest.kcenon_adapters);
-        if (command == "build") {
-            settings.manifest_path = target_arg;
-            settings.manifest = manifest;
-            if (!settings.no_report) {
+        settings.manifest_path = target_arg;
+        settings.manifest = manifest;
+        if (command == "build" || settings.action == Action::RunNative) {
+            if (!settings.backend_cli_set && manifest.runtime_backend)
+                settings.backend.backend = *manifest.runtime_backend;
+            if (settings.backend.kcenon_adapters.empty() && manifest.kcenon_adapters)
+                settings.backend.kcenon_adapters.push_back(*manifest.kcenon_adapters);
+            if (command == "build" && !settings.no_report) {
                 if (!settings.report_dir && manifest.report)
                     settings.report_dir = *manifest.report;
                 if (!settings.report_format_set && manifest.report_format)

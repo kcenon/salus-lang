@@ -753,6 +753,81 @@ static int test_db_multithread_tls(const char* dir) {
 #include "shim_cov_obs_extra.inc"
 #include "shim_cov_net_extra.inc"
 
+static int test_pacs_sandbox_and_det(const char* dir) {
+    char dcm_path[512];
+    char bad_path[512];
+    snprintf(dcm_path, sizeof(dcm_path), "%s/cl75_frame.dcm", dir);
+    snprintf(bad_path, sizeof(bad_path), "%s/cl75_missing.dcm", dir);
+
+    int32_t ds = salus_rt_dicom_new();
+    CHECK(ds > 0);
+    CHECK(salus_rt_dicom_set_tag(ds, "00080016", "UI", "1.2.840.10008.5.1.4.1.1.2") == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_set_tag(ds, "00080018", "UI", "1.2.840.999.75.1") == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_set_tag_u16(ds, "00280010", 2) == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_set_tag_u16(ds, "00280011", 2) == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_set_tag_u16(ds, "00280100", 16) == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_set_tag(ds, "00280008", "IS", "2") == SALUS_PACS_OK);
+    /* Two 2x2 16-bit LE frames: frame0 = [1000, 1024, 1048, 1072], frame1 = [2000, 2024, 2048, 2072] */
+    CHECK(salus_rt_dicom_set_tag_bytes_hex(
+              ds, "7FE00010", "OW",
+              "e803000418043004d007e80700081808") == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_write_part10(ds, dcm_path) == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_free(ds) == SALUS_PACS_OK);
+
+    /* Invalid args */
+    CHECK(salus_rt_dicom_decode_frame_sandboxed(NULL, 0, 1000, 0) == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_dicom_decode_frame_sandboxed(dcm_path, -1, 1000, 0) == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_dicom_decode_frame_sandboxed(dcm_path, 0, 5, 0) == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_dicom_decode_frame_sandboxed(dcm_path, 0, 1000, 9) == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_dicom_decode_frame_sandboxed(bad_path, 0, 1000, 0) == SALUS_PACS_ERR_IO);
+
+    /* Valid sandboxed frame decode in separate child process */
+    int32_t flen0 = salus_rt_dicom_decode_frame_sandboxed(dcm_path, 0, 5000, 0);
+    CHECK(flen0 == 8);
+    CHECK(salus_rt_dicom_last_i64() > 0 && salus_rt_dicom_last_i64() != (int64_t)getpid());
+    CHECK(strcmp(salus_rt_dicom_last_str(), "e803000418043004") == 0);
+
+    int32_t flen1 = salus_rt_dicom_decode_frame_sandboxed(dcm_path, 1, 5000, 0);
+    CHECK(flen1 == 8);
+    CHECK(strcmp(salus_rt_dicom_last_str(), "d007e80700081808") == 0);
+
+    /* Out-of-range frame rejected by child */
+    CHECK(salus_rt_dicom_decode_frame_sandboxed(dcm_path, 2, 5000, 0) == SALUS_PACS_ERR_INVALID);
+
+    /* Child crash (fault_mode=1): parent survives and gets SALUS_PACS_ERR_SANDBOX */
+    CHECK(salus_rt_dicom_decode_frame_sandboxed(dcm_path, 0, 5000, 1) == SALUS_PACS_ERR_SANDBOX);
+    CHECK(strcmp(salus_rt_dicom_last_str(), "SANDBOX_CHILD_CRASHED") == 0);
+
+    /* Unauthorized file open inside sandbox (fault_mode=2): denied with EMFILE */
+    CHECK(salus_rt_dicom_decode_frame_sandboxed(dcm_path, 0, 5000, 2) == SALUS_PACS_ERR_SANDBOX);
+    CHECK(strcmp(salus_rt_dicom_last_str(), "SANDBOX_ACCESS_DENIED") == 0);
+
+    /* Child hang timeout (fault_mode=3): parent SIGKILLs child and recovers */
+    CHECK(salus_rt_dicom_decode_frame_sandboxed(dcm_path, 0, 120, 3) == SALUS_PACS_ERR_SANDBOX);
+    CHECK(strcmp(salus_rt_dicom_last_str(), "SANDBOX_TIMEOUT") == 0);
+
+    /* Deterministic CPU ROI mean HU & 3D distance kernels (CL-68) */
+    CHECK(salus_rt_pacs_det_roi_mean_hu(NULL, 0, 1.0, -1024.0) == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_pacs_det_roi_mean_hu("00", 0, 1.0, -1024.0) == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_pacs_det_roi_mean_hu("zzzz", 0, 1.0, -1024.0) == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_pacs_det_roi_mean_hu("e803000418043004", 2, 1.0, -1024.0) == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_pacs_det_roi_mean_hu("e803000418043004", 0, 1.0, -1024.0) == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_last_f64() == 12.0);
+    /* Signed i16 sample: -10 -> 0xfff6 -> f6ff */
+    CHECK(salus_rt_pacs_det_roi_mean_hu("f6ff", 1, 1.0, 0.0) == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_last_f64() == -10.0);
+
+    CHECK(salus_rt_pacs_det_distance3_mm(0.0, 0.0, 0.0, 3.0, 4.0, 12.0) == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_last_f64() == 13.0);
+    {
+        uint64_t nan_bits = 0x7ff8000000000000ULL;
+        double qnan = 0.0;
+        memcpy(&qnan, &nan_bits, sizeof(qnan));
+        CHECK(salus_rt_pacs_det_distance3_mm(qnan, 0.0, 0.0, 1.0, 1.0, 1.0) == SALUS_PACS_ERR_INVALID);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const char* dir = (argc > 1 && argv[1][0] != '\0') ? argv[1] : "/tmp";
     if (test_framing() != 0) return 1;
@@ -763,6 +838,7 @@ int main(int argc, char** argv) {
     if (test_db_multithread_tls(dir) != 0) return 6;
     if (test_obs_redaction_matrix(dir) != 0) return 7;
     if (test_tls_http_live(dir) != 0) return 8;
+    if (test_pacs_sandbox_and_det(dir) != 0) return 9;
     printf("shim_sanitizer_harness: all 5 shims OK under ASan/UBSan\n");
     return 0;
 }

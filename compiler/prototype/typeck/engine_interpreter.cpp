@@ -4572,6 +4572,9 @@ struct AstFreezeChecker {
     }
 
     void check_expr(const Expr& e) {
+        if (e.kind == Expr::Kind::CodeLiteral && e.text == "include_data") {
+            reject(e.pos, "manifest-pinned compile-time data macro (`include_data!`, `CL-40`)");
+        }
         if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
             const detail::ExprInfo& info = it->second;
             if (info.builtin == detail::Builtin::BoxNew || info.method == detail::Method::BoxClone) {
@@ -4605,6 +4608,17 @@ struct AstFreezeChecker {
             }
             if (info.method == detail::Method::CodeAsStr) {
                 reject(e.pos, "terminology `Code::as_str()`");
+            }
+            if (info.method == detail::Method::Spawn && e.args.size() >= 2) {
+                if (const auto cit = analysis.exprs.find(&e.args[1]);
+                    cit != analysis.exprs.end() && cit->second.callee != nullptr) {
+                    const auto& sig = analysis.signatures.at(cit->second.callee);
+                    for (const auto& pt : sig.params) {
+                        if (pt.is_borrowed_value() || pt.is_str_ref()) {
+                            reject(e.pos, "scoped child-task outer shared borrows (`CL-15`)");
+                        }
+                    }
+                }
             }
             check_type(info.type, e.pos);
             enqueue_fn(info.callee);

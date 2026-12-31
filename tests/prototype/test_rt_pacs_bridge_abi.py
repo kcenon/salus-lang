@@ -3836,6 +3836,164 @@ export fn main() -> i32 {
             self.assertEqual(run.returncode, 0, f"CL-49 mTLS AE failed rc={run.returncode} out={run.stdout} err={run.stderr}")
             self.assertIn("CL49_MTLS_AE_OK", run.stdout)
 
+    def test_cl75_sandboxed_decoder_and_cl68_det_kernels_both_backends(self):
+        """CL-75 & CL-68: Process-isolated sandboxed frame decoder & non-contracted CPU kernels
+        across standalone C99 and live kcenon::pacs backends (Debug + --release)."""
+        from fractions import Fraction
+        import struct
+
+        def oracle_roi_mean_hu(samples: list[int], slope: float, intercept: float) -> float:
+            sf = Fraction(slope)
+            inf = Fraction(intercept)
+            acc = Fraction(0)
+            for s in samples:
+                prod = float(Fraction(s) * sf)
+                hu = float(Fraction(prod) + inf)
+                acc = Fraction(float(acc + Fraction(hu)))
+            return float(acc / Fraction(len(samples)))
+
+        def oracle_dist3(a, b) -> float:
+            import math
+            dx = float(Fraction(b[0]) - Fraction(a[0]))
+            dy = float(Fraction(b[1]) - Fraction(a[1]))
+            dz = float(Fraction(b[2]) - Fraction(a[2]))
+            sx = float(Fraction(dx) * Fraction(dx))
+            sy = float(Fraction(dy) * Fraction(dy))
+            sz = float(Fraction(dz) * Fraction(dz))
+            sxy = float(Fraction(sx) + Fraction(sy))
+            s = float(Fraction(sxy) + Fraction(sz))
+            return math.sqrt(s)
+
+        samples = [1001, 1027, 1053, 1089, 1117, 1141]
+        slope = 0.7
+        intercept = -1024.3
+        expected_mean = oracle_roi_mean_hu(samples, slope, intercept)
+        expected_dist = oracle_dist3((1.1, 2.2, 3.3), (4.7, 6.9, 15.1))
+        pix_hex = "".join(struct.pack("<H", v).hex() for v in samples)
+
+        salus_prog = f"""module cl75_cl68_test;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {{
+    let dcm_path: str = env::arg(0);
+    // 1. Write 2-frame 2x3 16-bit LE DICOM Part 10 file
+    match dicom::open_new() {{
+        Err(_) => return 10,
+        Ok(ds_in) => {{
+            var ds = ds_in;
+            if ds.set("00080016", "UI", "1.2.840.10008.5.1.4.1.1.2").is_err() {{ return 11; }}
+            if ds.set("00080018", "UI", "1.2.840.999.75.200").is_err() {{ return 12; }}
+            if ds.set_u16("00280010", 2).is_err() {{ return 13; }}
+            if ds.set_u16("00280011", 3).is_err() {{ return 14; }}
+            if ds.set_u16("00280100", 16).is_err() {{ return 15; }}
+            if ds.set("00280008", "IS", "2").is_err() {{ return 16; }}
+            if ds.set_bytes_hex("7FE00010", "OW", "{pix_hex}{pix_hex}").is_err() {{ return 17; }}
+            if ds.write(dcm_path).is_err() {{ return 18; }}
+        }},
+    }}
+
+    // 2. Valid sandboxed decode in separate child process (frame 0 and frame 1)
+    let f0 = match dicom::decode_frame_sandboxed(dcm_path, 0, 5000, 0) {{
+        Err(_) => return 20,
+        Ok(o) => o,
+    }};
+    let f1 = match dicom::decode_frame_sandboxed(dcm_path, 1, 5000, 0) {{
+        Err(_) => return 21,
+        Ok(o) => o,
+    }};
+    if f0.byte_len != 12 || f1.byte_len != 12 {{ return 22; }}
+    if f0.pixel_hex != "{pix_hex}" || f1.pixel_hex != "{pix_hex}" {{ return 23; }}
+    if f0.child_pid <= 0 || f1.child_pid <= 0 || f0.child_pid == f1.child_pid {{ return 24; }}
+
+    // 3. Injected child crash (fault_mode=1): parent survives cleanly
+    match dicom::decode_frame_sandboxed(dcm_path, 0, 5000, 1) {{
+        Ok(_) => return 25,
+        Err(e) => {{
+            if e.code != -8 || e.op != "SANDBOX_CHILD_CRASHED" {{ return 26; }}
+        }},
+    }}
+    // 4. Unauthorized file access inside child sandbox (fault_mode=2): denied
+    match dicom::decode_frame_sandboxed(dcm_path, 0, 5000, 2) {{
+        Ok(_) => return 27,
+        Err(e) => {{
+            if e.code != -8 || e.op != "SANDBOX_ACCESS_DENIED" {{ return 28; }}
+        }},
+    }}
+    // 5. Child hang timeout (fault_mode=3): SIGKILL recovery
+    match dicom::decode_frame_sandboxed(dcm_path, 0, 120, 3) {{
+        Ok(_) => return 29,
+        Err(e) => {{
+            if e.code != -8 || e.op != "SANDBOX_TIMEOUT" {{ return 30; }}
+        }},
+    }}
+
+    // 6. CL-68 deterministic CPU kernels
+    let mean = match dicom::det_roi_mean_hu(f0.pixel_hex, false, 0.7, -1024.3) {{
+        Err(_) => return 31,
+        Ok(v) => v,
+    }};
+    let dist = match dicom::det_distance3_mm(1.1, 2.2, 3.3, 4.7, 6.9, 15.1) {{
+        Err(_) => return 32,
+        Ok(v) => v,
+    }};
+    io::println(f"BACKEND={{dicom::backend_name()}}");
+    io::println(f"CHILD_PID={{f0.child_pid}}");
+    io::println(f"MEAN={{mean}}");
+    io::println(f"DIST={{dist}}");
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            src = tmpdir / "cl75_cl68.sal"
+            src.write_text(salus_prog, encoding="utf-8")
+            dcm_path = tmpdir / "frames.dcm"
+
+            configs = [
+                ("standalone-debug", []),
+                ("standalone-release", ["--release"]),
+            ]
+            stamp = ROOT / ".salus-build/kcenon-build/.salus_build_stamp.json"
+            if stamp.is_file():
+                configs.append(("kcenon-release", ["--backend", "kcenon", "--release"]))
+
+            seen_means = set()
+            seen_dists = set()
+            for label, extra in configs:
+                with self.subTest(config=label):
+                    out_bin = tmpdir / f"bin_{label}"
+                    build = subprocess.run(
+                        [str(BINARY), "build", *extra, "-o", str(out_bin), str(src)],
+                        capture_output=True, text=True, timeout=90,
+                    )
+                    self.assertEqual(build.returncode, 0, f"{label} build failed:\n{build.stderr}")
+                    proc = subprocess.Popen(
+                        [str(out_bin), str(dcm_path)],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    parent_pid = proc.pid
+                    out, err = proc.communicate(timeout=30)
+                    self.assertEqual(proc.returncode, 0, f"{label} rc={proc.returncode} out={out} err={err}")
+                    kv = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+                    self.assertNotEqual(int(kv["CHILD_PID"]), parent_pid)
+                    mean_val = float(kv["MEAN"])
+                    dist_val = float(kv["DIST"])
+                    self.assertEqual(
+                        struct.pack("<d", mean_val),
+                        struct.pack("<d", expected_mean),
+                        f"{label} mean ULP mismatch: {mean_val!r} vs {expected_mean!r}",
+                    )
+                    self.assertEqual(
+                        struct.pack("<d", dist_val),
+                        struct.pack("<d", expected_dist),
+                        f"{label} dist ULP mismatch: {dist_val!r} vs {expected_dist!r}",
+                    )
+                    seen_means.add(struct.pack("<d", mean_val))
+                    seen_dists.add(struct.pack("<d", dist_val))
+            self.assertEqual(len(seen_means), 1)
+            self.assertEqual(len(seen_dists), 1)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

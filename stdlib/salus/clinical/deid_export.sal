@@ -1,0 +1,347 @@
+#![safety_class(B)]
+module salus.clinical.deid_export;
+
+import salus.dicom;
+import salus.strings;
+
+/// Structured error returned by DICOM research de-identification and export gates (`CL-57`).
+export struct DeidExportError {
+    export code: str;
+    export detail: str;
+}
+
+/// Raw un-deidentified DICOM metadata snapshot containing direct patient identifiers.
+/// Cannot be passed directly to research export entrypoints (`CL-57`).
+export struct RawDicomSnapshot {
+    export sop_uid: str;
+    export modality: str;
+    export burned_in_annotation: str;
+    export patient_id: str;
+    export patient_name: str;
+    export study_date: str;
+    export institution: str;
+}
+
+/// Explicit human pixel-review approval token required for high-risk modalities (`US`, `SC`, `OT`, `XC`).
+/// Private fields prevent external callers from forging a review ticket without calling `approve_reviewed_pixels`.
+export struct PixelReviewTicket {
+    approved_sop_uid: str;
+    reviewer_id: str;
+
+    #[req("REQ-CL57-DEID")]
+    export fn approved_sop(&self) -> str {
+        self.approved_sop_uid
+    }
+
+    #[req("REQ-CL57-DEID")]
+    export fn reviewer(&self) -> str {
+        self.reviewer_id
+    }
+}
+
+/// Designated research-export typestate #1: pseudonymized DICOM dataset (`CL-57`).
+/// Private fields ensure instances can only be minted by validated de-identification functions.
+export struct PseudonymizedDataset {
+    sop_uid: str;
+    pseudo_patient_id: str;
+    modality: str;
+    patient_identity_removed: str;
+    longitudinal_modified: str;
+    burned_in_verified: str;
+
+    #[req("REQ-CL57-DEID")]
+    export fn sop_instance_uid(&self) -> str {
+        self.sop_uid
+    }
+
+    #[req("REQ-CL57-DEID")]
+    export fn pseudo_patient_id(&self) -> str {
+        self.pseudo_patient_id
+    }
+
+    #[req("REQ-CL57-DEID")]
+    export fn patient_identity_removed(&self) -> str {
+        self.patient_identity_removed
+    }
+
+    #[req("REQ-CL57-DEID")]
+    export fn longitudinal_temporal_modified(&self) -> str {
+        self.longitudinal_modified
+    }
+}
+
+/// Designated research-export typestate #2: anonymized DICOM dataset (`CL-57`).
+/// Private fields ensure instances can only be minted by validated de-identification functions.
+export struct AnonymizedDataset {
+    sop_uid: str;
+    modality: str;
+    patient_identity_removed: str;
+    longitudinal_modified: str;
+    burned_in_verified: str;
+
+    #[req("REQ-CL57-DEID")]
+    export fn sop_instance_uid(&self) -> str {
+        self.sop_uid
+    }
+
+    #[req("REQ-CL57-DEID")]
+    export fn patient_identity_removed(&self) -> str {
+        self.patient_identity_removed
+    }
+
+    #[req("REQ-CL57-DEID")]
+    export fn longitudinal_temporal_modified(&self) -> str {
+        self.longitudinal_modified
+    }
+}
+
+fn is_blank(s: str) -> bool {
+    text::byte_len(strings::trim(s)) == 0
+}
+
+fn requires_pixel_review_modality(modality: str) -> bool {
+    let m = strings::to_upper(strings::trim(modality));
+    m == "US" || m == "SC" || m == "OT" || m == "XC"
+}
+
+fn validate_burned_in_gate(
+    sop_uid: str,
+    modality: str,
+    burned_in_raw: str,
+    ticket: PixelReviewTicket?,
+) -> Result<str, DeidExportError> {
+    if is_blank(sop_uid) {
+        return Err(DeidExportError {
+            code: "E_MISSING_SOP_UID",
+            detail: "SOPInstanceUID (0008,0018) must be non-empty",
+        });
+    }
+    let bia = strings::to_upper(strings::trim(burned_in_raw));
+    if text::byte_len(bia) == 0 {
+        return Err(DeidExportError {
+            code: "E_BURNED_IN_UNKNOWN",
+            detail: "(0028,0301) Burned In Annotation is absent or empty; blocked fail-closed",
+        });
+    }
+    if bia == "YES" {
+        return Err(DeidExportError {
+            code: "E_BURNED_IN_YES",
+            detail: "(0028,0301) Burned In Annotation is YES; research export blocked",
+        });
+    }
+    if bia != "NO" {
+        return Err(DeidExportError {
+            code: "E_BURNED_IN_UNKNOWN",
+            detail: "(0028,0301) Burned In Annotation value is not strictly NO; blocked fail-closed",
+        });
+    }
+    if requires_pixel_review_modality(modality) {
+        match ticket {
+            None => {
+                return Err(DeidExportError {
+                    code: "E_PIXEL_REVIEW_REQUIRED",
+                    detail: "US/SC/OT/XC modalities require an explicit human PixelReviewTicket",
+                });
+            },
+            Some(t) => {
+                if t.approved_sop_uid != sop_uid {
+                    return Err(DeidExportError {
+                        code: "E_PIXEL_REVIEW_MISMATCH",
+                        detail: "PixelReviewTicket SOPInstanceUID does not match dataset",
+                    });
+                }
+            },
+        }
+    }
+    Ok("NO")
+}
+
+/// Mints a human pixel-review approval ticket for a specific SOP Instance UID (`CL-57`).
+#[req("REQ-CL57-DEID")]
+export fn approve_reviewed_pixels(sop_uid: str, reviewer_id: str) -> Result<PixelReviewTicket, DeidExportError> {
+    if is_blank(sop_uid) || is_blank(reviewer_id) {
+        return Err(DeidExportError {
+            code: "E_INVALID_TICKET",
+            detail: "sop_uid and reviewer_id must be non-empty",
+        });
+    }
+    Ok(PixelReviewTicket {
+        approved_sop_uid: strings::trim(sop_uid),
+        reviewer_id: strings::trim(reviewer_id),
+    })
+}
+
+/// Pseudonymizes a raw DICOM snapshot after enforcing `(0028,0301)` fail-closed and `US`/`SC` pixel-review gates.
+#[req("REQ-CL57-DEID")]
+export fn pseudonymize_snapshot(
+    raw: &RawDicomSnapshot,
+    pseudo_id: str,
+    ticket: PixelReviewTicket?,
+) -> Result<PseudonymizedDataset, DeidExportError> {
+    if is_blank(pseudo_id) {
+        return Err(DeidExportError {
+            code: "E_INVALID_PSEUDO_ID",
+            detail: "pseudo_id must be non-empty",
+        });
+    }
+    if strings::trim(pseudo_id) == strings::trim(raw.patient_id) {
+        return Err(DeidExportError {
+            code: "E_PSEUDO_ID_COLLISION",
+            detail: "pseudo_id must not equal the raw patient_id",
+        });
+    }
+    let bia = validate_burned_in_gate(raw.sop_uid, raw.modality, raw.burned_in_annotation, ticket)?;
+    Ok(PseudonymizedDataset {
+        sop_uid: strings::trim(raw.sop_uid),
+        pseudo_patient_id: strings::trim(pseudo_id),
+        modality: strings::to_upper(strings::trim(raw.modality)),
+        patient_identity_removed: "YES",
+        longitudinal_modified: "MODIFIED",
+        burned_in_verified: bia,
+    })
+}
+
+/// Anonymizes a raw DICOM snapshot after enforcing `(0028,0301)` fail-closed and `US`/`SC` pixel-review gates.
+#[req("REQ-CL57-DEID")]
+export fn anonymize_snapshot(
+    raw: &RawDicomSnapshot,
+    ticket: PixelReviewTicket?,
+) -> Result<AnonymizedDataset, DeidExportError> {
+    let bia = validate_burned_in_gate(raw.sop_uid, raw.modality, raw.burned_in_annotation, ticket)?;
+    Ok(AnonymizedDataset {
+        sop_uid: strings::trim(raw.sop_uid),
+        modality: strings::to_upper(strings::trim(raw.modality)),
+        patient_identity_removed: "YES",
+        longitudinal_modified: "MODIFIED",
+        burned_in_verified: bia,
+    })
+}
+
+/// Research export entrypoint accepting ONLY `PseudonymizedDataset` (`CL-57`).
+/// Passing a raw `RawDicomSnapshot` or `dicom::DicomDataset` fails at compile time (`E_TYPE`).
+#[req("REQ-CL57-DEID")]
+export fn export_pseudonymized_for_research(ds: &PseudonymizedDataset) -> str {
+    f"RESEARCH_EXPORT|kind=PSEUDONYMIZED|sop={ds.sop_uid}|pid={ds.pseudo_patient_id}|mod={ds.modality}|removed={ds.patient_identity_removed}|longitudinal={ds.longitudinal_modified}|bia={ds.burned_in_verified}"
+}
+
+/// Research export entrypoint accepting ONLY `AnonymizedDataset` (`CL-57`).
+/// Passing a raw `RawDicomSnapshot` or `dicom::DicomDataset` fails at compile time (`E_TYPE`).
+#[req("REQ-CL57-DEID")]
+export fn export_anonymized_for_research(ds: &AnonymizedDataset) -> str {
+    f"RESEARCH_EXPORT|kind=ANONYMIZED|sop={ds.sop_uid}|mod={ds.modality}|removed={ds.patient_identity_removed}|longitudinal={ds.longitudinal_modified}|bia={ds.burned_in_verified}"
+}
+
+/// Native Part 10 pseudonymized research exporter enforcing `(0028,0301)` fail-closed, PS3.15 scrub,
+/// `(0012,0062)="YES"`, and `(0028,0303)="MODIFIED"` (`CL-57`).
+#[req("REQ-CL57-DEID")]
+export fn export_pseudonymized_part10(
+    src_path: str,
+    dst_path: str,
+    pseudo_id: str,
+    ticket: PixelReviewTicket?,
+) -> Result<PseudonymizedDataset, DeidExportError> {
+    if is_blank(pseudo_id) {
+        return Err(DeidExportError {
+            code: "E_INVALID_PSEUDO_ID",
+            detail: "pseudo_id must be non-empty",
+        });
+    }
+    var ds = match dicom::open_part10(src_path) {
+        Ok(d) => d,
+        Err(_) => {
+            return Err(DeidExportError {
+                code: "E_DICOM_READ",
+                detail: "failed to read source DICOM Part 10 file",
+            });
+        },
+    };
+    let h = ds.raw_handle();
+    let sop_uid = ds.get_raw("00080018");
+    let modality = ds.get_raw("00080060");
+    let bia_state = dicom::tag_state(h, "00280301");
+    let bia_val = if bia_state == 2 { ds.get_raw("00280301") } else { "" };
+    let bia = validate_burned_in_gate(sop_uid, modality, bia_val, ticket)?;
+    let raw_pid = ds.get_raw("00100020");
+    if strings::trim(pseudo_id) == strings::trim(raw_pid) {
+        return Err(DeidExportError {
+            code: "E_PSEUDO_ID_COLLISION",
+            detail: "pseudo_id must not equal original PatientID",
+        });
+    }
+    if ds.deidentify().is_err() {
+        return Err(DeidExportError {
+            code: "E_DEIDENTIFY_FAILED",
+            detail: "PS3.15 de-identification rejected dataset",
+        });
+    }
+    if ds.set("00100020", "LO", strings::trim(pseudo_id)).is_err() {
+        return Err(DeidExportError { code: "E_SET_TAG", detail: "failed to set pseudonymized PatientID" });
+    }
+    if ds.set("00120062", "CS", "YES").is_err() {
+        return Err(DeidExportError { code: "E_SET_TAG", detail: "failed to set PatientIdentityRemoved" });
+    }
+    if ds.set("00280303", "CS", "MODIFIED").is_err() {
+        return Err(DeidExportError { code: "E_SET_TAG", detail: "failed to set LongitudinalTemporalInformationModified" });
+    }
+    if ds.write(dst_path).is_err() {
+        return Err(DeidExportError { code: "E_DICOM_WRITE", detail: "failed to write pseudonymized Part 10" });
+    }
+    Ok(PseudonymizedDataset {
+        sop_uid: strings::trim(sop_uid),
+        pseudo_patient_id: strings::trim(pseudo_id),
+        modality: strings::to_upper(strings::trim(modality)),
+        patient_identity_removed: "YES",
+        longitudinal_modified: "MODIFIED",
+        burned_in_verified: bia,
+    })
+}
+
+/// Native Part 10 anonymized research exporter enforcing `(0028,0301)` fail-closed, PS3.15 scrub,
+/// `(0012,0062)="YES"`, and `(0028,0303)="MODIFIED"` (`CL-57`).
+#[req("REQ-CL57-DEID")]
+export fn export_anonymized_part10(
+    src_path: str,
+    dst_path: str,
+    ticket: PixelReviewTicket?,
+) -> Result<AnonymizedDataset, DeidExportError> {
+    var ds = match dicom::open_part10(src_path) {
+        Ok(d) => d,
+        Err(_) => {
+            return Err(DeidExportError {
+                code: "E_DICOM_READ",
+                detail: "failed to read source DICOM Part 10 file",
+            });
+        },
+    };
+    let h = ds.raw_handle();
+    let sop_uid = ds.get_raw("00080018");
+    let modality = ds.get_raw("00080060");
+    let bia_state = dicom::tag_state(h, "00280301");
+    let bia_val = if bia_state == 2 { ds.get_raw("00280301") } else { "" };
+    let bia = validate_burned_in_gate(sop_uid, modality, bia_val, ticket)?;
+    if ds.deidentify().is_err() {
+        return Err(DeidExportError {
+            code: "E_DEIDENTIFY_FAILED",
+            detail: "PS3.15 de-identification rejected dataset",
+        });
+    }
+    if ds.set("00100020", "LO", "ANON").is_err() {
+        return Err(DeidExportError { code: "E_SET_TAG", detail: "failed to set anonymized PatientID" });
+    }
+    if ds.set("00120062", "CS", "YES").is_err() {
+        return Err(DeidExportError { code: "E_SET_TAG", detail: "failed to set PatientIdentityRemoved" });
+    }
+    if ds.set("00280303", "CS", "MODIFIED").is_err() {
+        return Err(DeidExportError { code: "E_SET_TAG", detail: "failed to set LongitudinalTemporalInformationModified" });
+    }
+    if ds.write(dst_path).is_err() {
+        return Err(DeidExportError { code: "E_DICOM_WRITE", detail: "failed to write anonymized Part 10" });
+    }
+    Ok(AnonymizedDataset {
+        sop_uid: strings::trim(sop_uid),
+        modality: strings::to_upper(strings::trim(modality)),
+        patient_identity_removed: "YES",
+        longitudinal_modified: "MODIFIED",
+        burned_in_verified: bia,
+    })
+}

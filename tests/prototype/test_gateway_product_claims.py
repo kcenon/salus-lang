@@ -475,6 +475,13 @@ class MockFhirServer:
                     self.end_headers()
                     self.wfile.write(body)
                     return
+                if mode == "hold_for_kill":
+                    # Signal test harness that external write landed, then wait so test sends SIGKILL before response.
+                    ev = getattr(parent, "kill_ready_event", None)
+                    if ev is not None:
+                        ev.set()
+                    time.sleep(2.5)
+                    return
                 body = b'{"resourceType":"ImagingStudy","status":"available"}'
                 self.send_response(201)
                 self.send_header("Content-Type", "application/fhir+json")
@@ -734,6 +741,51 @@ class GatewayProductClaimsTests(unittest.TestCase):
                 "blocked_without_audit": False, "forged_rejected": False, "review_copies_remaining": 0,
             }
         raise ValueError(f"unexpected scenario {sid}")
+
+    def test_cl28_sigkill_state_boundary_initiation_and_outcome_audit(self) -> None:
+        """CL-28: Sending SIGKILL mid-flight after external effect initiation preserves the durable
+        initiation audit + unbroken hash chain on disk, and recovery records the reconciled outcome
+        without duplicating the external FHIR write."""
+        import signal
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = str(Path(td) / "cl28_kill.db")
+            audit_path = str(Path(td) / "cl28_kill.audit")
+            qpath = str(Path(td) / "orig.dcm")
+            sop = "cl28-sigkill-sop-1"
+            self._fhir.modes[sop] = "hold_for_kill"
+            kill_ev = threading.Event()
+            self._fhir.kill_ready_event = kill_ev
+            try:
+                self.run_driver("enqueue", db_path, audit_path, sop, "study-kill", "MRN-KILL", qpath)
+                with subprocess.Popen(
+                    [
+                        str(self._exe), "fhir-register", db_path, audit_path, sop,
+                        "127.0.0.1", str(self._fhir.port), f"/ImagingStudy/{sop}", "1", "1", "0",
+                    ],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                ) as proc:
+                    self.assertTrue(kill_ev.wait(timeout=10.0), "FHIR request never reached server before SIGKILL")
+                    os.kill(proc.pid, signal.SIGKILL)
+                    proc.wait(timeout=10.0)
+                    self.assertEqual(proc.returncode, -signal.SIGKILL)
+
+                # Initiation audit record must already be durably synced on disk before SIGKILL
+                pre_audit = Path(audit_path).read_text(encoding="utf-8")
+                self.assertIn(sop, pre_audit)
+                self.assertIn("fhir.initiate", pre_audit)
+                self.assertEqual(self._fhir.write_counts.get(sop, 0), 1)
+
+                # Restart recovery reconciles the in-flight initiation to DONE without duplicate FHIR write
+                rec = self.run_driver(
+                    "recover", db_path, audit_path, sop, "127.0.0.1", str(self._fhir.port), f"/ImagingStudy/{sop}",
+                )
+                self.assertEqual(rec, "state=DONE|orig=true|ver=1|fw=1")
+                self.assertEqual(self._fhir.write_counts.get(sop, 0), 1)
+                post_audit = Path(audit_path).read_text(encoding="utf-8")
+                self.assertGreater(len(post_audit.splitlines()), len(pre_audit.splitlines()))
+            finally:
+                self._fhir.kill_ready_event = None
 
 
 if __name__ == "__main__":

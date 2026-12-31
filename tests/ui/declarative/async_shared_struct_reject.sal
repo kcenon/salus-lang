@@ -11,7 +11,7 @@ async fn c01() { let c = Client { base: 1 }; let f = fetch(&c, 1); f.await; } //
 async fn c02(c: Client) -> i32 { return fetch(&c, 1); } // expect-error: E_TYPE:41 does not produce a storable future
 async fn c03() { let c = Client { base: 1 }; let _ = notify(&c); } // expect-error: E_TYPE:54 does not produce a storable future
 async fn c04() { let c = Client { base: 1 }; let w = move || { fetch(&c, 1) }; } // expect-error: E_TYPE:64 does not produce a storable future
-async fn c05() { let c = Client { base: 1 }; task::scope(async |s| { s.spawn(notify(&c)); }).await; } // expect-error: E_BORROW:85 child task cannot capture a shared structure reference
+async fn c05() { let c = Client { base: 1 }; task::scope(async |s| { s.spawn_parallel(read(&c, 1)); }).await; } // expect-error: E_BORROW:92 child task cannot capture a shared structure reference
 async fn c06() { let c = Client { base: 1 }; fetch(&c, consume(c)).await; } // expect-error: E_MOVE:64 shared structure reference is live
 async fn c07() { var c = Client { base: 1 }; fetch(&c, { c = Client { base: 2 }; 0 }).await; } // expect-error: E_MOVE:58 shared structure reference is live
 async fn c08() { let c = Client { base: 1 }; fetch(&c, { next().await; consume(c) }).await; } // expect-error: E_MOVE:80 shared structure reference is live

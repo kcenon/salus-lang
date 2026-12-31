@@ -1,0 +1,8 @@
+// claim: CL-40
+// rule: compile-time data macro include_data! must statically reject network URIs and path traversal
+module claims.cl40.reject_network;
+
+fn main() {
+    let raw = include_data!("https://example.invalid/table.json"); // reject: E_TYPE
+    io::println(raw);
+}

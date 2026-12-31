@@ -1700,7 +1700,7 @@ Expr Parser::parse_array() {
 Expr Parser::parse_path(bool pipe_target) {
     const Position pos = cur_.pos;
     std::string path = expect_name("a name");
-    if ((path == "loinc" || path == "snomed" || path == "kcd") && is_punct("!")) {
+    if ((path == "loinc" || path == "snomed" || path == "kcd" || path == "include_data") && is_punct("!")) {
         mark(formatting::Role::MacroBang);
         advance();
         expect_punct("(", "after " + path + "!");

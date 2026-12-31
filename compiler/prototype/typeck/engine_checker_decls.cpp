@@ -458,7 +458,7 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
         return info;
     if (e.kind == K::Char) { info.char_literal = e.char_value; return info; }
     if (e.kind == K::String) info.constant_scalar = e.text;
-    else if (e.kind == K::CodeLiteral) info.constant_scalar = e.args.front().text;
+    else if (e.kind == K::CodeLiteral && std::holds_alternative<std::monostate>(info.constant_scalar)) info.constant_scalar = e.args.front().text;
     else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
     else if (e.kind == K::Number) {
         if (info.type.kind == Kind::Float32) info.constant_scalar = info.number32;

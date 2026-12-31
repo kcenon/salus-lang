@@ -285,8 +285,8 @@ async fn fetch_priors(pacs: &PacsClient, pid: &PatientId) -> Result<Vec<Study>> 
 }
 
 task::scope(async |s| {                // All child tasks complete before the scope exits
-    s.spawn(fetch_priors(&pacs, &pid)); // Outer borrows require borrowck pass 2 [CL-15] // expect-error: E_BORROW
-    s.spawn(load_reports(&ris, &pid)); // expect-error: E_BORROW
+    s.spawn(fetch_priors(&pacs, &pid)); // Outer shared borrows permitted in scoped same-thread tasks [CL-15]
+    s.spawn(load_reports(&ris, &pid));
 }).await?;
 
 for await msg in mllp_stream { ... }   // Async stream iteration

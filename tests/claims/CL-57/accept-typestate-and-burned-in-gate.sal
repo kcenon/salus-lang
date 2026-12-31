@@ -1,0 +1,82 @@
+// claim: CL-57
+// rule: Absent or YES Burned In Annotation is blocked fail-closed; US/SC requires explicit human PixelReviewTicket; valid datasets mint designated de-identified typestates with (0028,0303)=MODIFIED and export cleanly.
+// out: missing_bia=E_BURNED_IN_UNKNOWN
+// out: yes_bia=E_BURNED_IN_YES
+// out: us_no_ticket=E_PIXEL_REVIEW_REQUIRED
+// out: us_with_ticket=MODIFIED
+// out: ct_pseudo=RESEARCH_EXPORT|kind=PSEUDONYMIZED|sop=1.2.840.999.57.10|pid=SUBJ-001|mod=CT|removed=YES|longitudinal=MODIFIED|bia=NO
+// out: ct_anon=RESEARCH_EXPORT|kind=ANONYMIZED|sop=1.2.840.999.57.10|mod=CT|removed=YES|longitudinal=MODIFIED|bia=NO
+module cl57.accept;
+
+import salus.clinical.deid_export;
+
+fn main() {
+    let raw_missing = deid_export::RawDicomSnapshot {
+        sop_uid: "1.2.840.999.57.1",
+        modality: "CT",
+        burned_in_annotation: "",
+        patient_id: "PAT-001",
+        patient_name: "DOE^JANE",
+        study_date: "20261231",
+        institution: "SYNTHETIC",
+    };
+    match deid_export::pseudonymize_snapshot(&raw_missing, "SUBJ-001", None) {
+        Ok(_) => io::println("unexpected"),
+        Err(e) => io::println(f"missing_bia={e.code}"),
+    }
+
+    let raw_yes = deid_export::RawDicomSnapshot {
+        sop_uid: "1.2.840.999.57.2",
+        modality: "CT",
+        burned_in_annotation: "YES",
+        patient_id: "PAT-002",
+        patient_name: "DOE^JOHN",
+        study_date: "20261231",
+        institution: "SYNTHETIC",
+    };
+    match deid_export::anonymize_snapshot(&raw_yes, None) {
+        Ok(_) => io::println("unexpected"),
+        Err(e) => io::println(f"yes_bia={e.code}"),
+    }
+
+    let raw_us = deid_export::RawDicomSnapshot {
+        sop_uid: "1.2.840.999.57.3",
+        modality: "US",
+        burned_in_annotation: "NO",
+        patient_id: "PAT-003",
+        patient_name: "KIM^MIN",
+        study_date: "20261231",
+        institution: "SYNTHETIC",
+    };
+    match deid_export::anonymize_snapshot(&raw_us, None) {
+        Ok(_) => io::println("unexpected"),
+        Err(e) => io::println(f"us_no_ticket={e.code}"),
+    }
+    match deid_export::approve_reviewed_pixels("1.2.840.999.57.3", "REV-42") {
+        Err(e) => io::println(e.code),
+        Ok(ticket) => {
+            match deid_export::anonymize_snapshot(&raw_us, Some(ticket)) {
+                Err(e) => io::println(e.code),
+                Ok(anon_us) => io::println(f"us_with_ticket={anon_us.longitudinal_temporal_modified()}"),
+            }
+        },
+    }
+
+    let raw_ct = deid_export::RawDicomSnapshot {
+        sop_uid: "1.2.840.999.57.10",
+        modality: "CT",
+        burned_in_annotation: "NO",
+        patient_id: "PAT-010",
+        patient_name: "LEE^SEO",
+        study_date: "20261231",
+        institution: "SYNTHETIC",
+    };
+    match deid_export::pseudonymize_snapshot(&raw_ct, "SUBJ-001", None) {
+        Err(e) => io::println(e.code),
+        Ok(pds) => io::println(f"ct_pseudo={deid_export::export_pseudonymized_for_research(&pds)}"),
+    }
+    match deid_export::anonymize_snapshot(&raw_ct, None) {
+        Err(e) => io::println(e.code),
+        Ok(ads) => io::println(f"ct_anon={deid_export::export_anonymized_for_research(&ads)}"),
+    }
+}

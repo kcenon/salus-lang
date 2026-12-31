@@ -1,0 +1,19 @@
+// claim: CL-42
+// rule: Explicit #[repr(C)] structs and C-compatible scalar signatures pass static extern "C" FFI validation.
+// out: packet=104:7
+module cl42.accept_repr_c;
+
+#[repr(C)]
+struct CPacket {
+    port: i32;
+    code: i32;
+}
+
+extern "C" {
+    fn c_noop_packet(p: &CPacket) -> i32;
+}
+
+fn main() {
+    let pkt = CPacket { port: 104, code: 7 };
+    io::println(f"packet={pkt.port}:{pkt.code}");
+}

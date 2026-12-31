@@ -638,6 +638,123 @@ class PkgLockImportTests(unittest.TestCase):
             )
             self.assertNotEqual(inj.returncode, 0)
 
+    def test_cl40_manifest_pinned_data_macro_and_isolation(self) -> None:
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "tables"
+            data_dir.mkdir()
+            data_file = data_dir / "loinc_subset.txt"
+            payload = "2345-7|Glucose\n718-7|Hemoglobin\n"
+            data_file.write_text(payload, encoding="utf-8")
+            digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+            proj = root / "app.salproj"
+            proj.write_text(
+                'entry "main.sal";\n'
+                f'data "tables/loinc_subset.txt" sha256 "{digest}";\n',
+                encoding="utf-8",
+            )
+            main_sal = root / "main.sal"
+            main_sal.write_text(
+                "module app;\n"
+                "fn main() {\n"
+                '    let tbl = include_data!("tables/loinc_subset.txt");\n'
+                "    io::println(tbl);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # 1) Repeated MIR and Native (--release) runs yield identical deterministic output; AST emits E_AST.
+            chk = subprocess.run([str(SALUS), "check", str(proj)], capture_output=True, text=True)
+            self.assertEqual((chk.returncode, chk.stdout, chk.stderr), (0, "", ""))
+
+            mir1 = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            mir2 = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            self.assertEqual(mir1.returncode, 0, mir1.stderr)
+            self.assertEqual(mir1.stdout, payload + "\n")
+            self.assertEqual(mir1.stdout, mir2.stdout)
+
+            ast = subprocess.run([str(SALUS), "run", "--engine", "ast", str(proj)], capture_output=True, text=True)
+            self.assertEqual(ast.returncode, 1)
+            self.assertEqual(ast.stdout, "")
+            self.assertIn("[E_AST]", ast.stderr)
+
+            exe = root / "app_rel"
+            bld = subprocess.run([str(SALUS), "build", "--release", "-o", str(exe), str(proj)], capture_output=True, text=True)
+            self.assertEqual(bld.returncode, 0, bld.stderr)
+            nat = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual((nat.returncode, nat.stdout, nat.stderr), (0, mir1.stdout, ""))
+
+            # 2) Mutating 1 byte of the pinned data file is rejected with E_PROJECT digest mismatch.
+            data_file.write_text(payload + "X", encoding="utf-8")
+            tampered = subprocess.run([str(SALUS), "check", str(proj)], capture_output=True, text=True)
+            self.assertEqual(tampered.returncode, 1)
+            self.assertIn("[E_PROJECT]", tampered.stderr)
+            self.assertIn("digest mismatch", tampered.stderr)
+            data_file.write_text(payload, encoding="utf-8")
+
+            # 3) Symlink data file is rejected by project::load.
+            outside = root / "outside.txt"
+            outside.write_text(payload, encoding="utf-8")
+            sym = data_dir / "sym.txt"
+            sym.symlink_to(outside)
+            sym_proj = root / "sym.salproj"
+            sym_proj.write_text(
+                'entry "main.sal";\n'
+                f'data "tables/sym.txt" sha256 "{digest}";\n',
+                encoding="utf-8",
+            )
+            sym_chk = subprocess.run([str(SALUS), "check", str(sym_proj)], capture_output=True, text=True)
+            self.assertEqual(sym_chk.returncode, 1)
+            self.assertIn("[E_PROJECT]", sym_chk.stderr)
+            self.assertIn("symlink", sym_chk.stderr)
+
+            # 4) Path traversal, absolute paths, and network URIs in manifest `data` or `include_data!` are rejected.
+            for bad_path in ("../escape.txt", "/etc/hosts", "https://example.invalid/x.txt"):
+                bad_proj = root / "bad.salproj"
+                bad_proj.write_text(
+                    'entry "main.sal";\n'
+                    f'data "{bad_path}" sha256 "{digest}";\n',
+                    encoding="utf-8",
+                )
+                bad_res = subprocess.run([str(SALUS), "project", "--check", str(bad_proj)], capture_output=True, text=True)
+                self.assertEqual(bad_res.returncode, 1, bad_path)
+                self.assertIn("[E_PROJECT]", bad_res.stderr, bad_path)
+
+            # 5) Undeclared file in include_data! is statically rejected even when file exists on disk.
+            extra = data_dir / "undeclared.txt"
+            extra.write_text("secret", encoding="utf-8")
+            main_sal.write_text(
+                "module app;\n"
+                "fn main() {\n"
+                '    let _ = include_data!("tables/undeclared.txt");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            undec = subprocess.run([str(SALUS), "check", str(proj)], capture_output=True, text=True)
+            self.assertEqual(undec.returncode, 1)
+            self.assertIn("[E_TYPE]", undec.stderr)
+            self.assertIn("pre-declared", undec.stderr)
+
+            # 6) salus.lock `data` pin rejects tampered data file and invalid data pin syntax.
+            bad_lock = root / "bad_data.lock"
+            bad_lock.write_text(
+                '[package]\n'
+                'name = "dep"\n'
+                'path = "main.sal"\n'
+                f'digest = "{hashlib.sha256(main_sal.read_bytes()).hexdigest()}"\n'
+                f'signature = "{"0" * 64}"\n'
+                'data = "https://bad.invalid/x:00"\n',
+                encoding="utf-8",
+            )
+            bad_lock_res = subprocess.run(
+                [str(SALUS), "pkg", "verify", "--key", "k", str(bad_lock)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_lock_res.returncode, 0)
+            self.assertIn("invalid data pin", bad_lock_res.stderr)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

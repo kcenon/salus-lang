@@ -258,6 +258,7 @@ private:
         int depth;
         bool contract;
         bool phi_map;
+        const Expr* scoped_spawn_call;
         bool owns;
         bool closure;
         bool cell;
@@ -271,6 +272,7 @@ private:
               loop(std::exchange(c.loop_break_, nullptr)),
               depth(std::exchange(c.scope_depth_, 0)),
               contract(std::exchange(c.in_contract_, false)), phi_map(std::exchange(c.in_phi_map_, false)),
+              scoped_spawn_call(std::exchange(c.scoped_spawn_call_, nullptr)),
               owns(std::exchange(c.uses_owned_, false)),
               closure(std::exchange(c.in_closure_, is_closure)), cell(std::exchange(c.in_cell_, false)) {
             if (!is_closure && (!fn.local || fn.type_parameter) && !local_default) {
@@ -291,6 +293,7 @@ private:
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
             checker.in_phi_map_ = phi_map;
+            checker.scoped_spawn_call_ = scoped_spawn_call;
             checker.uses_owned_ = owns;
             checker.in_closure_ = closure;
             checker.in_cell_ = cell;
@@ -2128,6 +2131,7 @@ private:
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
     bool in_phi_map_ = false;
+    const Expr* scoped_spawn_call_ = nullptr;
     int unsafe_depth_ = 0;
     std::unordered_map<std::string, Signature> extern_functions_;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.

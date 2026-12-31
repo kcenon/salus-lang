@@ -1,0 +1,18 @@
+// claim: CL-20
+// rule: Product code without test-only or dev:: dependencies compiles and executes cleanly across all engines and --release.
+// release
+// out: prod=42
+module cl20.accept_product;
+
+#[test_only]
+fn synthetic_fixture() -> i32 {
+    7
+}
+
+fn prod_value() -> i32 {
+    42
+}
+
+fn main() {
+    io::println(f"prod={prod_value()}");
+}

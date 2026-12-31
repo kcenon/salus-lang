@@ -1177,6 +1177,25 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, const Type* expect
         return record(e, simple_type(Kind::Text));
     case Expr::Kind::CodeLiteral: {
         const Expr& literal = e.args.front();
+        if (e.text == "include_data") {
+            const std::string& rel = literal.text;
+            if (rel.empty() || rel.find('\0') != std::string::npos ||
+                rel.find("://") != std::string::npos || rel.starts_with('/') ||
+                rel.find("..") != std::string::npos) {
+                fail(literal.pos, "E_TYPE",
+                     "compile-time macro `include_data!` forbids network URIs, absolute paths, and path traversal [CL-40]");
+            }
+            const auto found = program_.pinned_data_contents.find(rel);
+            if (found == program_.pinned_data_contents.end()) {
+                fail(literal.pos, "E_TYPE",
+                     "compile-time macro `include_data!` requires `" + rel +
+                         "` to be pre-declared with a pinned sha256 in the project manifest [CL-40]");
+            }
+            ExprInfo info;
+            info.type = simple_type(Kind::Text);
+            info.constant_scalar = found->second;
+            return record(e, std::move(info));
+        }
         if (e.text == "loinc") {
             validate_loinc(literal.text, literal.pos);
             return record(e, simple_type(Kind::LoincCode));

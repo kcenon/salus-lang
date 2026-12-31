@@ -467,3 +467,64 @@ export fn parse_dose_entry(entry: str, aliases: &UnitAliasPolicy) -> Result<Pars
     }
     return Ok(parsed);
 }
+
+// --- Substance-parameterized International Units (`CL-14`) ---
+// Bare `[IU]` is forbidden by ISMP safety rules; biological potency must be tagged with its substance.
+
+/// Phantom substance marker for insulin biological units (`CL-14`).
+export struct Insulin;
+/// Phantom substance marker for heparin biological units (`CL-14`).
+export struct Heparin;
+/// Phantom substance marker for penicillin G biological units (`CL-14`).
+export struct PenicillinG;
+
+/// Substance-parameterized biological unit quantity (`CL-14`).
+/// `Iu<Insulin>` and `Iu<Heparin>` are statically distinct types and cannot be mixed (`E_TYPE`).
+export struct Iu<Substance> {
+    raw_units: f64;
+
+    #[req("REQ-CL14-UNITS")]
+    export fn amount(&self) -> f64 {
+        self.raw_units
+    }
+
+    #[req("REQ-CL14-UNITS")]
+    export fn checked_add(&self, other: &Iu<Substance>) -> Result<Iu<Substance>, UnitPolicyError> {
+        let sum = self.raw_units + other.raw_units;
+        if !sum.is_finite() || sum <= 0.0 {
+            return Err(make_err(
+                UnitPolicyErrorKind::NonPositiveDose,
+                "biological unit sum must be finite and positive",
+                "",
+            ));
+        }
+        Ok(Iu::<Substance> { raw_units: sum })
+    }
+}
+
+/// Constructs a validated `Iu<Insulin>` biological dose (`CL-14`).
+#[req("REQ-CL14-UNITS")]
+export fn insulin_iu(units: f64) -> Result<Iu<Insulin>, UnitPolicyError> {
+    if !units.is_finite() || units <= 0.0 {
+        return Err(make_err(UnitPolicyErrorKind::NonPositiveDose, "insulin IU must be finite and positive", ""));
+    }
+    Ok(Iu::<Insulin> { raw_units: units })
+}
+
+/// Constructs a validated `Iu<Heparin>` biological dose (`CL-14`).
+#[req("REQ-CL14-UNITS")]
+export fn heparin_iu(units: f64) -> Result<Iu<Heparin>, UnitPolicyError> {
+    if !units.is_finite() || units <= 0.0 {
+        return Err(make_err(UnitPolicyErrorKind::NonPositiveDose, "heparin IU must be finite and positive", ""));
+    }
+    Ok(Iu::<Heparin> { raw_units: units })
+}
+
+/// Constructs a validated `Iu<PenicillinG>` biological dose (`CL-14`).
+#[req("REQ-CL14-UNITS")]
+export fn penicillin_g_iu(units: f64) -> Result<Iu<PenicillinG>, UnitPolicyError> {
+    if !units.is_finite() || units <= 0.0 {
+        return Err(make_err(UnitPolicyErrorKind::NonPositiveDose, "penicillin G IU must be finite and positive", ""));
+    }
+    Ok(Iu::<PenicillinG> { raw_units: units })
+}

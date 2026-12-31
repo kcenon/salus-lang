@@ -1,0 +1,11 @@
+#![safety_class(C)]
+// claim: CL-18
+// rule: Class C exported functions cannot return raw unbounded f64 values; must use a RangeValue or clinical quantity (E_PROFILE).
+module cl18.reject_float_export;
+
+#[req("REQ-CL18-FLOAT")]
+export fn raw_rate(x: i32) -> f64 { // reject: E_PROFILE
+    x as f64
+}
+
+fn main() {}

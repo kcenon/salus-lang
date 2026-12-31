@@ -35,7 +35,7 @@ BUILD_DIR = PROTOTYPE / "build"
 
 # frontend.cpp 표마다의 통과 건수다. 사례를 더하거나 빼면 여기도 손으로 고친다.
 EXPECTED_STDOUT = (
-    "format_number: 24 passed\n"
+    "format_number: 26 passed\n"
     "float_bounds: 12 passed\n"
     "i32: 38 passed\n"
     "scalar_text: 24 passed\n"

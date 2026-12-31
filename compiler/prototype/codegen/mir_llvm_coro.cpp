@@ -685,30 +685,45 @@ void FunctionEmitter::spawn(const Instruction& ins) {
     for (std::size_t k = 0; k < callee.parameters; ++k) {
         const Type type = callee.slots[k];
         if (slot_type(arg(ins, k + 1)) != type) invalid("spawn argument type mismatch");
-        if (owns_type(type) && !is_arc_type(ctx_.module, type)) invalid("move-only spawn parameter");
+        const bool borrowed_param = !job && owns_type(type) && !has_owner_param(callee, k);
+        if (owns_type(type) && !borrowed_param && !is_arc_type(ctx_.module, type)) invalid("move-only spawn parameter");
     }
     const std::string scope_value = load(scope);
     ctx_.runtime.args_new = true;
     const std::string box = throwing_call("ptr", "@salus_args_new", "i32 " + std::to_string(callee.parameters));
     for (std::size_t k = 0; k < callee.parameters; ++k) {
         const Type type = callee.slots[k];
-        const std::string value = load(ins.args[k + 1]);
         const std::string index = std::to_string(k);
-        if (is_copy_array(type)) {
-            ctx_.runtime.args_keep_array = true;
-            line("call void @salus_args_keep_array(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
-        } else if (is_counted_text(type)) {
-            ctx_.runtime.args_keep_text = true;
-            line("call void @salus_args_keep_text(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
-        } else if (is_arc_type(ctx_.module, type)) {
-            ctx_.runtime.args_keep_owned = true;
-            line("call void @salus_args_keep_owned(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
-            clear(ins.args[k + 1]);
-        } else {
+        if (is_unboxed_param_borrowed(callee, k)) {
             ctx_.runtime.args_cell = true;
+            const std::string addr = unboxed_ptr(ins.args[k + 1]);
             const std::string cell = temp();
             line(cell + " = call ptr @salus_args_cell(ptr " + box + ", i32 " + index + ")");
-            line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
+            line("store ptr " + addr + ", ptr " + cell);
+        } else if (ctx_.unboxed.is_unboxed(type)) {
+            ctx_.runtime.args_cell = true;
+            const std::string value = load_unboxed_val(ins.args[k + 1]);
+            const std::string cell = temp();
+            line(cell + " = call ptr @salus_args_cell(ptr " + box + ", i32 " + index + ")");
+            line("store " + val_llvm_type(type) + ' ' + value + ", ptr " + cell);
+        } else {
+            const std::string value = load(ins.args[k + 1]);
+            if (is_copy_array(type)) {
+                ctx_.runtime.args_keep_array = true;
+                line("call void @salus_args_keep_array(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else if (is_counted_text(type)) {
+                ctx_.runtime.args_keep_text = true;
+                line("call void @salus_args_keep_text(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else if (is_arc_type(ctx_.module, type) && has_owner_param(callee, k)) {
+                ctx_.runtime.args_keep_owned = true;
+                line("call void @salus_args_keep_owned(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+                clear(ins.args[k + 1]);
+            } else {
+                ctx_.runtime.args_cell = true;
+                const std::string cell = temp();
+                line(cell + " = call ptr @salus_args_cell(ptr " + box + ", i32 " + index + ")");
+                line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
+            }
         }
     }
     if (coroutine_) {
@@ -1118,20 +1133,25 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
     for (Index p = 0; p < target.parameters; ++p) {
         const Type type = target.slots[p];
         if (type == Type::Unit) invalid("unit parameter");
-        const bool is_arc = type.kind == Type::Struct && type.shape < ctx.module.structures.size() &&
-                            ctx.module.structures[type.shape].is_arc;
-        if (ctx.module.owns(type) && !is_arc) invalid("move-only spawn parameter");
+        const bool owner_param = FunctionEmitter::has_owner_param(target, p);
+        const bool borrowed_owned = ctx.module.owns(type) && !owner_param;
+        const bool is_owned_arc = type.kind == Type::Struct && type.shape < ctx.module.structures.size() &&
+                                  ctx.module.structures[type.shape].is_arc && owner_param;
+        if (ctx.module.owns(type) && !borrowed_owned && !is_owned_arc) invalid("move-only spawn parameter");
+        const std::string param_ty = borrowed_owned
+            ? std::string("ptr")
+            : (ctx.unboxed.is_unboxed(type) ? ctx.unboxed.val_type(type) : llvm_type(type));
         ctx.runtime.args_cell = true;
         const std::string index = std::to_string(p);
         out << "  %c" << index << " = call ptr @salus_args_cell(ptr %args, i32 " << index << ")\n";
-        if (is_arc) {
+        if (is_owned_arc) {
             ctx.runtime.arc = true;
             out << "  %raw" << index << " = load ptr, ptr %c" << index << '\n';
             out << "  %v" << index << " = call ptr @salus_arc_clone(ptr %raw" << index << ")\n";
         } else {
-            out << "  %v" << index << " = load " << llvm_type(type) << ", ptr %c" << index << '\n';
+            out << "  %v" << index << " = load " << param_ty << ", ptr %c" << index << '\n';
         }
-        list += ", " + llvm_type(type) + " %v" + index;
+        list += ", " + param_ty + " %v" + index;
     }
     if (target.result == Type::I32) {
         out << "  %result = call i32 " << function_symbol(function) << '(' << list << ")\n  ret i32 %result\n";
@@ -1151,20 +1171,25 @@ void emit_coro_task_callback(const Context& ctx, Index function, std::ostream& o
     for (Index p = 0; p < target.parameters; ++p) {
         const Type type = target.slots[p];
         if (type == Type::Unit) invalid("unit parameter");
-        const bool is_arc = type.kind == Type::Struct && type.shape < ctx.module.structures.size() &&
-                            ctx.module.structures[type.shape].is_arc;
-        if (ctx.module.owns(type) && !is_arc) invalid("move-only spawn parameter");
+        const bool owner_param = FunctionEmitter::has_owner_param(target, p);
+        const bool borrowed_owned = ctx.module.owns(type) && !owner_param;
+        const bool is_owned_arc = type.kind == Type::Struct && type.shape < ctx.module.structures.size() &&
+                                  ctx.module.structures[type.shape].is_arc && owner_param;
+        if (ctx.module.owns(type) && !borrowed_owned && !is_owned_arc) invalid("move-only spawn parameter");
+        const std::string param_ty = borrowed_owned
+            ? std::string("ptr")
+            : (ctx.unboxed.is_unboxed(type) ? ctx.unboxed.val_type(type) : llvm_type(type));
         ctx.runtime.args_cell = true;
         const std::string index = std::to_string(p);
         out << "  %c" << index << " = call ptr @salus_args_cell(ptr %args, i32 " << index << ")\n";
-        if (is_arc) {
+        if (is_owned_arc) {
             ctx.runtime.arc = true;
             out << "  %raw" << index << " = load ptr, ptr %c" << index << '\n';
             out << "  %v" << index << " = call ptr @salus_arc_clone(ptr %raw" << index << ")\n";
         } else {
-            out << "  %v" << index << " = load " << llvm_type(type) << ", ptr %c" << index << '\n';
+            out << "  %v" << index << " = load " << param_ty << ", ptr %c" << index << '\n';
         }
-        list += ", " + llvm_type(type) + " %v" + index;
+        list += ", " + param_ty + " %v" + index;
     }
     out << "  %frame = call ptr " << coro_new_symbol(function) << '(' << list << ")\n"
         << "  ret ptr %frame\n}\n\n";

@@ -39,6 +39,9 @@ extern "C" {
     fn salus_rt_dicom_read_part10(path: str) -> i32;
     fn salus_rt_dicom_deidentify_ps315(handle: i32) -> i32;
     fn salus_rt_dicom_free(handle: i32) -> i32;
+    fn salus_rt_dicom_decode_frame_sandboxed(dcm_path: str, frame_idx: i32, timeout_ms: i32, fault_mode: i32) -> i32;
+    fn salus_rt_pacs_det_roi_mean_hu(le16_hex: str, signed_rep: i32, slope: f64, intercept: f64) -> i32;
+    fn salus_rt_pacs_det_distance3_mm(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> i32;
     fn salus_rt_bridge_hl7_orm_to_mwl(hl7_orm: str, dst_dicom_handle: i32) -> i32;
     fn salus_rt_bridge_hl7_orm_hex_to_mwl(hl7_orm_hex: str, dst_dicom_handle: i32) -> i32;
     fn salus_rt_dimse_echo_scp_start(ae_title: str, port: i32) -> i32;
@@ -2250,4 +2253,84 @@ export fn open_store_scp_mtls_ae(
         return Err(DicomError { code: h, op: "store_scp_start_mtls_ae" });
     }
     Ok(DicomStoreScp { handle: h })
+}
+
+/// Decodes a DICOM Part 10 pixel frame inside an isolated child process (`CL-75`).
+/// `fault_mode`: `0` = normal decode, `1` = child crash test, `2` = unauthorized file open denial test, `3` = timeout kill test.
+export struct SandboxedDecodeOutcome {
+    export byte_len: i32;
+    export child_pid: i64;
+    export pixel_hex: str;
+}
+
+fn call_decode_frame_sandboxed(dcm_path: str, frame_idx: i32, timeout_ms: i32, fault_mode: i32) -> i32 {
+    #[safety("salus_rt_dicom_decode_frame_sandboxed forks a resource-limited child process to parse untrusted pixel data")]
+    unsafe {
+        salus_rt_dicom_decode_frame_sandboxed(dcm_path, frame_idx, timeout_ms, fault_mode)
+    }
+}
+
+fn call_det_roi_mean_hu(le16_hex: str, signed_rep: i32, slope: f64, intercept: f64) -> i32 {
+    #[safety("salus_rt_pacs_det_roi_mean_hu executes non-contracted IEEE-754 sequential ROI mean on validated hex")]
+    unsafe {
+        salus_rt_pacs_det_roi_mean_hu(le16_hex, signed_rep, slope, intercept)
+    }
+}
+
+fn call_det_distance3_mm(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> i32 {
+    #[safety("salus_rt_pacs_det_distance3_mm executes non-contracted IEEE-754 Euclidean distance")]
+    unsafe {
+        salus_rt_pacs_det_distance3_mm(ax, ay, az, bx, by, bz)
+    }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn decode_frame_sandboxed(
+    dcm_path: str,
+    frame_idx: i32,
+    timeout_ms: i32,
+    fault_mode: i32,
+) -> Result<SandboxedDecodeOutcome, DicomError> {
+    if has_nul(dcm_path) {
+        return Err(DicomError { code: -7, op: "decode_frame_sandboxed_nul" });
+    }
+    let rc: i32 = call_decode_frame_sandboxed(dcm_path, frame_idx, timeout_ms, fault_mode);
+    if rc < 0 {
+        let detail = call_last_str();
+        return Err(DicomError { code: rc, op: detail });
+    }
+    let cpid = call_last_i64();
+    let hex = call_last_str();
+    Ok(SandboxedDecodeOutcome { byte_len: rc, child_pid: cpid, pixel_hex: hex })
+}
+
+/// Deterministic non-contracted IEEE-754 CPU ROI mean HU kernel (`CL-68`).
+#[req("REQ-MED-DICOM")]
+export fn det_roi_mean_hu(le16_hex: str, signed_rep: bool, slope: f64, intercept: f64) -> Result<f64, DicomError> {
+    if has_nul(le16_hex) {
+        return Err(DicomError { code: -7, op: "det_roi_mean_hu_nul" });
+    }
+    let sr: i32 = if signed_rep { 1 } else { 0 };
+    let rc: i32 = call_det_roi_mean_hu(le16_hex, sr, slope, intercept);
+    if rc != 0 {
+        return Err(DicomError { code: rc, op: "det_roi_mean_hu" });
+    }
+    Ok(call_last_f64())
+}
+
+/// Deterministic non-contracted IEEE-754 CPU 3D Euclidean distance kernel in mm (`CL-68`).
+#[req("REQ-MED-DICOM")]
+export fn det_distance3_mm(
+    ax: f64,
+    ay: f64,
+    az: f64,
+    bx: f64,
+    by: f64,
+    bz: f64,
+) -> Result<f64, DicomError> {
+    let rc: i32 = call_det_distance3_mm(ax, ay, az, bx, by, bz);
+    if rc != 0 {
+        return Err(DicomError { code: rc, op: "det_distance3_mm" });
+    }
+    Ok(call_last_f64())
 }

@@ -255,7 +255,8 @@ inline bool arg_transfers_ownership(const Module& module, const Function& fn, co
     case ArgTransfer::ReturnValue:
         return arg_index == 0 && !fn.result_borrowed;
     case ArgTransfer::SpawnArgs:
-        return arg_index >= 1;
+        return arg_index >= 1 && inst.target < module.functions.size() &&
+               is_owner_slot(module.functions[inst.target], static_cast<Index>(arg_index - 1));
     case ArgTransfer::SpawnJobArgs:
         return arg_index >= 1 && arg_index + 1 < inst.args.size();
     case ArgTransfer::SuperviseArgs:

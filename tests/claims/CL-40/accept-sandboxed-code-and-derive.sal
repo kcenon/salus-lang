@@ -1,0 +1,16 @@
+// claim: CL-40
+// rule: sandboxed #[derive(Clone)] and compile-time code macros expand deterministically without file or network I/O
+// out: 2345-7|42
+module claims.cl40.accept_sandboxed;
+
+#[derive(Clone)]
+struct Specimen {
+    code: Code<Loinc>;
+    value: i32;
+}
+
+fn main() {
+    let a = Specimen { code: loinc!("2345-7"), value: 42 };
+    let b = a.clone();
+    io::println(f"{b.code}|{b.value}");
+}

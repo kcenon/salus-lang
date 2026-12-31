@@ -287,8 +287,8 @@ async fn fetch_priors(pacs: &PacsClient, pid: &PatientId) -> Result<Vec<Study>> 
 }
 
 task::scope(async |s| {                // 스코프가 끝나기 전에 모든 자식 태스크가 끝난다
-    s.spawn(fetch_priors(&pacs, &pid)); // 스코프 밖의 대여는 2차부터 허용된다 [CL-15] // expect-error: E_BORROW
-    s.spawn(load_reports(&ris, &pid)); // expect-error: E_BORROW
+    s.spawn(fetch_priors(&pacs, &pid)); // 스코프 밖 공유 대여는 같은 스레드 자식 태스크에서 허용된다 [CL-15]
+    s.spawn(load_reports(&ris, &pid));
 }).await?;
 
 for await msg in mllp_stream { ... }   // 비동기 스트림 순회

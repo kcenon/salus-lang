@@ -1,0 +1,12 @@
+// claim: CL-20
+// rule: Product code cannot call #[test_only] helpers; compiler rejects statically with E_PROFILE.
+module cl20.reject_test_only;
+
+#[test_only]
+fn synthetic_fixture() -> i32 {
+    7
+}
+
+fn main() {
+    let _v = synthetic_fixture(); // reject: E_PROFILE
+}
