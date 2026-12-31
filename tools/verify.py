@@ -334,7 +334,8 @@ STAGE_INPUTS = {
         "stdlib/",
         "tests/prototype/test_cli_evidence_coverage.py",
     ),
-    "units-display-entry": (PROCESSOR, "tests/prototype/test_units_display_entry.py"),
+    "units-display-entry": (PROCESSOR, "stdlib/salus/clinical/units.sal", "tests/run/p0-units-display-entry.sal", "tests/prototype/test_units_display_entry.py"),
+    "release-output-channels": (PROCESSOR, "stdlib/salus/", "tests/prototype/test_release_output_channels.py"),
     "scoped-async-borrow": (PROCESSOR, "tests/prototype/test_scoped_async_borrow.py"),
     "multiplatform-docker": (
         "Dockerfile",
@@ -480,7 +481,7 @@ STAGE_INPUTS = {
                              "tests/prototype/support/imaging_recovery.sal",
                              "tests/prototype/support/pacs_before_ack.c", "examples/dicom/"),
     "rt-observability-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_observability_abi.py"),
-    "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py"),
+    "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "review/m1-dicom/corpus/", "tests/ui/declarative/dicom_typed_tag_reject.sal", "tests/prototype/test_rt_pacs_bridge_abi.py"),
     "kcenon-live-link": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py", "tests/prototype/test_pacs_v2_client.py"),
     "build-autolink": (PROCESSOR, "stdlib/", "runtime/", "tools/kcenon_deps.py", "tests/prototype/test_build_autolink.py"),
     "i64-arithmetic": (PROCESSOR, "tests/prototype/test_i64_arithmetic.py"),
@@ -581,6 +582,7 @@ CI_PROFILES = {
         "volume-3d-acceptance", "dicom-mpps-acceptance", "fhirpath-subset-acceptance",
         "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io",
         "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib",
+        "release-output-channels",
         "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
         "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
         "build-autolink", "i64-arithmetic", "pkg-lock-imports",
@@ -893,6 +895,12 @@ CASES = (
     Case("hl7-lenient-profile", "tests/run/p0-hl7-lenient-profile.sal", merge=True,
          check=(0, "", None), run=(0, "", None),
          effects=("audit:hl7.lenient.warn deviation=missing_msh12",)),
+    Case("units-display-entry", "tests/run/p0-units-display-entry.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("net-bounded-timeouts", "tests/run/p0-net-bounded-timeouts.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("idempotent-archive", "tests/run/p0-idempotent-archive.sal",
+         check=(0, "", None), run=(0, "", None)),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,
@@ -1356,6 +1364,7 @@ def full_stages(binary):
     yield "cli-seal-diagnostics", "unittest", py + ["tests/prototype/test_cli_seal_diagnostics.py"], None
     yield "cli-evidence-coverage", "unittest", py + ["tests/prototype/test_cli_evidence_coverage.py"], None
     yield "units-display-entry", "unittest", py + ["tests/prototype/test_units_display_entry.py"], None
+    yield "release-output-channels", "unittest", py + ["tests/prototype/test_release_output_channels.py", str(binary)], None
     yield "scoped-async-borrow", "unittest", py + ["tests/prototype/test_scoped_async_borrow.py"], None
     yield "multiplatform-docker", "unittest", py + ["tests/prototype/test_multiplatform_docker.py"], None
     yield "devcontainer-contract", "unittest", py + ["tests/prototype/test_devcontainer_contract.py"], None

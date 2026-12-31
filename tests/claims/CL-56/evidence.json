@@ -1,0 +1,17 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-56",
+  "status": "tested",
+  "scope": "salus-dicom-typed-ps36: salus.dicom curated PS3.6 dictionary, nominal typed tag descriptors (public/PHI/PatientId/U16/F64), compile-time tag/PHI type mismatch rejection, 4-state Absent/Empty/Value/Err separation, and open_part10_with_report Explicit VR mismatch flagging with strict use-time rejection verified on C99 and kcenon parity tests",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "prototype-quality.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_rt_pacs_bridge_abi.py",
+    "tests/backends/test_c99_vs_kcenon_parity.py",
+    "tests/prototype/test_declarative_sal_runner.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-23",
+  "status": "tested",
+  "scope": "salus-clinical-units-and-cli: salus.clinical.units (format_dose, format_measurement, parse_entry, parse_dose_entry) and salus units CLI enforce explicit UCUM units, leading zeros, dose trailing-zero stripping, measurement precision preservation, and ISMP forbidden abbreviation rejection across 3 engines and HZ-P0-14 acceptance scenarios; UI screen usability remains product IEC 62366 scope",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "prototype-quality.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_units_display_entry.py",
+    "tests/acceptance/test_acceptance.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

@@ -1,0 +1,41 @@
+module p0.idempotent_archive;
+
+import salus.workflow;
+
+fn outcome_name(o: &workflow::ArchiveWriteOutcome) -> str {
+    match *o {
+        workflow::ArchiveWriteOutcome::StoredNew => "StoredNew",
+        workflow::ArchiveWriteOutcome::IdempotentMatch => "IdempotentMatch",
+        workflow::ArchiveWriteOutcome::HashMismatchConflict => "HashMismatchConflict",
+    }
+}
+
+fn main() {
+    var reg = workflow::archive_registry_new();
+    let uid = "1.2.840.999.21.1";
+
+    // 1. First inbound copy quarantined and archived
+    let s1 = workflow::ingest_to_quarantine(&mut reg, uid, "sha256:aaa111");
+    let o1 = workflow::archive_write_idempotent(&mut reg, s1, uid, "sha256:aaa111");
+    assert(outcome_name(&o1) == "StoredNew");
+    assert(workflow::can_delete_quarantine_original(&reg, s1, &o1));
+    assert(workflow::can_register_fhir_for_slot(&reg, s1, &o1));
+
+    // 2. Retry with identical UID and identical content hash -> idempotent match
+    let s1_retry = workflow::ingest_to_quarantine(&mut reg, uid, "sha256:aaa111");
+    assert(s1_retry == s1);
+    let o2 = workflow::archive_write_idempotent(&mut reg, s1_retry, uid, "sha256:aaa111");
+    assert(outcome_name(&o2) == "IdempotentMatch");
+    assert(workflow::can_register_fhir_for_slot(&reg, s1_retry, &o2));
+
+    // 3. Different content with same SOP Instance UID -> separate quarantine slot, conflict on archive,
+    //    existing archived hash preserved, and neither deletion nor FHIR registration allowed for the conflicting slot.
+    let s2 = workflow::ingest_to_quarantine(&mut reg, uid, "sha256:bbb222");
+    assert(s2 != s1);
+    assert(reg.quarantine.len() == 2);
+    let o3 = workflow::archive_write_idempotent(&mut reg, s2, uid, "sha256:bbb222");
+    assert(outcome_name(&o3) == "HashMismatchConflict");
+    assert(workflow::archived_hash_for_uid(&reg, uid) == "sha256:aaa111");
+    assert(!workflow::can_delete_quarantine_original(&reg, s2, &o3));
+    assert(!workflow::can_register_fhir_for_slot(&reg, s2, &o3));
+}

@@ -16,6 +16,7 @@
 #include "mir.hpp"
 #include "mir_verify.hpp"
 #include "analysis.hpp"
+#include "cli_dap.hpp"
 #include "cli_file.hpp"
 #include "cli_lsp.hpp"
 #include "cli_recording.hpp"
@@ -491,6 +492,7 @@ struct Command {
     std::optional<std::string> keep_sources;
     bool authenticate_sources = false;
     bool embed_input = false;
+    bool pseudonymize_phi = false;
     bool fingerprint = false;
     // run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1: 소스 목록 판 1을 이해하는 클라이언트가 보낸 탐색이다.
     // 연결한 프로그램의 보고서에 "debugger":true를 쓰는 것만 다르다. 실행·출력·종료 코드는 협상하지 않은 탐색과 같다.
@@ -678,7 +680,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
             return salus::cli::recorded_run(program, files, command.record, playback, command.input_file,
                                      command.embed_input, command.action != Action::RunAst, command.action == Action::Debug,
                                      command.editor, command.hits ? &std::cerr : nullptr, options, keep, sources_from,
-                                     command.resumed_notice, command.authenticate_sources, command.safety_class);
+                                     command.resumed_notice, command.authenticate_sources, command.safety_class,
+                                     command.pseudonymize_phi);
         }
         if (command.expected) options.fingerprint = &*command.expected;
         std::optional<salus::coop::ScheduleRun> choices;
@@ -1824,6 +1827,7 @@ int main(int argc, char** argv) try {
         }
         return usage_error("usage: salus lsp [--stdio]");
     }
+    if (argc >= 2 && std::string_view(argv[1]) == "dap") return salus::cli::dap_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "bindgen") return salus::cli_sub::bindgen_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sbom") return salus::cli_sub::sbom_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "provenance") return salus::cli_sub::provenance_command(argc, argv);
@@ -2074,6 +2078,20 @@ int main(int argc, char** argv) try {
                 settings.editor = true;
             } else if (arg == "--show-strings" && command == "debug" && !options.debug_show_strings) {
                 options.debug_show_strings = true;
+            } else if ((arg == "--show-strings-reason" || arg.starts_with("--show-strings-reason=")) &&
+                       command == "debug" && options.debug_show_strings_reason.empty()) {
+                std::string_view raw_reason;
+                if (arg == "--show-strings-reason") {
+                    if (i + 1 >= option_end - 1) return usage_error("--show-strings-reason requires a non-empty reason");
+                    raw_reason = argv[++i];
+                } else {
+                    raw_reason = arg.substr(22);
+                }
+                while (!raw_reason.empty() && (raw_reason.front() == ' ' || raw_reason.front() == '\t')) raw_reason.remove_prefix(1);
+                while (!raw_reason.empty() && (raw_reason.back() == ' ' || raw_reason.back() == '\t')) raw_reason.remove_suffix(1);
+                if (raw_reason.empty() || raw_reason.find_first_of("\r\n") != std::string_view::npos)
+                    return usage_error("--show-strings-reason requires a non-empty single-line reason");
+                options.debug_show_strings_reason = std::string(raw_reason);
             } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < option_end - 1) {
                 settings.record = argv[++i];
             } else if (arg == "--keep-sources" && command == "debug" && !settings.keep_sources && i + 1 < option_end - 1) {
@@ -2082,6 +2100,8 @@ int main(int argc, char** argv) try {
                 settings.authenticate_sources = true;
             } else if (arg == "--embed-input" && (command == "debug" || command == "run") && !settings.embed_input) {
                 settings.embed_input = true;
+            } else if (arg == "--pseudonymize-phi" && (command == "debug" || command == "run") && !settings.pseudonymize_phi) {
+                settings.pseudonymize_phi = true;
             } else if (arg == "--explore-schedules" && command == "run" && !settings.explore) {
                 settings.explore = true;
             } else if (arg == "--fingerprint" && command == "run" && !settings.fingerprint) {
@@ -2127,7 +2147,10 @@ int main(int argc, char** argv) try {
             return usage_error("--record requires an ordinary run with an optional named schedule");
         if (options.debug_show_strings && settings.record)
             return usage_error("--show-strings cannot be combined with --record");
+        if (!options.debug_show_strings_reason.empty() && !options.debug_show_strings)
+            return usage_error("--show-strings-reason requires --show-strings");
         if (settings.embed_input && !settings.record) return usage_error("--embed-input requires --record");
+        if (settings.pseudonymize_phi && !settings.record) return usage_error("--pseudonymize-phi requires --record");
         if (settings.keep_sources && !settings.record) return usage_error("--keep-sources requires --record");
         if (settings.authenticate_sources && !settings.keep_sources)
             return usage_error("--authenticate-sources requires --keep-sources");

@@ -1,0 +1,469 @@
+#![safety_class(B)]
+module salus.clinical.units;
+
+import salus.strings;
+
+/// Category of clinical unit display or input policy rejection (`CL-23`, `HZ-P0-14`).
+export enum UnitPolicyErrorKind {
+    EmptyEntry,
+    MultilineEntry,
+    MissingUnit,
+    InvalidNumber,
+    NonPositiveDose,
+    ForbiddenAbbreviation,
+    DisallowedAlias,
+    UnknownUnit,
+}
+
+/// Structured non-PHI error returned when clinical unit formatting or parsing fails.
+export struct UnitPolicyError {
+    export kind: UnitPolicyErrorKind;
+    export code: str;
+    export message: str;
+    export suggestion: str;
+}
+
+/// Explicit opt-in policy for non-canonical whole-unit entry aliases.
+export struct UnitAliasPolicy {
+    export allow_ml: bool;
+    export allow_mmhg: bool;
+    export allow_mcg: bool;
+}
+
+/// Validated clinical unit entry with separate medication-dose and measurement displays.
+export struct ParsedUnitEntry {
+    export unit: str;
+    export dose_display: str;
+    export measurement_display: str;
+}
+
+/// Returns the default strict alias policy (no non-canonical aliases enabled).
+#[req("REQ-CL23-UNITS")]
+export fn strict_aliases() -> UnitAliasPolicy {
+    UnitAliasPolicy { allow_ml: false, allow_mmhg: false, allow_mcg: false }
+}
+
+/// Builds an alias policy enabling only explicitly selected whole-unit aliases.
+#[req("REQ-CL23-UNITS")]
+export fn clinical_aliases(allow_ml: bool, allow_mmhg: bool, allow_mcg: bool) -> UnitAliasPolicy {
+    UnitAliasPolicy { allow_ml: allow_ml, allow_mmhg: allow_mmhg, allow_mcg: allow_mcg }
+}
+
+fn make_err(kind: UnitPolicyErrorKind, message: str, suggestion: str) -> UnitPolicyError {
+    UnitPolicyError { kind: kind, code: "E_UNIT", message: message, suggestion: suggestion }
+}
+
+fn is_ascii_digit(b: i32) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn is_space_or_tab(b: i32) -> bool {
+    b == 32 || b == 9
+}
+
+fn has_newline(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b == 10 || b == 13 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn trim_hws(s: str) -> str {
+    let n = text::byte_len(s);
+    var start: i32 = 0;
+    while start < n && is_space_or_tab(text::byte_at(s, start)) {
+        start += 1;
+    }
+    var end: i32 = n;
+    while end > start && is_space_or_tab(text::byte_at(s, end - 1)) {
+        end -= 1;
+    }
+    return text::slice(s, start, end);
+}
+
+fn to_lower_ascii(s: str) -> str {
+    let n = text::byte_len(s);
+    var out: str = "";
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b == 65 { out = f"{out}a"; }
+        else if b == 66 { out = f"{out}b"; }
+        else if b == 67 { out = f"{out}c"; }
+        else if b == 68 { out = f"{out}d"; }
+        else if b == 69 { out = f"{out}e"; }
+        else if b == 70 { out = f"{out}f"; }
+        else if b == 71 { out = f"{out}g"; }
+        else if b == 72 { out = f"{out}h"; }
+        else if b == 73 { out = f"{out}i"; }
+        else if b == 74 { out = f"{out}j"; }
+        else if b == 75 { out = f"{out}k"; }
+        else if b == 76 { out = f"{out}l"; }
+        else if b == 77 { out = f"{out}m"; }
+        else if b == 78 { out = f"{out}n"; }
+        else if b == 79 { out = f"{out}o"; }
+        else if b == 80 { out = f"{out}p"; }
+        else if b == 81 { out = f"{out}q"; }
+        else if b == 82 { out = f"{out}r"; }
+        else if b == 83 { out = f"{out}s"; }
+        else if b == 84 { out = f"{out}t"; }
+        else if b == 85 { out = f"{out}u"; }
+        else if b == 86 { out = f"{out}v"; }
+        else if b == 87 { out = f"{out}w"; }
+        else if b == 88 { out = f"{out}x"; }
+        else if b == 89 { out = f"{out}y"; }
+        else if b == 90 { out = f"{out}z"; }
+        else {
+            let ch = text::slice(s, i, i + 1);
+            out = f"{out}{ch}";
+        }
+        i += 1;
+    }
+    return out;
+}
+
+fn forbidden_suggestion(token: str) -> str? {
+    let low = to_lower_ascii(token);
+    if low == "cc" { return Some("mL"); }
+    if low == "u" { return Some("units"); }
+    if low == "iu" { return Some("international units"); }
+    if low == "qd" { return Some("daily"); }
+    if low == "qod" { return Some("every other day"); }
+    return None;
+}
+
+/// Returns `true` if `token` (case-insensitively) matches an ISMP forbidden abbreviation.
+#[req("REQ-CL23-UNITS")]
+export fn is_forbidden_abbreviation(token: str) -> bool {
+    forbidden_suggestion(trim_hws(token)).is_some()
+}
+
+fn is_valid_ucum_atom(atom: str) -> bool {
+    atom == "1" || atom == "%" ||
+    atom == "kg" || atom == "g" || atom == "mg" || atom == "ug" || atom == "ng" || atom == "pg" || atom == "mcg" ||
+    atom == "L" || atom == "mL" || atom == "dL" || atom == "uL" || atom == "cL" ||
+    atom == "s" || atom == "ms" || atom == "us" || atom == "ns" || atom == "min" || atom == "h" || atom == "d" || atom == "wk" ||
+    atom == "m" || atom == "cm" || atom == "mm" || atom == "um" || atom == "nm" ||
+    atom == "mm[Hg]" || atom == "kPa" || atom == "Pa" ||
+    atom == "Cel" || atom == "[degF]" || atom == "K" ||
+    atom == "mol" || atom == "mmol" || atom == "umol" || atom == "mEq" ||
+    atom == "Gy" || atom == "cGy" || atom == "mGy" || atom == "Sv" || atom == "mSv" ||
+    atom == "Bq" || atom == "MBq" || atom == "HU" || atom == "[arb'U]"
+}
+
+fn strip_attached_exponent(token: str) -> str {
+    let n = text::byte_len(token);
+    if n == 0 || token == "1" {
+        return token;
+    }
+    var end: i32 = n;
+    while end > 0 && is_ascii_digit(text::byte_at(token, end - 1)) {
+        end -= 1;
+    }
+    if end == n {
+        return token;
+    }
+    if end > 0 && (text::byte_at(token, end - 1) == 45 || text::byte_at(token, end - 1) == 43) {
+        end -= 1;
+    }
+    if end == 0 {
+        return token;
+    }
+    return text::slice(token, 0, end);
+}
+
+fn validate_unit_atom(raw_atom: str) -> Result<bool, UnitPolicyError> {
+    let atom = trim_hws(raw_atom);
+    let n = text::byte_len(atom);
+    if n == 0 {
+        return Err(make_err(UnitPolicyErrorKind::UnknownUnit, "empty unit component", ""));
+    }
+    // Reject detached exponents or whitespace inside an atom (e.g. "mg 5", "m 2").
+    var i: i32 = 0;
+    while i < n {
+        if is_space_or_tab(text::byte_at(atom, i)) {
+            return Err(make_err(
+                UnitPolicyErrorKind::UnknownUnit,
+                "unit exponents must be attached to the unit symbol",
+                "",
+            ));
+        }
+        i += 1;
+    }
+    let base = strip_attached_exponent(atom);
+    match forbidden_suggestion(base) {
+        Some(sug) => {
+            return Err(make_err(
+                UnitPolicyErrorKind::ForbiddenAbbreviation,
+                f"forbidden clinical unit abbreviation: {base}",
+                sug,
+            ));
+        },
+        None => {},
+    }
+    if base == "ml" {
+        return Err(make_err(
+            UnitPolicyErrorKind::DisallowedAlias,
+            "unit alias 'ml' requires explicit alias opt-in",
+            "mL",
+        ));
+    }
+    if base == "mmHg" {
+        return Err(make_err(
+            UnitPolicyErrorKind::DisallowedAlias,
+            "unit alias 'mmHg' requires explicit alias opt-in",
+            "mm[Hg]",
+        ));
+    }
+    if !is_valid_ucum_atom(base) {
+        return Err(make_err(
+            UnitPolicyErrorKind::UnknownUnit,
+            f"unrecognized clinical UCUM unit: {base}",
+            "",
+        ));
+    }
+    return Ok(true);
+}
+
+fn validate_unit(raw_unit: str) -> Result<str, UnitPolicyError> {
+    if has_newline(raw_unit) {
+        return Err(make_err(UnitPolicyErrorKind::MultilineEntry, "unit must be on one line", ""));
+    }
+    let unit = trim_hws(raw_unit);
+    let n = text::byte_len(unit);
+    if n == 0 {
+        return Err(make_err(UnitPolicyErrorKind::MissingUnit, "missing explicit unit", ""));
+    }
+    var seg_start: i32 = 0;
+    var i: i32 = 0;
+    while i <= n {
+        let at_end = i == n;
+        var is_op: bool = false;
+        if !at_end {
+            let b = text::byte_at(unit, i);
+            // '/' (47) or '.' (46) separate compound unit factors
+            is_op = (b == 47 || b == 46);
+        }
+        if at_end || is_op {
+            let seg = text::slice(unit, seg_start, i);
+            match validate_unit_atom(seg) {
+                Err(e) => return Err(e),
+                Ok(_) => {},
+            }
+            seg_start = i + 1;
+        }
+        i += 1;
+    }
+    return Ok(unit);
+}
+
+fn normalize_decimal(raw_val: str, strip_trailing_zeros: bool) -> Result<str, UnitPolicyError> {
+    if has_newline(raw_val) {
+        return Err(make_err(UnitPolicyErrorKind::MultilineEntry, "numeric value must be on one line", ""));
+    }
+    var s = trim_hws(raw_val);
+    let n0 = text::byte_len(s);
+    if n0 == 0 {
+        return Err(make_err(UnitPolicyErrorKind::InvalidNumber, "empty numeric value", ""));
+    }
+    var neg: bool = false;
+    let first_b = text::byte_at(s, 0);
+    if first_b == 45 || first_b == 43 {
+        neg = (first_b == 45);
+        s = text::slice(s, 1, n0);
+    }
+    var n = text::byte_len(s);
+    if n == 0 {
+        return Err(make_err(UnitPolicyErrorKind::InvalidNumber, "invalid numeric value", ""));
+    }
+    if text::byte_at(s, 0) == 46 {
+        s = f"0{s}";
+        n = text::byte_len(s);
+    }
+    if text::byte_at(s, n - 1) == 46 {
+        return Err(make_err(UnitPolicyErrorKind::InvalidNumber, "trailing decimal point", ""));
+    }
+    var dot_idx: i32 = -1;
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b == 46 {
+            if dot_idx >= 0 {
+                return Err(make_err(UnitPolicyErrorKind::InvalidNumber, "multiple decimal points", ""));
+            }
+            dot_idx = i;
+        } else if !is_ascii_digit(b) {
+            return Err(make_err(UnitPolicyErrorKind::InvalidNumber, "non-decimal character in numeric value", ""));
+        }
+        i += 1;
+    }
+
+    var int_part: str = "";
+    var frac_part: str = "";
+    if dot_idx < 0 {
+        int_part = s;
+    } else {
+        int_part = text::slice(s, 0, dot_idx);
+        frac_part = text::slice(s, dot_idx + 1, n);
+    }
+
+    let ilen = text::byte_len(int_part);
+    var first_nz: i32 = 0;
+    while first_nz < ilen && text::byte_at(int_part, first_nz) == 48 {
+        first_nz += 1;
+    }
+    if first_nz == ilen {
+        int_part = "0";
+    } else {
+        int_part = text::slice(int_part, first_nz, ilen);
+    }
+
+    if strip_trailing_zeros {
+        var flen = text::byte_len(frac_part);
+        while flen > 0 && text::byte_at(frac_part, flen - 1) == 48 {
+            flen -= 1;
+        }
+        frac_part = text::slice(frac_part, 0, flen);
+    }
+
+    let flen_final = text::byte_len(frac_part);
+    var out: str = "";
+    if neg && (int_part != "0" || flen_final > 0) {
+        out = "-";
+    }
+    out = f"{out}{int_part}";
+    if flen_final > 0 {
+        out = f"{out}.{frac_part}";
+    }
+    return Ok(out);
+}
+
+fn is_zero_decimal(norm: str) -> bool {
+    let n = text::byte_len(norm);
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(norm, i);
+        if b != 48 && b != 46 && b != 45 {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Formats a medication-related dose quantity (`CL-23`): requires an explicit valid UCUM unit,
+/// strictly positive magnitude, leading zero (`0.5`), and strips trailing fractional zeros (`5.0` -> `5`).
+#[req("REQ-CL23-UNITS")]
+export fn format_dose(value: str, unit: str) -> Result<str, UnitPolicyError> {
+    let clean_unit = match validate_unit(unit) {
+        Ok(u) => u,
+        Err(e) => return Err(e),
+    };
+    let norm = match normalize_decimal(value, true) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if strings::starts_with(norm, "-") || is_zero_decimal(norm) {
+        return Err(make_err(
+            UnitPolicyErrorKind::NonPositiveDose,
+            "medication dose must be strictly positive",
+            "",
+        ));
+    }
+    return Ok(f"{norm} {clean_unit}");
+}
+
+/// Formats a clinical measurement (`CL-23`): requires an explicit valid UCUM unit,
+/// adds a leading zero when `< 1`, and preserves all source fractional precision digits (`1.50`).
+#[req("REQ-CL23-UNITS")]
+export fn format_measurement(value: str, unit: str) -> Result<str, UnitPolicyError> {
+    let clean_unit = match validate_unit(unit) {
+        Ok(u) => u,
+        Err(e) => return Err(e),
+    };
+    let norm = match normalize_decimal(value, false) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    return Ok(f"{norm} {clean_unit}");
+}
+
+/// Parses a single-line `"VALUE UNIT"` clinical input entry, rejecting unitless or multiline entries
+/// and applying only whole-unit aliases explicitly enabled in `aliases`.
+#[req("REQ-CL23-UNITS")]
+export fn parse_entry(entry: str, aliases: &UnitAliasPolicy) -> Result<ParsedUnitEntry, UnitPolicyError> {
+    if has_newline(entry) {
+        return Err(make_err(UnitPolicyErrorKind::MultilineEntry, "unit entry must be on one line", ""));
+    }
+    let trimmed = trim_hws(entry);
+    let n = text::byte_len(trimmed);
+    if n == 0 {
+        return Err(make_err(UnitPolicyErrorKind::EmptyEntry, "empty clinical unit entry", ""));
+    }
+    var sep: i32 = -1;
+    var i: i32 = 0;
+    while i < n {
+        if is_space_or_tab(text::byte_at(trimmed, i)) {
+            sep = i;
+            break;
+        }
+        i += 1;
+    }
+    if sep < 0 {
+        return Err(make_err(
+            UnitPolicyErrorKind::MissingUnit,
+            "missing explicit unit in clinical entry",
+            "",
+        ));
+    }
+    let num_part = text::slice(trimmed, 0, sep);
+    let entered_unit = trim_hws(text::slice(trimmed, sep, n));
+    var mapped_unit = entered_unit;
+    if entered_unit == "ml" && aliases.allow_ml {
+        mapped_unit = "mL";
+    } else if entered_unit == "mmHg" && aliases.allow_mmhg {
+        mapped_unit = "mm[Hg]";
+    } else if entered_unit == "mcg" && aliases.allow_mcg {
+        mapped_unit = "ug";
+    }
+    let clean_unit = match validate_unit(mapped_unit) {
+        Ok(u) => u,
+        Err(e) => return Err(e),
+    };
+    let dose_num = match normalize_decimal(num_part, true) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let meas_num = match normalize_decimal(num_part, false) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    return Ok(ParsedUnitEntry {
+        unit: clean_unit,
+        dose_display: f"{dose_num} {clean_unit}",
+        measurement_display: f"{meas_num} {clean_unit}",
+    });
+}
+
+/// Parses a clinical medication dose entry, rejecting unitless, forbidden, or non-positive doses.
+#[req("REQ-CL23-UNITS")]
+export fn parse_dose_entry(entry: str, aliases: &UnitAliasPolicy) -> Result<ParsedUnitEntry, UnitPolicyError> {
+    let parsed = match parse_entry(entry, aliases) {
+        Ok(p) => p,
+        Err(e) => return Err(e),
+    };
+    if strings::starts_with(parsed.dose_display, "-") || strings::starts_with(parsed.dose_display, "0 ") {
+        return Err(make_err(
+            UnitPolicyErrorKind::NonPositiveDose,
+            "medication dose must be strictly positive",
+            "",
+        ));
+    }
+    return Ok(parsed);
+}
