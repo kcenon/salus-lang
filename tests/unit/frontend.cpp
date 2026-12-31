@@ -241,6 +241,8 @@ constexpr NumberRow kNumbers[] = {
     {"num-positive-infinity", kInf, "inf", "양의 무한대"},
     {"num-negative-infinity", -kInf, "-inf", "음의 무한대"},
     {"num-nan", std::numeric_limits<double>::quiet_NaN(), "nan", "NaN"},
+    {"num-neg-nan", -std::numeric_limits<double>::quiet_NaN(), "nan", "음수 부호 NaN도 nan으로 정규화한다 [CL-69]"},
+    {"num-payload-nan", std::bit_cast<double>(0xfff8'0000'0000'0042ull), "nan", "비정규 페이로드 NaN도 nan으로 정규화한다 [CL-69]"},
 };
 
 void test_format_number() {
@@ -1041,10 +1043,10 @@ constexpr ManifestRow kManifests[] = {
     {"proj-missing-semicolon", "entry \"a.sal\"\n",
      "2:1: [E_PROJECT] expected ';' after the 'entry' path, found end of input", "세미콜론이 없다"},
     {"proj-unknown-key", "target \"a.sal\";\n",
-     "1:1: [E_PROJECT] unknown manifest key 'target'; expected 'entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'",
+     "1:1: [E_PROJECT] unknown manifest key 'target'; expected 'entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', 'report_format', or 'data'",
      "모르는 지시어"},
     {"proj-not-a-key", "\"a.sal\";\n",
-     "1:1: [E_PROJECT] expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'), found a string literal",
+     "1:1: [E_PROJECT] expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', 'report_format', or 'data'), found a string literal",
      "지시어 없이 경로부터 쓴 경우"},
     {"proj-lexer-error", "entry \"a.sal\";\nchecks \"x;\n", "2:8: [E_SYNTAX] unterminated string literal; add a closing '\"'",
      "문자열 자체를 읽을 수 없으면 렉서의 E_SYNTAX다"},

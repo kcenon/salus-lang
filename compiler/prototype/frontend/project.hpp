@@ -5,6 +5,7 @@
 
 #include "syntax.hpp"
 
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -22,6 +23,8 @@ struct Manifest {
     std::optional<std::string> kcenon_adapters;
     std::optional<std::string> report;
     std::optional<std::string> report_format;
+    std::map<std::string, std::string> pinned_data;
+    std::map<std::string, std::string> pinned_data_contents;
 };
 
 struct LockedPackage {
@@ -35,6 +38,7 @@ struct LockedPackage {
     std::string git_rev;
     std::set<std::string> capabilities;
     std::set<std::string> granted;
+    std::map<std::string, std::string> pinned_data;
     int line = 1;
 };
 

@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-40",
+  "status": "tested",
+  "scope": "prototype-compile-time-macro-and-data-pinning: #[derive(Clone)] and built-in compile-time macros (loinc!, snomed!, kcd!, include_data!) execute purely in-memory with zero ambient file or network I/O; include_data! requires manifest/lockfile pre-declaration with verified SHA-256 digest and statically rejects undeclared paths, hash mismatches, symlinks, path traversal, and network URIs",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-40",
+    "tests/prototype/test_pkg_lock_imports.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

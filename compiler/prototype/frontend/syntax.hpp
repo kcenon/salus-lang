@@ -688,6 +688,7 @@ struct Program {
     std::optional<std::uint32_t> doc_prelude;
     std::optional<std::uint32_t> standard_geometry; // 연결 표의 내장 선언이며 물리 소스 목록에는 없다.
     bool standard_geometry_only = false;            // 파일 import는 원문에 남아 있으며 연결하지 않았다.
+    std::map<std::string, std::string> pinned_data_contents{}; // 매니페스트에서 해시 검증된 컴파일 타임 데이터 [CL-40]
 };
 
 // std와 med로 시작하는 import는 내장·의료 라이브러리 이름이다. 시제품은 이 이름을 파일에서 찾지 않는다.

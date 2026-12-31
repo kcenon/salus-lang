@@ -1427,7 +1427,11 @@ Index Lowerer::expression(const Expr& e, Scope& scope, bool borrow) {
     case K::Unit: return none;
     case K::CodeLiteral: {
         const Index dst = slot(type);
-        fn_.code[append(Op::String, e.pos, dst)].text = e.args.front().text;
+        const std::string& text = (e.text == "include_data" &&
+                                   std::holds_alternative<std::string>(meta.constant_scalar))
+            ? std::get<std::string>(meta.constant_scalar)
+            : e.args.front().text;
+        fn_.code[append(Op::String, e.pos, dst)].text = text;
         return dst;
     }
     case K::Char: {

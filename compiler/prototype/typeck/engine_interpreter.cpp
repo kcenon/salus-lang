@@ -4572,6 +4572,9 @@ struct AstFreezeChecker {
     }
 
     void check_expr(const Expr& e) {
+        if (e.kind == Expr::Kind::CodeLiteral && e.text == "include_data") {
+            reject(e.pos, "manifest-pinned compile-time data macro (`include_data!`, `CL-40`)");
+        }
         if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
             const detail::ExprInfo& info = it->second;
             if (info.builtin == detail::Builtin::BoxNew || info.method == detail::Method::BoxClone) {
