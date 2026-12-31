@@ -1134,30 +1134,21 @@ export fn main() -> i32 {
                 self.skipTest("openssl CLI not available")
             src = td / "parity.sal"
             src.write_text(prog, encoding="utf-8")
-            shim_obj = td / "pacs_shim.o"
             subprocess.run(
-                [cc, "-std=c99", "-O2", f"-I{ROOT / 'runtime/abi'}", *ssl_cflags,
-                 "-c", str(ROOT / "stdlib/salus/pacs_bridge_shim.c"), "-o", str(shim_obj)],
-                check=True, capture_output=True, text=True,
-            )
-            deps = subprocess.run(
                 [sys.executable, "-B", str(ROOT / "tools/kcenon_deps.py"),
-                 "--build", "--cached", "--adapter", "pool,container,pacs", "--emit-link-args"],
+                 "--build", "--cached", "--adapter", "pool,container,pacs"],
                 capture_output=True, text=True, check=True,
             )
             c99_bin = td / "p_c99"
             subprocess.run(
-                [str(SALUS), "build", "-o", str(c99_bin), "--link-arg", str(shim_obj),
-                 *[x for f in ssl_ldflags for x in ("--link-arg", f)],
-                 "--link-arg", "-lpthread", str(src)],
+                [str(SALUS), "build", "-o", str(c99_bin), str(src)],
                 check=True, capture_output=True, text=True,
             )
             kc_bin = td / "p_kc"
-            kc_cmd = [str(SALUS), "build", "-o", str(kc_bin)]
-            for f in [ln.strip() for ln in deps.stdout.splitlines() if ln.strip()]:
-                kc_cmd.extend(["--link-arg", f])
-            kc_cmd.append(str(src))
-            subprocess.run(kc_cmd, check=True, capture_output=True, text=True)
+            subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", "-o", str(kc_bin), str(src)],
+                check=True, capture_output=True, text=True,
+            )
             for tag, b in (("c99", c99_bin), ("kcenon", kc_bin)):
                 sdir = td / f"s_{tag}"
                 sdir.mkdir()

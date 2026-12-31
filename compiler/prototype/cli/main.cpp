@@ -100,6 +100,7 @@ constexpr std::string_view usage_text =
     "  salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]\n"
     "  salus doc [--json | --markdown] FILE|DIR\n"
     "  salus lsp\n"
+    "  salus dap [--stdio | --listen HOST:PORT --session-token TOKEN] [options]\n"
     "  salus -h | --help | -v | --version\n"
     "\n"
     "Verification, Debugging & Compliance Commands:\n"
