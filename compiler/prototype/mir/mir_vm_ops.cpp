@@ -1151,12 +1151,14 @@ void Machine::step() {
                 fail("panic", inst.pos, err);
             }
         }
+        const std::string masked_label = "<masked>";
+        const std::string& recorded = (!is_phi && mask_output_) ? masked_label : reason;
         std::string sink_err;
-        if (!salus::write_structured_audit_sink(is_phi ? "phi_reveal" : "trace_audit", reason, &sink_err)) {
+        if (!salus::write_structured_audit_sink(is_phi ? "phi_reveal" : "trace_audit", recorded, &sink_err)) {
             fail("panic", inst.pos, sink_err);
         }
         out_.flush();
-        audit_ << salus::audit_line(reason);
+        audit_ << salus::audit_line(recorded);
         audit_.flush();
         break;
     }
@@ -1385,6 +1387,9 @@ void Machine::step() {
         if (inst.op == Op::Return) hit("mir.return", inst.pos);
         Value value = inst.args.empty() ? Value{} : operand(frame, inst, 0);
         const Index result_slot = frame.result_slot;
+        if (inst.op == Op::Return && frames_.size() == 1 && repl_outputs_ != nullptr) {
+            capture_repl_outputs(frame);
+        }
         pop_frame(); // `frame`을 무효화한다.
         if (frames_.empty()) {
             final_result_ = std::move(value);
@@ -1434,8 +1439,9 @@ coop::Routine<int> run_mir_task(
     bool is_job,
     bool is_entry) {
     (void)lease;
-    Machine machine(session->module, session->out, session->audit, session->hits,
+    Machine machine(*origin, session->out, session->audit, session->hits,
                     session->debugger, session->before_input, std::move(job_image), session);
+    machine.set_mask_output(session->mask_output);
     struct TaskGuard {
         Machine& machine;
         bool started_debug = false;
@@ -1644,9 +1650,11 @@ coop::Routine<int> Machine::run_frames_async(std::size_t base) {
                         std::function<int()> kernel = [&child_mod, out = &out_, audit = &audit_, hits = hits_,
                                                        dbg = debugger_, bi = before_input_, target = inst.target,
                                                        retained = frame.retained, lease = std::move(lease),
+                                                       mask = mask_output_,
                                                        arguments = std::move(captured)]() mutable -> int {
                             (void)lease;
                             Machine child(child_mod, *out, *audit, hits, dbg, bi, retained, nullptr);
+                            child.set_mask_output(mask);
                             Value result = child.run_task(target, std::move(arguments), nullptr);
                             return std::get<std::int32_t>(result);
                         };

@@ -248,7 +248,7 @@ salus> :quit
 | `:trace on` / `:trace off` | Toggles task schedule event output |
 | `:help`, `:quit` | Shows help or exits |
 
-Inputs with type or ownership errors are not executed. String and protected-value results are displayed as `<masked>`. `salus repl --engine native module.sal` compiles functions to native code before calling them and lets you replace function bodies with `:reload`. [Native REPL hot reload](../usage.md#hot-reloading-function-bodies-in-the-native-repl)
+By default `salus repl` runs on the persistent MIR VM (`--engine mir`); pass `--engine ast` to use the frozen AST comparison interpreter. Inputs with type or ownership errors are not executed. String and protected-value results are displayed as `<masked>` (and `Secret<T>` as `<secret>`). `salus repl --engine native module.sal` compiles functions to native code before calling them and lets you replace function bodies with `:reload`. [Native REPL hot reload](../usage.md#hot-reloading-function-bodies-in-the-native-repl)
 
 ## Delegating Code to AI
 

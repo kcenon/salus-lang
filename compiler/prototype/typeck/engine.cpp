@@ -19,6 +19,7 @@
 #include "engine_internal.hpp"
 #include "engine_interpreter.hpp"
 #include "engine_checker.hpp"
+#include "mir_repl.hpp"
 #include "duration.hpp"
 #include "float_bounds.hpp"
 #include "i32.hpp"
@@ -98,6 +99,7 @@ struct CellMetadata {
         analysis.signatures.erase(&fn);
         analysis.inferred_results.erase(&fn);
         analysis.method_bindings.erase(&fn);
+        std::erase(analysis.local_functions, &fn);
         std::erase_if(analysis.element_clone_methods, [&](const auto& entry) { return entry.second == &fn; });
         for (const auto& c : fn.contracts) erase(c.predicate);
         for (const auto& def : fn.defaults) {
@@ -1436,13 +1438,21 @@ struct ReplSession::Impl {
     Checker checker;
     coop::Scheduler scheduler;
     std::ostream& audit;
-    ReplInterpreter interpreter;
+    ReplBackend backend;
+    std::unique_ptr<ReplInterpreter> ast_interpreter;
+    std::unique_ptr<mir::MirReplInterpreter> mir_interpreter;
     detail::CellBindings bindings;
+    std::vector<std::string> binding_order;
     std::size_t module_markers = 0;
 
-    Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors)
+    Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors, ReplBackend mode)
         : module(std::move(program)), checker(module, analysis), scheduler(RunOptions{}), audit(errors),
-          interpreter(analysis, in, out, errors, scheduler, true) {
+          backend(mode) {
+        if (backend == ReplBackend::Mir) {
+            mir_interpreter = std::make_unique<mir::MirReplInterpreter>(in, out, errors);
+        } else {
+            ast_interpreter = std::make_unique<ReplInterpreter>(analysis, in, out, errors, scheduler, true);
+        }
         enforce_pre_typecheck_profile_bans(module, std::nullopt);
         detail::Callers callers;
         checker.check_module(ModuleCheck::Library, &callers);
@@ -1454,13 +1464,16 @@ struct ReplSession::Impl {
     }
 
     void clear_bindings() {
-        interpreter.clear_values();
+        if (ast_interpreter) ast_interpreter->clear_values();
+        if (mir_interpreter) mir_interpreter->clear_values();
         bindings = {};
+        binding_order.clear();
     }
 };
 
-ReplSession::ReplSession(Program module, std::istream& in, std::ostream& out, std::ostream& audit)
-    : impl_(std::make_unique<Impl>(std::move(module), in, out, audit)) {}
+ReplSession::ReplSession(Program module, std::istream& in, std::ostream& out, std::ostream& audit,
+                         ReplBackend backend)
+    : impl_(std::make_unique<Impl>(std::move(module), in, out, audit, backend)) {}
 ReplSession::~ReplSession() = default;
 
 std::string ReplSession::submit(std::string_view source, bool type_only) {
@@ -1600,26 +1613,42 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     auto moves = check_cell_moves(cell, s.bindings.moves, s.checker.move_queries());
     detail::enforce_repl_cell_safety_class(s.module, s.analysis, cell, &s.checker.callers(), nullptr, prev_closures,
                                            prev_instances);
-    if (!type_only) detail::check_ast_repl_cell_supported(s.analysis, cell);
+    if (!type_only && s.backend == ReplBackend::Ast) detail::check_ast_repl_cell_supported(s.analysis, cell);
     committed = true;
     if (type_only) return type_text(type);
 
     std::string result;
     try {
-        s.scheduler.run(s.interpreter.run_cell(cell, result), cell.pos, s.scheduler.now());
+        if (s.backend == ReplBackend::Mir) {
+            std::vector<Parameter> params;
+            detail::Signature sig{{}, cell.kind == Statement::Kind::Tail ? type : void_type()};
+            params.reserve(s.binding_order.size());
+            sig.params.reserve(s.binding_order.size());
+            for (const std::string& name : s.binding_order) {
+                params.push_back(Parameter{cell.pos, name, {}});
+                sig.params.push_back(s.bindings.types.locals.at(name));
+            }
+            result = s.mir_interpreter->run_cell(s.module, s.analysis, cell, params, sig, type);
+        } else {
+            s.scheduler.run(s.ast_interpreter->run_cell(cell, result), cell.pos, s.scheduler.now());
+        }
     } catch (const Diagnostic&) {
         // 이중 패닉은 루트가 재개되기 전에 모든 태스크를 멈출 수 있다. 그
         // 남은 등록은 언어의 정지 규칙에 따라 버려진다.
-        s.interpreter.abandon_after_panic();
+        if (s.ast_interpreter) s.ast_interpreter->abandon_after_panic();
         s.clear_bindings();
         throw;
     }
     s.bindings.types = std::move(types);
     s.bindings.moves = std::move(moves);
-    if (cell.kind == Statement::Kind::Let) return cell.name + " : " + type_text(type);
+    if (cell.kind == Statement::Kind::Let) {
+        s.binding_order.push_back(cell.name);
+        return cell.name + " : " + type_text(type);
+    }
     if (cell.kind == Statement::Kind::LetElse) {
         const auto entry = s.analysis.patterns.find(&cell.patterns.front());
         if (entry != s.analysis.patterns.end()) for (const auto& b : entry->second.bindings) {
+            s.binding_order.push_back(b.name);
             if (!result.empty()) result += ", ";
             result += b.name + " : " + type_text(b.type);
         }
@@ -1642,14 +1671,24 @@ std::string detail::binding_ownership(const CellBindings& bindings, std::string_
 }
 
 void ReplSession::set_trace(bool enabled) {
-    impl_->scheduler.set_trace(enabled ? &impl_->audit : nullptr);
+    if (impl_->mir_interpreter) {
+        impl_->mir_interpreter->set_trace(enabled);
+    } else {
+        impl_->scheduler.set_trace(enabled ? &impl_->audit : nullptr);
+    }
 }
 
 void ReplSession::close() {
     Impl& s = *impl_;
+    if (s.mir_interpreter) {
+        s.bindings = {};
+        s.binding_order.clear();
+        s.mir_interpreter->close_cell_scope();
+        return;
+    }
     s.clear_bindings(); // 등록은 비워질 때까지 모든 살아 있는 소유 값을 유지한다.
-    if (s.interpreter.has_registrations())
-        s.scheduler.run(s.interpreter.close_cell_scope(), {}, s.scheduler.now());
+    if (s.ast_interpreter->has_registrations())
+        s.scheduler.run(s.ast_interpreter->close_cell_scope(), {}, s.scheduler.now());
 }
 
 // 시드 함수와, 그중 하나를 전이적으로 호출할 수 있는 모든 함수이다.

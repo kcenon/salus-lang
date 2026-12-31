@@ -4426,7 +4426,7 @@ struct AstFreezeChecker {
             throw Diagnostic{
                 pos, "E_AST",
                 std::string("the frozen AST REPL does not support ") + std::string(feature) +
-                    "; run with `salus run` (`--engine mir`) or `salus repl --engine native`"};
+                    "; run with default `salus repl` (`--engine mir`), `salus run`, or `salus repl --engine native`"};
         }
         throw Diagnostic{
             pos, "E_AST",

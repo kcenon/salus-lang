@@ -483,9 +483,9 @@ salus> :quit
 | `:{` / `:}` | Writes a single expression across multiple lines between the two markers. Group multiple statements in a Salus block `{ ... }`. |
 | `:help` / `:quit` | Lists commands or ends the session. EOF also ends the session. |
 
-The REPL uses the AST interpreter. Inputs with type or ownership errors are not executed. If a runtime panic occurs, current bindings are cleaned up and the session accepts the next input in the same module. Any I/O already performed by a function happens only once. Default input for `io::read_line()` is empty; to read from a text file, start with `salus repl --input input.txt module.sal`. The file read position persists across type queries and module reloads.
+The REPL uses the persistent MIR VM (`--engine mir`) by default; pass `--engine ast` to select the frozen AST comparison interpreter. Inputs with type or ownership errors are not executed. If a runtime panic occurs, current bindings are cleaned up and the session accepts the next input in the same module. Any I/O already performed by a function happens only once. Default input for `io::read_line()` is empty; to read from a text file, start with `salus repl --input input.txt module.sal`. The file read position persists across type queries and module reloads.
 
-Evaluated strings and protected values are displayed as `<masked>`. Masking also applies to string output and audit events from functions and child tasks, while structs and arrays show only their types. Commands typed directly in the terminal remain visible on screen.
+Evaluated strings and protected values are displayed as `<masked>` (and `Secret<T>` as `<secret>`). Masking also applies to string output and audit events from functions and child tasks, while structs and arrays show only their types. Commands typed directly in the terminal remain visible on screen.
 
 ### Hot-Reloading Function Bodies in the Native REPL
 

@@ -102,7 +102,7 @@ A value wrapped in `Phi::new(…)` was passed to `io::println`, `log::info`, `f"
 
 ### E_AST — Outside the frozen AST interpreter feature set
 
-The AST interpreter is frozen at its bounded comparison feature set ([ADR-017](../adr/adr-017-execution-engine-consolidation.md)). `check`, default `salus run` (`--engine mir`), and `salus build` accept the construct, while `--engine ast` rejects it before any program output and default `salus repl` rejects the cell before committing it (preserving earlier bindings). Run with default `salus run` (`--engine mir`), `salus build`, or `salus repl --engine native`.
+The AST interpreter is frozen at its bounded comparison feature set ([ADR-017](../adr/adr-017-execution-engine-consolidation.md)). `check`, default `salus run` (`--engine mir`), default `salus repl` (`--engine mir`), and `salus build` accept the construct, while `--engine ast` rejects it before any program output and `salus repl --engine ast` rejects the cell before committing it (preserving earlier bindings). Run with default `salus run` (`--engine mir`), default `salus repl` (`--engine mir`), `salus build`, or `salus repl --engine native`.
 
 ### E_PROFILE — Safety class profile rule violation
 

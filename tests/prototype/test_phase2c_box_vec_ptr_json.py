@@ -924,7 +924,20 @@ class Phase2CBoxVecPtrJsonTests(unittest.TestCase):
                 "kept\n"
                 ":quit\n"
             )
-            repl = subprocess.run(
+            repl_ast = subprocess.run(
+                [str(SALUS), "repl", "--engine", "ast"],
+                input=repl_script,
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(repl_ast.returncode, 0, repl_ast.stderr)
+            self.assertIn("kept : i32\n", repl_ast.stdout)
+            self.assertIn("77\n", repl_ast.stdout)
+            self.assertEqual(repl_ast.stderr.count("[E_AST]"), 2, repl_ast.stderr)
+
+            repl_mir = subprocess.run(
                 [str(SALUS), "repl"],
                 input=repl_script,
                 cwd=ROOT,
@@ -932,10 +945,12 @@ class Phase2CBoxVecPtrJsonTests(unittest.TestCase):
                 text=True,
                 timeout=60,
             )
-            self.assertEqual(repl.returncode, 0, repl.stderr)
-            self.assertIn("kept : i32\n", repl.stdout)
-            self.assertIn("77\n", repl.stdout)
-            self.assertEqual(repl.stderr.count("[E_AST]"), 2, repl.stderr)
+            self.assertEqual(repl_mir.returncode, 0, repl_mir.stderr)
+            self.assertEqual(repl_mir.stderr, "", repl_mir.stderr)
+            self.assertIn("kept : i32\n", repl_mir.stdout)
+            self.assertIn("<Box<i32>>\n", repl_mir.stdout)
+            self.assertIn("<Vec<Vec<i32>>>\n", repl_mir.stdout)
+            self.assertIn("77\n", repl_mir.stdout)
 
 
 if __name__ == "__main__":

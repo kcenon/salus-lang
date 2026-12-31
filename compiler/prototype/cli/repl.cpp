@@ -73,7 +73,13 @@ std::optional<PromptLine> read_prompt_line(std::istream& commands, std::ostream&
     return std::nullopt;
 }
 
-struct Options { std::optional<std::string> module, input; bool native = false, sanitize_native = false; };
+enum class ReplEngineOption { Mir, Ast, Native };
+
+struct Options {
+    std::optional<std::string> module, input;
+    std::optional<ReplEngineOption> engine;
+    bool sanitize_native = false;
+};
 
 std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagnostics) {
     Options options;
@@ -84,20 +90,28 @@ std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagno
         } else if (arg == "--sanitize-native" && !options.sanitize_native) {
             options.sanitize_native = true;
         } else if (arg == "--engine") {
-            if (options.native || i + 1 == argc || std::string_view(argv[i + 1]) != "native") {
+            if (options.engine.has_value() || i + 1 == argc) {
                 diagnostics << native_usage;
                 return std::nullopt;
             }
-            options.native = true;
-            ++i;
+            const std::string_view val = argv[++i];
+            if (val == "mir") options.engine = ReplEngineOption::Mir;
+            else if (val == "ast") options.engine = ReplEngineOption::Ast;
+            else if (val == "native") options.engine = ReplEngineOption::Native;
+            else {
+                diagnostics << native_usage;
+                return std::nullopt;
+            }
         } else if (arg.empty() || arg.starts_with('-') || options.module) {
-            diagnostics << (options.native ? native_usage : "usage: salus repl [--input FILE] [MODULE.sal]\n");
+            diagnostics << (options.engine == ReplEngineOption::Native
+                                ? native_usage
+                                : "usage: salus repl [--input FILE] [MODULE.sal]\n");
             return std::nullopt;
         } else {
             options.module = arg;
         }
     }
-    if (options.sanitize_native && !options.native) {
+    if (options.sanitize_native && options.engine != ReplEngineOption::Native) {
         diagnostics << native_usage;
         return std::nullopt;
     }
@@ -1155,7 +1169,8 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
              std::ostream& diagnostics, bool interactive) {
     const auto options = parse_options(argc, argv, diagnostics);
     if (!options) return 2;
-    if (options->native && !options->module) {
+    const ReplEngineOption selected_engine = options->engine.value_or(ReplEngineOption::Mir);
+    if (selected_engine == ReplEngineOption::Native && !options->module) {
         diagnostics << native_usage;
         return 2;
     }
@@ -1166,9 +1181,10 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
         return 2;
     }
     std::istream& input = options->input ? static_cast<std::istream&>(input_file) : empty_input;
-    if (options->native)
+    if (selected_engine == ReplEngineOption::Native)
         return run_native_repl(*options->module, commands, input, output, diagnostics, interactive,
                                options->sanitize_native);
+    const ReplBackend backend = selected_engine == ReplEngineOption::Ast ? ReplBackend::Ast : ReplBackend::Mir;
     std::optional<std::string> source;
     if (options->module && !(source = cli::read_file(*options->module))) {
         diagnostics << "salus repl: cannot read module file\n";
@@ -1178,7 +1194,7 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
     auto make_session = [&](const std::optional<std::string>& bytes) {
         Program declarations = bytes ? parse(*bytes) : Program{};
         modules::link_standard(declarations);
-        auto session = std::make_unique<ReplSession>(std::move(declarations), input, output, diagnostics);
+        auto session = std::make_unique<ReplSession>(std::move(declarations), input, output, diagnostics, backend);
         session->set_trace(trace);
         return session;
     };
@@ -1238,7 +1254,13 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
             }
             if (!result.empty()) output << result << '\n';
             output.flush();
-        } catch (const Diagnostic& d) { report(diagnostics, d, where); }
+        } catch (const Diagnostic& d) {
+            report(diagnostics, d, where);
+        } catch (const mir::VerificationFailure& failure) {
+            output.flush();
+            diagnostics << mir::format_verification_failure(failure, where) << '\n';
+            return 1;
+        }
     }
     close(*session);
     if (commands.bad() || (!commands && !commands.eof()) || input.bad() || !output.flush() || !diagnostics) {

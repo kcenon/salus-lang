@@ -102,7 +102,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 
 ### E_AST — 동결된 AST 인터프리터 미지원 구문
 
-AST 인터프리터는 제한된 비교용 기능 집합에서 동결되어 있습니다([ADR-017](../adr/adr-017-execution-engine-consolidation.ko.md)). `check`, 기본 `salus run`(`--engine mir`), `salus build`는 해당 구문을 지원하지만, `--engine ast`는 프로그램 출력 전에 거부하고 기본 `salus repl`은 셀 커밋 전에 거부해 이전 바인딩을 유지합니다. 기본 `salus run`(`--engine mir`), `salus build`, 또는 `salus repl --engine native`를 사용해야 합니다.
+AST 인터프리터는 제한된 비교용 기능 집합에서 동결되어 있습니다([ADR-017](../adr/adr-017-execution-engine-consolidation.ko.md)). `check`, 기본 `salus run`(`--engine mir`), 기본 `salus repl`(`--engine mir`), `salus build`는 해당 구문을 지원하지만, `--engine ast`는 프로그램 출력 전에 거부하고 `salus repl --engine ast`는 셀 커밋 전에 거부해 이전 바인딩을 유지합니다. 기본 `salus run`(`--engine mir`), 기본 `salus repl`(`--engine mir`), `salus build`, 또는 `salus repl --engine native`를 사용해야 합니다.
 
 ### E_PROFILE — 안전 등급 프로파일 규칙 위반
 

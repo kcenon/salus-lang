@@ -33,22 +33,32 @@
 #include "mir.hpp"
 #include "mir_breakpoints.hpp"
 #include "mir_verify.hpp"
+#include "cpu_job_pool.hpp"
+#include "../../runtime/abi/salus_rt_pool.h"
 #include "../fuzz/valid_programs.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cfenv>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -4735,6 +4745,947 @@ void test_mir_verify() {
     }
 }
 
+void test_mir_breakpoints() {
+    using namespace salus::mir;
+    Table table("mir_breakpoints", "compiler/prototype/mir/mir_breakpoints.cpp");
+
+    const std::string src =
+        "module u_bp;\n"                                                          // line 1
+        "fn helper(x: i32) -> i32 { x + 1 }\n"                                    // line 2
+        "fn work(x: i32, y: f64, f: bool, d: f64[mg], s: str, p: Phi<i32>, opt: Option<i32>) -> i32 {\n" // line 3
+        "    let a: i32 = x + 1;\n"                                               // line 4
+        "    let inner: i32 = a + 2;\n"                                           // line 5
+        "    let _s = s;\n"                                                       // line 6
+        "    let _p = p;\n"                                                       // line 7
+        "    let _o = opt;\n"                                                     // line 8
+        "    if f && y > 0.0 && d > 0.0[mg] { inner } else { a }\n"               // line 9
+        "}\n"                                                                     // line 10
+        "fn main() {\n"                                                           // line 11
+        "    let _ = work(3, 1.5, true, 10.0[mg], \"hi\", Phi::new(1), Some(2));\n" // line 12
+        "}\n";                                                                    // line 13
+
+    const Module mod = lower(salus::parse(src), true);
+    BreakpointRules rules(mod);
+
+    // Find a site instruction on line 5 (where x, y, f, d, s, p, opt, a are all in scope; inner is not yet in scope on line 4).
+    const Instruction* line4_inst = nullptr;
+    const Instruction* line5_inst = nullptr;
+    for (const Function& fn : mod.functions) {
+        if (fn.name != "work") continue;
+        for (const Instruction& inst : fn.code) {
+            if (inst.op == Op::Site && inst.pos.file == 0) {
+                if (inst.pos.line == 4 && !line4_inst) line4_inst = &inst;
+                if (inst.pos.line == 5 && !line5_inst) line5_inst = &inst;
+            }
+        }
+    }
+
+    // 1. lines() lists executable lines for file 0 and empty for unknown file.
+    {
+        const auto l0 = rules.lines(0);
+        const auto l99 = rules.lines(99);
+        const bool has4 = std::ranges::find(l0, 4) != l0.end();
+        const bool has5 = std::ranges::find(l0, 5) != l0.end();
+        table.check("bp/lines", "BreakpointRules::lines returns executable lines per file",
+                    "true|true|true|true",
+                    yes(!l0.empty()) + "|" + yes(has4) + "|" + yes(has5) + "|" + yes(l99.empty()));
+    }
+
+    // 2. line, limit, and hit parse error codes.
+    {
+        const std::string long_cond(1025, ' ');
+        const std::string long_cond_x = std::string(1025, 'x');
+        const std::string long_hit(33, '1');
+        const std::string got =
+            std::string(rules.set(1, 0, 1, "", "")) + "|" +
+            std::string(rules.set(1, 0, 5, long_cond_x, "")) + "|" +
+            std::string(rules.set(1, 0, 5, "", long_hit)) + "|" +
+            std::string(rules.set(1, 0, 5, "", "==")) + "|" +
+            std::string(rules.set(1, 0, 5, "", ">=")) + "|" +
+            std::string(rules.set(1, 0, 5, "", "%")) + "|" +
+            std::string(rules.set(1, 0, 5, "", "0")) + "|" +
+            std::string(rules.set(1, 0, 5, "", "-2")) + "|" +
+            std::string(rules.set(1, 0, 5, "", "abc")) + "|" +
+            std::string(rules.set(1, 0, 5, "", "2147483648")) + "|" +
+            std::string(rules.set(1, 0, 5, long_cond, ""));
+        table.check("bp/errors-line-limit-hit",
+                    "set rejects invalid line, over-limit condition/hit, and malformed hit specs",
+                    "line|limit|limit|hit|hit|hit|hit|hit|hit|hit|", got);
+        rules.erase(1);
+    }
+
+    // 3. syntax, unsupported, and scalar error codes.
+    {
+        const std::string got =
+            std::string(rules.set(2, 0, 5, "x ==", "")) + "|" +
+            std::string(rules.set(2, 0, 5, "helper(x) > 0", "")) + "|" +
+            std::string(rules.set(2, 0, 5, "(x & 1) == 0", "")) + "|" +
+            std::string(rules.set(2, 0, 5, "(x as i64) > 0", "")) + "|" +
+            std::string(rules.set(2, 0, 5, "match x { 1 => { let z = 1; z > 0 }, _ => false }", "")) + "|" +
+            std::string(rules.set(2, 0, 5, "match opt { Some(v) => v > 0, None => false }", "")) + "|" +
+            std::string(rules.set(2, 0, 5, "s == s", "")) + "|" +
+            std::string(rules.set(2, 0, 5, "p == p", "")) + "|" +
+            std::string(rules.set(2, 0, 5, "opt == opt", "")) + "|" +
+            std::string(rules.set(2, 0, 5, "&x == &x", ""));
+        table.check("bp/errors-syntax-unsupported-scalar",
+                    "set rejects syntax, unsupported ops/casts/blocks, and non-scalar/masked bindings",
+                    "syntax|unsupported|unsupported|unsupported|unsupported|scalar|scalar|scalar|scalar|unsupported",
+                    got);
+    }
+
+    // 4. scope, unit, and type error codes.
+    {
+        const std::string got =
+            std::string(rules.set(3, 0, 4, "inner > 0", "")) + "|" +
+            std::string(rules.set(3, 0, 5, "unknown_v > 0", "")) + "|" +
+            std::string(rules.set(3, 0, 5, "d > 1.0[s]", "")) + "|" +
+            std::string(rules.set(3, 0, 5, "x + 1", "")) + "|" +
+            std::string(rules.set(3, 0, 5, "x == f", ""));
+        table.check("bp/errors-scope-unit-type",
+                    "set classifies out-of-scope variables, incompatible units, and non-bool/type errors",
+                    "scope|scope|unit|type|type", got);
+    }
+
+    // 5. Valid complex conditions (arithmetic, unary, cast, quantity cast, match w/ guard & block arm, if let) + idempotent re-set.
+    {
+        const std::string c1 = "!(x < 0) && (-x + 10) * 2 / 2 % 3 >= 0 || f";
+        const std::string c2 = "(x as f64) > y && (x as i32) >= 0 && (d as f64[g]) >= 0.0[g]";
+        const std::string c3 = "match x { v if v > 1 => { v == 3 }, _ => false }";
+        const std::string c4 = "if let v = x { v > 0 } else { false }";
+        const std::string got =
+            std::string(rules.set(10, 0, 5, c1, "==2")) + "|" +
+            std::string(rules.set(10, 0, 5, "  " + c1 + "  ", " ==2 ")) + "|" +
+            std::string(rules.set(11, 0, 5, c2, ">=2")) + "|" +
+            std::string(rules.set(12, 0, 5, c3, "%2")) + "|" +
+            std::string(rules.set(13, 0, 5, c4, "1"));
+        table.check("bp/valid-conditions-and-idempotent",
+                    "set accepts scalar/cast/match/if-let conditions and treats identical re-set as no-op",
+                    "||||", got);
+    }
+
+    // 6. match() hit modes (Exactly, From, Multiple), non-line_entry skip, false eval skip, and single Diagnostic error report.
+    {
+        DebugSite site{};
+        site.pos = Position{5, 5, 0};
+        site.instruction = line5_inst;
+        site.line_entry = false;
+        const auto m_non_entry = rules.match(site, [](const DebugPredicate&) { return true; });
+
+        site.line_entry = true;
+        // Eval false -> no hits, counts stay 0.
+        const auto m_false = rules.match(site, [](const DebugPredicate&) { return false; });
+
+        // Visit 1 with true: only id 13 (Exactly 1) hits.
+        const auto m1 = rules.match(site, [](const DebugPredicate&) { return true; });
+        // Visit 2 with true: id 10 (==2), id 11 (>=2), id 12 (%2) hit.
+        const auto m2 = rules.match(site, [](const DebugPredicate&) { return true; });
+        // Visit 3 with true: only id 11 (>=2) hits.
+        const auto m3 = rules.match(site, [](const DebugPredicate&) { return true; });
+
+        // Add rule 14 whose evaluator throws Diagnostic; error reported once then suppressed.
+        const auto set14 = rules.set(14, 0, 4, "x > 0", "");
+        DebugSite site4{};
+        site4.pos = Position{4, 5, 0};
+        site4.instruction = line4_inst;
+        site4.line_entry = true;
+        const auto e1 = rules.match(site4, [](const DebugPredicate&) -> bool {
+            throw Diagnostic{Position{4, 5, 0}, "E_RUNTIME", "div by zero"};
+        });
+        const auto e2 = rules.match(site4, [](const DebugPredicate&) -> bool {
+            throw Diagnostic{Position{4, 5, 0}, "E_RUNTIME", "div by zero"};
+        });
+
+        // Unknown instruction pointer on line 4 is skipped cleanly.
+        DebugSite bad_site = site4;
+        bad_site.instruction = line5_inst;
+        const auto m_miss = rules.match(bad_site, [](const DebugPredicate&) { return true; });
+
+        auto join_ids = [](const std::vector<int>& v) {
+            std::string s;
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                if (i) s += ',';
+                s += std::to_string(v[i]);
+            }
+            return s;
+        };
+        const std::string got =
+            std::string(set14) + "|" +
+            yes(m_non_entry.hits.empty()) + "|" +
+            yes(m_false.hits.empty()) + "|" +
+            join_ids(m1.hits) + "|" +
+            join_ids(m2.hits) + "|" +
+            join_ids(m3.hits) + "|" +
+            join_ids(e1.errors) + "|" +
+            yes(e2.errors.empty()) + "|" +
+            yes(m_miss.hits.empty());
+        table.check("bp/match-modes-and-diagnostic-once",
+                    "match evaluates hit modes accurately and reports runtime predicate Diagnostics once per rule",
+                    "|true|true|13|10,11,12|11|14|true|true", got);
+    }
+
+    // 7. erase() removes individual rules and deletes empty line buckets; unknown id is a no-op.
+    {
+        rules.erase(999);
+        rules.erase(10);
+        rules.erase(11);
+        rules.erase(12);
+        rules.erase(13);
+        rules.erase(14);
+        DebugSite site{};
+        site.pos = Position{5, 5, 0};
+        site.instruction = line5_inst;
+        site.line_entry = true;
+        const auto after = rules.match(site, [](const DebugPredicate&) { return true; });
+        table.check("bp/erase", "erase removes rules and clears line entries cleanly", "true",
+                    yes(after.hits.empty() && after.errors.empty()));
+    }
+}
+
+namespace mock_ext_pool {
+
+struct Item {
+    std::int64_t job_id = 0;
+    std::int32_t priority = 0;
+    void* ctx = nullptr;
+    bool cancelled = false;
+};
+
+struct State {
+    std::mutex mu;
+    std::int32_t next_handle = 1;
+    std::int32_t active_handle = 0;
+    std::int64_t next_job = 1;
+    std::uint64_t claim_order = 0;
+    std::int32_t create_fail_rc = 0;
+    std::int32_t submit_fail_after = -1; // when >= 0, fails once count reaches threshold
+    std::int32_t submit_fail_rc = SALUS_RT_ERR_PANIC;
+    std::int32_t submit_calls = 0;
+    std::int32_t override_queued = -1;
+    std::int32_t destroy_fail_once_rc = 0;
+    std::int32_t cancel_job_fail_rc = 0;
+    int wait_calls = 0;
+    int cancel_pending_calls = 0;
+    std::deque<Item> queue;
+    std::vector<Item> retired_for_late_run;
+
+    void reset() {
+        std::lock_guard<std::mutex> lock(mu);
+        active_handle = 0;
+        next_job = 1;
+        claim_order = 0;
+        create_fail_rc = 0;
+        submit_fail_after = -1;
+        submit_fail_rc = SALUS_RT_ERR_PANIC;
+        submit_calls = 0;
+        override_queued = -1;
+        destroy_fail_once_rc = 0;
+        cancel_job_fail_rc = 0;
+        wait_calls = 0;
+        cancel_pending_calls = 0;
+        queue.clear();
+        retired_for_late_run.clear();
+    }
+};
+
+State& state() {
+    static State s;
+    return s;
+}
+
+const char* backend_name() { return "mock-ext"; }
+
+std::int32_t create(std::int32_t) {
+    auto& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    if (s.create_fail_rc != 0) return s.create_fail_rc;
+    s.active_handle = s.next_handle++;
+    return s.active_handle;
+}
+
+std::int32_t create_ordered(std::int32_t workers, const std::int32_t*, const std::int32_t*) {
+    return create(workers);
+}
+
+std::int32_t submit_with_claim(std::int32_t handle, std::int32_t priority, void* ctx, std::int64_t* out_job_id) {
+    auto& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    if (handle != s.active_handle) return SALUS_RT_ERR_NOT_FOUND;
+    if (s.submit_fail_after >= 0 && s.submit_calls >= s.submit_fail_after) {
+        return s.submit_fail_rc;
+    }
+    ++s.submit_calls;
+    const std::int64_t jid = s.next_job++;
+    s.queue.push_back(Item{jid, priority, ctx, false});
+    if (out_job_id) *out_job_id = jid;
+    return SALUS_RT_OK;
+}
+
+std::int32_t cancel_job(std::int32_t handle, std::int64_t job_id) {
+    auto& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    if (handle != s.active_handle) return SALUS_RT_ERR_NOT_FOUND;
+    if (s.cancel_job_fail_rc != 0) return s.cancel_job_fail_rc;
+    for (auto it = s.queue.begin(); it != s.queue.end(); ++it) {
+        if (it->job_id == job_id) {
+            s.queue.erase(it);
+            return SALUS_RT_OK;
+        }
+    }
+    return SALUS_RT_ERR_NOT_FOUND;
+}
+
+std::int32_t cancel_pending(std::int32_t handle) {
+    auto& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    if (handle != s.active_handle) return SALUS_RT_ERR_NOT_FOUND;
+    ++s.cancel_pending_calls;
+    for (const auto& item : s.queue) s.retired_for_late_run.push_back(item);
+    s.queue.clear();
+    return SALUS_RT_OK;
+}
+
+std::int32_t peak_active(std::int32_t handle) {
+    auto& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    return handle == s.active_handle ? 2 : 0;
+}
+
+std::int64_t claims(std::int32_t handle) {
+    auto& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    return handle == s.active_handle ? static_cast<std::int64_t>(s.claim_order) : 0;
+}
+
+std::int32_t queued_count(std::int32_t handle) {
+    auto& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    if (handle != s.active_handle) return 0;
+    return s.override_queued >= 0 ? s.override_queued : static_cast<std::int32_t>(s.queue.size());
+}
+
+std::int32_t destroy(std::int32_t handle) {
+    auto& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    if (handle != s.active_handle) return SALUS_RT_ERR_NOT_FOUND;
+    if (s.destroy_fail_once_rc != 0) {
+        const std::int32_t rc = s.destroy_fail_once_rc;
+        s.destroy_fail_once_rc = 0;
+        return rc;
+    }
+    s.queue.clear();
+    s.active_handle = 0;
+    return SALUS_RT_OK;
+}
+
+std::int32_t wait(std::int32_t handle, std::int64_t, std::int32_t* out_result) {
+    auto& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    if (handle != s.active_handle) return SALUS_RT_ERR_NOT_FOUND;
+    ++s.wait_calls;
+    if (out_result) *out_result = 0;
+    return SALUS_RT_OK;
+}
+
+bool pump_one(std::uint32_t worker = 0) {
+    Item item{};
+    std::uint64_t order = 0;
+    {
+        auto& s = state();
+        std::lock_guard<std::mutex> lock(s.mu);
+        if (s.queue.empty()) return false;
+        item = s.queue.front();
+        s.queue.pop_front();
+        order = ++s.claim_order;
+    }
+    (void)salus::coop::CpuJobPool::external_trampoline(item.ctx, worker, order);
+    return true;
+}
+
+void pump_retired_late(std::uint32_t worker = 0) {
+    std::vector<Item> late;
+    {
+        auto& s = state();
+        std::lock_guard<std::mutex> lock(s.mu);
+        late.swap(s.retired_for_late_run);
+    }
+    for (const auto& item : late) {
+        (void)salus::coop::CpuJobPool::external_trampoline(item.ctx, worker, 999);
+    }
+}
+
+const salus::coop::CpuJobPool::ExternalPoolOps kOps{
+    backend_name, create, create_ordered, submit_with_claim, cancel_job,
+    cancel_pending, peak_active, claims, queued_count, destroy, wait,
+};
+
+struct Guard {
+    Guard() {
+        state().reset();
+        salus::coop::CpuJobPool::set_external_backend(&kOps);
+    }
+    ~Guard() {
+        salus::coop::CpuJobPool::set_external_backend(nullptr);
+        state().reset();
+    }
+};
+
+} // namespace mock_ext_pool
+
+void test_cpu_job_pool() {
+    using salus::JobPriority;
+    using salus::WorkerPriorities;
+    using salus::coop::CpuJobPool;
+    Table table("cpu_job_pool", "compiler/prototype/runtime/cpu_job_pool.cpp");
+
+    auto catch_kind = [](auto&& fn) -> std::string {
+        try {
+            fn();
+            return "ok";
+        } catch (const std::invalid_argument&) {
+            return "invalid_argument";
+        } catch (const std::length_error&) {
+            return "length_error";
+        } catch (const std::out_of_range&) {
+            return "out_of_range";
+        } catch (const std::future_error&) {
+            return "future_error";
+        } catch (const std::logic_error&) {
+            return "logic_error";
+        } catch (const std::system_error&) {
+            return "system_error";
+        } catch (const std::runtime_error&) {
+            return "runtime_error";
+        }
+    };
+
+    // 1. Standalone constructor validation & unprioritized ring pool.
+    {
+        const std::string c0 = catch_kind([] { CpuJobPool p(0); });
+        const std::string c65 = catch_kind([] { CpuJobPool p(65); });
+        const std::string cmis = catch_kind([] { CpuJobPool p(2, {{JobPriority::High}}); });
+        const std::string cemp = catch_kind([] { CpuJobPool p(1, {{}}); });
+        const std::string cdup = catch_kind([] { CpuJobPool p(1, {{JobPriority::High, JobPriority::High}}); });
+
+        CpuJobPool pool(1);
+        const bool outside_worker = CpuJobPool::is_current_thread_worker();
+        const bool outside_own = pool.is_current_thread_own_worker();
+        const std::string null_body = catch_kind([&] { (void)pool.submit({}); });
+        const std::string wrong_batch = catch_kind([&] { (void)pool.submit_prioritized(0, {}); });
+
+        std::mutex mu;
+        std::condition_variable cv;
+        bool in_job = false;
+        bool release = false;
+        bool inside_worker = false;
+        bool inside_own = false;
+        bool self_shutdown = true;
+
+        auto f1 = pool.submit([&] {
+            inside_worker = CpuJobPool::is_current_thread_worker();
+            inside_own = pool.is_current_thread_own_worker();
+            self_shutdown = pool.try_shut_down();
+            std::unique_lock<std::mutex> lk(mu);
+            in_job = true;
+            cv.notify_all();
+            cv.wait(lk, [&] { return release; });
+            return 11;
+        });
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return in_job; });
+        }
+        auto f2 = pool.submit([] { return 22; });
+        const std::size_t q1 = pool.queued_count();
+        const std::string full_err = catch_kind([&] { (void)pool.submit([] { return 33; }); });
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            release = true;
+        }
+        cv.notify_all();
+        const int r1 = f1.get();
+        const int r2 = f2.get();
+        const unsigned peak = pool.peak_active();
+
+        // Throwing job propagates exception through future.
+        auto f_throw = pool.submit([]() -> int { throw std::runtime_error("boom"); });
+        const std::string ex_kind = catch_kind([&] { (void)f_throw.get(); });
+
+        pool.cancel_pending();
+        const std::string closed_err = catch_kind([&] { (void)pool.submit([] { return 1; }); });
+        const bool shut_ok = pool.try_shut_down();
+
+        const std::string got = c0 + "|" + c65 + "|" + cmis + "|" + cemp + "|" + cdup + "|" +
+                                yes(!outside_worker && !outside_own && inside_worker && inside_own && !self_shutdown) +
+                                "|" + null_body + "|" + wrong_batch + "|" + std::to_string(q1) + "|" + full_err +
+                                "|" + std::to_string(r1 + r2) + "|" + yes(peak >= 1) + "|" + ex_kind + "|" +
+                                closed_err + "|" + yes(shut_ok);
+        table.check("pool/standalone-ring",
+                    "standalone ring CpuJobPool validates args, enforces capacity, propagates errors, and shuts down",
+                    "invalid_argument|invalid_argument|invalid_argument|invalid_argument|invalid_argument|true|"
+                    "invalid_argument|logic_error|1|length_error|33|true|runtime_error|logic_error|true",
+                    got);
+    }
+
+    // 2. Standalone prioritized pool: yield_for_awaited, cancel_queued, cancel_queued_if_pending, cancel_pending.
+    {
+        CpuJobPool pool(1, {{JobPriority::High, JobPriority::Normal, JobPriority::Low}}, false);
+        const std::string bad_sub = catch_kind([&] { (void)pool.submit([] { return 0; }); });
+        const std::string bad_yield = catch_kind([&] { pool.yield_for_awaited(5); });
+        const std::string bad_job = catch_kind([&] {
+            std::vector<CpuJobPool::Job> js;
+            js.push_back(CpuJobPool::Job{1, JobPriority::High, {}});
+            (void)pool.submit_prioritized(0, std::move(js));
+        });
+
+        std::mutex mu;
+        std::condition_variable cv;
+        bool step1_entered = false;
+        bool allow_yield = false;
+        std::vector<int> trace;
+        std::uint64_t order_first = 0, order_second = 0;
+        int runs = 0;
+
+        std::vector<CpuJobPool::Job> first_batch;
+        first_batch.push_back(CpuJobPool::Job{10, JobPriority::Low, [&](CpuJobPool::Claim c) {
+            ++runs;
+            if (runs == 1) {
+                order_first = c.order;
+                {
+                    std::unique_lock<std::mutex> lk(mu);
+                    step1_entered = true;
+                    cv.notify_all();
+                    cv.wait(lk, [&] { return allow_yield; });
+                }
+                CpuJobPool::yield_current_worker_for_awaited(c.worker);
+            }
+            order_second = c.order;
+            trace.push_back(10);
+            return 100;
+        }});
+        auto f_low = pool.submit_prioritized(0, std::move(first_batch));
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return step1_entered; });
+        }
+
+        // Queue awaited job 20 + cancellable jobs 30 (cancel_queued_if_pending), 40 (cancel_queued), 0 (zero-id).
+        std::vector<CpuJobPool::Job> second_batch;
+        second_batch.push_back(CpuJobPool::Job{20, JobPriority::High, [&](CpuJobPool::Claim) {
+            trace.push_back(20);
+            return 200;
+        }});
+        second_batch.push_back(CpuJobPool::Job{30, JobPriority::Low, [](CpuJobPool::Claim) { return 300; }});
+        second_batch.push_back(CpuJobPool::Job{40, JobPriority::Low, [](CpuJobPool::Claim) { return 400; }});
+        second_batch.push_back(CpuJobPool::Job{0, JobPriority::Low, [](CpuJobPool::Claim) { return 0; }});
+        auto f2 = pool.submit_prioritized(20, std::move(second_batch));
+
+        const bool cancelled_30 = pool.cancel_queued_if_pending(30);
+        const bool cancelled_missing = pool.cancel_queued_if_pending(999);
+        pool.cancel_queued(40);
+        pool.cancel_queued(0);
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            allow_yield = true;
+        }
+        cv.notify_all();
+
+        const int v_aw = f2[0].get();
+        const int v_low = f_low[0].get();
+        const std::string c30_ex = catch_kind([&] { (void)f2[1].get(); });
+        const std::string c40_ex = catch_kind([&] { (void)f2[2].get(); });
+        const std::string c0_ex = catch_kind([&] { (void)f2[3].get(); });
+
+        pool.cancel_pending();
+        const std::string after_close = catch_kind([&] { (void)pool.submit_prioritized(0, {}); });
+        const bool order_preserved = (order_first > 0 && order_first == order_second);
+        const bool trace_ok = (trace.size() == 2 && trace[0] == 20 && trace[1] == 10);
+
+        const std::string got = bad_sub + "|" + bad_yield + "|" + bad_job + "|" +
+                                yes(cancelled_30 && !cancelled_missing) + "|" +
+                                std::to_string(v_aw + v_low) + "|" +
+                                yes(order_preserved && trace_ok && pool.claims() >= 2) + "|" +
+                                c30_ex + "|" + c40_ex + "|" + c0_ex + "|" + after_close;
+        table.check("pool/standalone-prioritized-yield-cancel",
+                    "prioritized pool yields for awaited job, preserves claim order, and cancels queued items",
+                    "logic_error|out_of_range|invalid_argument|true|300|true|future_error|future_error|future_error|logic_error",
+                    got);
+    }
+
+    // 3. Standalone aging pool + worker-thread pool destruction detached reaper.
+    {
+        CpuJobPool aging_pool(1, {{JobPriority::High, JobPriority::Normal, JobPriority::Low}}, true);
+        std::mutex mu;
+        std::condition_variable cv;
+        bool gate_hit = false, gate_open = false;
+        std::vector<CpuJobPool::Job> b0;
+        b0.push_back(CpuJobPool::Job{1, JobPriority::High, [&](CpuJobPool::Claim) {
+            std::unique_lock<std::mutex> lk(mu);
+            gate_hit = true;
+            cv.notify_all();
+            cv.wait(lk, [&] { return gate_open; });
+            return 1;
+        }});
+        auto f0 = aging_pool.submit_prioritized(0, std::move(b0));
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return gate_hit; });
+        }
+        std::vector<CpuJobPool::Job> b1;
+        b1.push_back(CpuJobPool::Job{100, JobPriority::Low, [](CpuJobPool::Claim) { return 7; }});
+        for (int i = 0; i < 10; ++i) {
+            b1.push_back(CpuJobPool::Job{static_cast<std::uint64_t>(200 + i), JobPriority::High,
+                                         [](CpuJobPool::Claim) { return 1; }});
+        }
+        auto f1 = aging_pool.submit_prioritized(0, std::move(b1));
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            gate_open = true;
+        }
+        cv.notify_all();
+        int sum = f0[0].get();
+        for (auto& f : f1) sum += f.get();
+
+        // Worker-thread destruction triggers detached reaper safely.
+        auto holder = std::make_shared<std::unique_ptr<CpuJobPool>>();
+        *holder = std::make_unique<CpuJobPool>(1);
+        auto freap = (*holder)->submit([holder]() mutable {
+            holder->reset();
+            return 55;
+        });
+        const int rv = freap.get();
+        table.check("pool/standalone-aging-and-reaper",
+                    "aging pool completes low+high workload and worker-thread destructor detaches reaper cleanly",
+                    "18|55", std::to_string(sum) + "|" + std::to_string(rv));
+    }
+
+    // 4. ExternalPoolOps: create failure, unprioritized submit/errors/reap/cancel_pending/retired trampoline.
+    {
+        mock_ext_pool::Guard guard;
+        mock_ext_pool::state().create_fail_rc = -1;
+        const std::string create_err = catch_kind([] { CpuJobPool p(1); });
+        mock_ext_pool::state().create_fail_rc = 0;
+
+        CpuJobPool pool(2);
+        auto f1 = pool.submit([] { return 42; });
+        auto f2 = pool.submit([]() -> int { throw std::runtime_error("ext-boom"); });
+        const std::string qfull = catch_kind([&] { (void)pool.submit([] { return 0; }); });
+        const unsigned peak = pool.peak_active();
+        const std::size_t qcnt = pool.queued_count();
+
+        mock_ext_pool::pump_one(0);
+        mock_ext_pool::pump_one(1);
+        const int v1 = f1.get();
+        const std::string v2_ex = catch_kind([&] { (void)f2.get(); });
+
+        // Next submit triggers reap_external_completed() -> calls mock wait().
+        mock_ext_pool::state().submit_fail_after = 2;
+        mock_ext_pool::state().submit_fail_rc = SALUS_RT_ERR_FULL;
+        const std::string rc_full = catch_kind([&] { (void)pool.submit([] { return 1; }); });
+        mock_ext_pool::state().submit_fail_rc = SALUS_RT_ERR_CLOSED;
+        const std::string rc_closed = catch_kind([&] { (void)pool.submit([] { return 1; }); });
+        mock_ext_pool::state().submit_fail_rc = SALUS_RT_ERR_PANIC;
+        const std::string rc_panic = catch_kind([&] { (void)pool.submit([] { return 1; }); });
+        mock_ext_pool::state().submit_fail_after = -1;
+
+        auto f3 = pool.submit([] { return 99; });
+        pool.cancel_pending();
+        const std::size_t retired_before = pool.external_retired_count();
+        mock_ext_pool::pump_retired_late(0); // hits ext_retired_ skip path in external_trampoline
+        const std::size_t retired_after = pool.external_retired_count();
+        const std::string f3_ex = catch_kind([&] { (void)f3.get(); });
+        const std::int32_t null_tramp = CpuJobPool::external_trampoline(nullptr, 0, 1);
+        const int waits = mock_ext_pool::state().wait_calls;
+        const std::uint64_t cls = pool.claims();
+
+        const std::string got = create_err + "|" + qfull + "|" + std::to_string(peak) + "|" + std::to_string(qcnt) +
+                                "|" + std::to_string(v1) + "|" + v2_ex + "|" + rc_full + "|" + rc_closed + "|" +
+                                rc_panic + "|" + std::to_string(retired_before) + "|" + std::to_string(retired_after) +
+                                "|" + f3_ex + "|" + std::to_string(null_tramp) + "|" + yes(waits >= 2 && cls >= 2);
+        table.check("pool/ext-unprioritized-and-retired",
+                    "external unprioritized pool handles submit, error codes, reaping, cancel_pending, and retired trampoline",
+                    "system_error|length_error|2|2|42|runtime_error|length_error|logic_error|runtime_error|1|0|future_error|0|true",
+                    got);
+    }
+
+    // 5. ExternalPoolOps: prioritized batch rollback on mid-batch failure + queue full.
+    {
+        mock_ext_pool::Guard guard;
+        CpuJobPool pool(1, {{JobPriority::High, JobPriority::Normal, JobPriority::Low}}, false);
+
+        mock_ext_pool::state().override_queued = 4096;
+        const std::string full_batch = catch_kind([&] {
+            std::vector<CpuJobPool::Job> js;
+            js.push_back(CpuJobPool::Job{1, JobPriority::High, [](CpuJobPool::Claim) { return 1; }});
+            (void)pool.submit_prioritized(0, std::move(js));
+        });
+        mock_ext_pool::state().override_queued = -1;
+
+        // Fail on the 2nd job in a 3-job batch -> rolls back job 1 via cancel_job.
+        mock_ext_pool::state().submit_fail_after = 1;
+        mock_ext_pool::state().submit_fail_rc = SALUS_RT_ERR_PANIC;
+        const std::string rollback_err = catch_kind([&] {
+            std::vector<CpuJobPool::Job> js;
+            js.push_back(CpuJobPool::Job{0, JobPriority::High, [](CpuJobPool::Claim) { return 1; }});
+            js.push_back(CpuJobPool::Job{2, JobPriority::Normal, [](CpuJobPool::Claim) { return 2; }});
+            js.push_back(CpuJobPool::Job{3, JobPriority::Low, [](CpuJobPool::Claim) { return 3; }});
+            (void)pool.submit_prioritized(0, std::move(js));
+        });
+        mock_ext_pool::state().submit_fail_after = -1;
+        const std::size_t ret_after_rb = pool.external_retired_count();
+
+        table.check("pool/ext-prioritized-rollback-and-full",
+                    "external prioritized pool rejects full queue and rolls back partial batch cleanly",
+                    "length_error|runtime_error|0",
+                    full_batch + "|" + rollback_err + "|" + std::to_string(ret_after_rb));
+    }
+
+    // 6. ExternalPoolOps: yield -> ext_deferred_, promote_deferred_awaited_locked, flush_external_deferred.
+    {
+        mock_ext_pool::Guard guard;
+        CpuJobPool pool(1, {{JobPriority::High, JobPriority::Normal, JobPriority::Low}}, false);
+
+        int j1_runs = 0, j2_runs = 0;
+        std::vector<CpuJobPool::Job> b1;
+        b1.push_back(CpuJobPool::Job{10, JobPriority::Low, [&](CpuJobPool::Claim c) {
+            if (++j1_runs == 1) pool.yield_for_awaited(c.worker);
+            return 10;
+        }});
+        b1.push_back(CpuJobPool::Job{11, JobPriority::Low, [&](CpuJobPool::Claim c) {
+            if (++j2_runs == 1) pool.yield_for_awaited(c.worker);
+            return 11;
+        }});
+        b1.push_back(CpuJobPool::Job{20, JobPriority::High, [](CpuJobPool::Claim) { return 20; }});
+        auto f = pool.submit_prioritized(20, std::move(b1));
+
+        // Pump 10 and 11 first: both yield because awaited=20 is still queued -> pushed to ext_deferred_.
+        mock_ext_pool::pump_one(0);
+        mock_ext_pool::pump_one(0);
+        const std::size_t q_with_deferred = pool.queued_count(); // 1 in ext queue (20) + 2 deferred (10, 11) = 3
+
+        // Submit empty batch changing awaited to 10 -> promotes 10 from ext_deferred_ to ext queue!
+        (void)pool.submit_prioritized(10, {});
+        // Pump 20 (still in ext queue) then 10 (promoted) -> finishing 10 flushes 11 from ext_deferred_!
+        mock_ext_pool::pump_one(0);
+        mock_ext_pool::pump_one(0);
+        mock_ext_pool::pump_one(0);
+
+        const int total = f[0].get() + f[1].get() + f[2].get();
+        table.check("pool/ext-yield-defer-promote-flush",
+                    "external yield defers non-awaited jobs, promotes new awaited job, and flushes remaining deferred jobs",
+                    "3|41", std::to_string(q_with_deferred) + "|" + std::to_string(total));
+    }
+
+    // 7. ExternalPoolOps: cancel_queued / cancel_queued_if_pending on deferred & inflight + chunked cancel_pending.
+    {
+        mock_ext_pool::Guard guard;
+        CpuJobPool pool(1, {{JobPriority::High, JobPriority::Normal, JobPriority::Low}}, false);
+
+        std::vector<CpuJobPool::Job> b1;
+        b1.push_back(CpuJobPool::Job{50, JobPriority::Low, [&](CpuJobPool::Claim c) {
+            pool.yield_for_awaited(c.worker);
+            return 50;
+        }});
+        b1.push_back(CpuJobPool::Job{51, JobPriority::Low, [&](CpuJobPool::Claim c) {
+            pool.yield_for_awaited(c.worker);
+            return 51;
+        }});
+        b1.push_back(CpuJobPool::Job{52, JobPriority::High, [](CpuJobPool::Claim) { return 52; }});
+        b1.push_back(CpuJobPool::Job{53, JobPriority::Normal, [](CpuJobPool::Claim) { return 53; }});
+        b1.push_back(CpuJobPool::Job{54, JobPriority::Normal, [](CpuJobPool::Claim) { return 54; }});
+        auto f = pool.submit_prioritized(52, std::move(b1));
+
+        // Pump 50 and 51 -> both go into ext_deferred_.
+        mock_ext_pool::pump_one(0);
+        mock_ext_pool::pump_one(0);
+
+        // Cancel 50 (deferred) via cancel_queued_if_pending, 51 (deferred) via cancel_queued,
+        // 53 (inflight) via cancel_queued_if_pending, 54 (inflight) via cancel_queued,
+        // and 52 (awaited inflight) via cancel_queued_if_pending.
+        const bool c50 = pool.cancel_queued_if_pending(50);
+        pool.cancel_queued(51);
+        const bool c53 = pool.cancel_queued_if_pending(53);
+        pool.cancel_queued(54);
+        const bool c52 = pool.cancel_queued_if_pending(52);
+        const bool c_miss = pool.cancel_queued_if_pending(999);
+
+        const std::string ex50 = catch_kind([&] { (void)f[0].get(); });
+        const std::string ex51 = catch_kind([&] { (void)f[1].get(); });
+        const std::string ex52 = catch_kind([&] { (void)f[2].get(); });
+        const std::string ex53 = catch_kind([&] { (void)f[3].get(); });
+        const std::string ex54 = catch_kind([&] { (void)f[4].get(); });
+
+        // Submit 35 jobs (>32 chunk size) and cancel_pending() to cover multi-chunk drain.
+        std::vector<CpuJobPool::Job> big;
+        for (int i = 0; i < 35; ++i) {
+            big.push_back(CpuJobPool::Job{static_cast<std::uint64_t>(i == 0 ? 0 : 100 + i),
+                                          JobPriority::Normal, [](CpuJobPool::Claim) { return 1; }});
+        }
+        auto fbig = pool.submit_prioritized(0, std::move(big));
+        pool.cancel_pending();
+        const std::string ex_big = catch_kind([&] { (void)fbig[0].get(); });
+
+        const std::string got = yes(c50 && c53 && c52 && !c_miss) + "|" + ex50 + "|" + ex51 + "|" +
+                                ex52 + "|" + ex53 + "|" + ex54 + "|" + ex_big;
+        table.check("pool/ext-cancel-deferred-inflight-pending",
+                    "external cancel_queued/if_pending handles deferred and inflight items and chunked cancel_pending",
+                    "true|future_error|future_error|future_error|future_error|future_error|future_error", got);
+    }
+
+    // 8. ExternalPoolOps: direct re-submit on yield (same awaited id), drop_yielded on resubmit fail, destroy retry.
+    {
+        mock_ext_pool::Guard guard;
+        CpuJobPool pool(1, {{JobPriority::High, JobPriority::Normal, JobPriority::Low}}, false);
+
+        int run_count = 0;
+        std::vector<CpuJobPool::Job> b;
+        // Two jobs sharing user_id=77 with awaited=77: first runs, sees awaited_workers_!=0 (because 2nd is queued)
+        // AND self->user_id == pool->awaited_ -> enters direct re-submit else-branch on yield!
+        b.push_back(CpuJobPool::Job{77, JobPriority::High, [&](CpuJobPool::Claim c) {
+            ++run_count;
+            if (run_count == 1) {
+                // Re-set awaited_workers_ via empty submit_prioritized(77) since 2nd id=77 is still queued.
+                (void)pool.submit_prioritized(77, {});
+                pool.yield_for_awaited(c.worker);
+            }
+            return 77;
+        }});
+        b.push_back(CpuJobPool::Job{77, JobPriority::High, [&](CpuJobPool::Claim c) {
+            // Make re-submit fail to cover drop_yielded path.
+            (void)pool.submit_prioritized(77, {});
+            mock_ext_pool::state().submit_fail_after = 0;
+            mock_ext_pool::state().submit_fail_rc = SALUS_RT_ERR_FULL;
+            pool.yield_for_awaited(c.worker);
+            return 78;
+        }});
+        auto f = pool.submit_prioritized(77, std::move(b));
+
+        // Pump job 1 (yields & directly re-submits to back of queue).
+        mock_ext_pool::pump_one(0);
+        // Pump job 2 (yields & re-submit fails -> drop_yielded -> broken_promise).
+        mock_ext_pool::pump_one(0);
+        mock_ext_pool::state().submit_fail_after = -1;
+        // Pump re-submitted job 1 (completes with 77).
+        mock_ext_pool::pump_one(0);
+
+        const int v0 = f[0].get();
+        const std::string v1_ex = catch_kind([&] { (void)f[1].get(); });
+
+        // Test destroy returning error once then succeeding on retry.
+        mock_ext_pool::state().destroy_fail_once_rc = SALUS_RT_ERR_INVALID;
+        const bool shut1 = pool.try_shut_down();
+        const bool shut2 = pool.try_shut_down();
+        const bool shut3 = pool.try_shut_down(); // already shutdown_done_
+
+        table.check("pool/ext-resubmit-drop-and-destroy-retry",
+                    "external direct yield re-submit, drop_yielded failure path, and destroy failure retry work cleanly",
+                    "77|future_error|false|true|true",
+                    std::to_string(v0) + "|" + v1_ex + "|" + yes(shut1) + "|" + yes(shut2) + "|" + yes(shut3));
+    }
+
+    // 9. ExternalPoolOps: compact_deferred_if_half_empty, running cancel_queued, >32 deferred drain/fail.
+    {
+        // Standalone running cancel_queued (job yields after cancel_queued marks job->cancelled = true)
+        CpuJobPool sp(1, {{JobPriority::High, JobPriority::Low}}, false);
+        std::mutex smu;
+        std::condition_variable scv;
+        bool s_in = false, s_go = false;
+        std::vector<CpuJobPool::Job> sb;
+        sb.push_back(CpuJobPool::Job{300, JobPriority::Low, [&](CpuJobPool::Claim c) {
+            {
+                std::unique_lock<std::mutex> lk(smu);
+                s_in = true;
+                scv.notify_all();
+                scv.wait(lk, [&] { return s_go; });
+            }
+            sp.yield_for_awaited(c.worker);
+            return 300;
+        }});
+        auto sf1 = sp.submit_prioritized(0, std::move(sb));
+        {
+            std::unique_lock<std::mutex> lk(smu);
+            scv.wait(lk, [&] { return s_in; });
+        }
+        std::vector<CpuJobPool::Job> sb2;
+        sb2.push_back(CpuJobPool::Job{301, JobPriority::High, [](CpuJobPool::Claim) { return 301; }});
+        auto sf2 = sp.submit_prioritized(301, std::move(sb2));
+        sp.cancel_queued(300); // marks running job 300 cancelled; upon yield it will be discarded!
+        {
+            std::lock_guard<std::mutex> lk(smu);
+            s_go = true;
+        }
+        scv.notify_all();
+        const int sv2 = sf2[0].get();
+        const std::string sv1_ex = catch_kind([&] { (void)sf1[0].get(); });
+
+        // ExternalPoolOps: 36 deferred jobs -> cancel first 33 from head (triggers compact_deferred_if_half_empty_locked)
+        // + cancel running external job + flush > 32 failing deferred jobs (triggers drain_external_deferred_unlocked loop).
+        mock_ext_pool::Guard guard;
+        CpuJobPool ep(1, {{JobPriority::High, JobPriority::Normal, JobPriority::Low}}, false);
+        std::vector<CpuJobPool::Job> eb;
+        for (int i = 0; i < 36; ++i) {
+            const std::uint64_t jid = (i == 0) ? 0u : static_cast<std::uint64_t>(400 + i);
+            eb.push_back(CpuJobPool::Job{jid, JobPriority::Low, [&](CpuJobPool::Claim c) {
+                ep.yield_for_awaited(c.worker);
+                return 1;
+            }});
+        }
+        eb.push_back(CpuJobPool::Job{900, JobPriority::High, [](CpuJobPool::Claim) { return 900; }});
+        auto ef = ep.submit_prioritized(900, std::move(eb));
+        for (int i = 0; i < 36; ++i) mock_ext_pool::pump_one(0); // all 36 go to ext_deferred_
+        // Cancel first 33 from head (idx == ext_deferred_head_ -> hits compact_deferred_if_half_empty_locked at >=32!)
+        bool c0 = ep.cancel_queued_if_pending(0);
+        bool c_all = c0;
+        for (int i = 1; i < 33; ++i) {
+            c_all = c_all && ep.cancel_queued_if_pending(static_cast<std::uint64_t>(400 + i));
+        }
+        // Cancel awaited 900 -> flushes remaining 3 deferred jobs (433, 434, 435).
+        mock_ext_pool::state().submit_fail_after = 0;
+        mock_ext_pool::state().submit_fail_rc = SALUS_RT_ERR_FULL;
+        const bool c900 = ep.cancel_queued_if_pending(900);
+        mock_ext_pool::state().submit_fail_after = -1;
+        const std::string ef35_ex = catch_kind([&] { (void)ef[35].get(); });
+
+        // Also test >32 deferred failing flush chunking (drain_external_deferred_unlocked multi-iteration).
+        std::vector<CpuJobPool::Job> eb2;
+        for (int i = 0; i < 35; ++i) {
+            eb2.push_back(CpuJobPool::Job{static_cast<std::uint64_t>(500 + i), JobPriority::Low,
+                                          [&](CpuJobPool::Claim c) {
+                                              ep.yield_for_awaited(c.worker);
+                                              return 1;
+                                          }});
+        }
+        eb2.push_back(CpuJobPool::Job{901, JobPriority::High, [](CpuJobPool::Claim) { return 901; }});
+        auto ef2 = ep.submit_prioritized(901, std::move(eb2));
+        for (int i = 0; i < 35; ++i) mock_ext_pool::pump_one(0);
+        mock_ext_pool::state().submit_fail_after = 0;
+        mock_ext_pool::state().submit_fail_rc = SALUS_RT_ERR_FULL;
+        mock_ext_pool::pump_one(0); // runs 901 -> flushes 35 deferred failing jobs across 2 chunks (32 + 3)
+        mock_ext_pool::state().submit_fail_after = -1;
+        const int v901 = ef2[35].get();
+        const std::string ef2_0_ex = catch_kind([&] { (void)ef2[0].get(); });
+
+        // Running external job cancelled via cancel_queued before yielding -> hits drop_yielded cancelled branch.
+        std::vector<CpuJobPool::Job> eb3;
+        eb3.push_back(CpuJobPool::Job{600, JobPriority::Low, [&](CpuJobPool::Claim c) {
+            ep.cancel_queued(600);
+            ep.yield_for_awaited(c.worker);
+            return 600;
+        }});
+        eb3.push_back(CpuJobPool::Job{601, JobPriority::High, [](CpuJobPool::Claim) { return 601; }});
+        auto ef3 = ep.submit_prioritized(601, std::move(eb3));
+        mock_ext_pool::pump_one(0); // runs 600 -> cancels self -> yields -> dropped
+        mock_ext_pool::pump_one(0); // runs 601
+        const std::string ef3_0_ex = catch_kind([&] { (void)ef3[0].get(); });
+        const int v601 = ef3[1].get();
+
+        table.check("pool/compact-running-cancel-and-chunk-drain",
+                    "standalone running cancel, deferred compaction, multi-chunk failed flush, and running ext cancel",
+                    "301|future_error|true|true|future_error|901|future_error|future_error|601",
+                    std::to_string(sv2) + "|" + sv1_ex + "|" + yes(c_all) + "|" + yes(c900) + "|" + ef35_ex + "|" +
+                    std::to_string(v901) + "|" + ef2_0_ex + "|" + ef3_0_ex + "|" + std::to_string(v601));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4773,6 +5724,8 @@ int main() {
     test_struct_meta_and_spec_cache();
     test_local_int_float_inference();
     test_mir_verify();
+    test_mir_breakpoints();
+    test_cpu_job_pool();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

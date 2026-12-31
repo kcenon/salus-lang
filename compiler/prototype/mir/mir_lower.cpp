@@ -143,6 +143,69 @@ void Lowerer::body(const salus::Function& decl) {
     append(Op::CancelReturn, decl.pos);
 }
 
+void Lowerer::body_repl_cell(const Statement& cell, const std::vector<Parameter>& params,
+                             const detail::Signature& signature, Position pos) {
+    Scope param_scope;
+    for (Index i = 0; i < params.size(); ++i) {
+        param_scope.locals.emplace(params[i].name, i);
+        bind(params[i].name, i, signature.params.at(i));
+    }
+    const bool owned_result = types_.owns(fn_.result) && !signature.result.is_borrowed_value();
+    if (owned_result) {
+        result_ = slot(fn_.result, signature.result.is_borrowed_value());
+        fn_.protected_result = result_;
+        active_.clear();
+    }
+    Scope locals{&param_scope, {}};
+    const std::vector<Statement>* single_stmt_unused = nullptr;
+    (void)single_stmt_unused;
+    Index tail = none;
+    const Index block = active_.size();
+    if (cell.kind == Statement::Kind::LetElse) {
+        pattern_let(cell, locals);
+    } else {
+        Index local = none;
+        const bool borrowed_let = cell.kind == Statement::Kind::Let &&
+            analysis_.locals.at(&cell).is_borrowed_value();
+        if (cell.kind == Statement::Kind::Let) {
+            const Position init_pos = cell.values.empty() ? cell.pos : cell.values.front().pos;
+            local = slot(types_.lower(analysis_.locals.at(&cell), init_pos), borrowed_let);
+        }
+        const Index temps = active_.size();
+        const Index v = cell.values.empty() ? none : expression(cell.values.front(), locals);
+        if (live_) {
+            if (cell.kind == Statement::Kind::Let) {
+                append(Op::Bind, cell.pos, local, {v});
+                locals.locals.emplace(cell.name, local);
+                if (repl_binding_outputs_) {
+                    if (persist_repl_bindings_) std::erase(active_, local);
+                    repl_binding_outputs_->push_back(local);
+                }
+                bind(cell.name, local, analysis_.locals.at(&cell));
+            } else if (cell.kind == Statement::Kind::Tail) {
+                tail = v;
+            }
+            if (cell.kind != Statement::Kind::Tail) close(temps, cell.pos);
+        }
+    }
+    if (live_) {
+        if (result_ != none) {
+            copy(result_, tail, pos);
+            tail = result_;
+        }
+        close(block, pos);
+        finish_return(pos, tail);
+    }
+    if (escape_.empty()) return;
+    for (Index jump : escape_) fn_.code[jump].target = fn_.code.size();
+    std::vector<Index> slots;
+    for (auto it = fn_.owners.rbegin(); it != fn_.owners.rend(); ++it)
+        if (*it != fn_.protected_result) slots.push_back(*it);
+    if (fn_.protected_result != none) slots.push_back(fn_.protected_result);
+    if (!slots.empty()) append(Op::Drop, pos, none, std::move(slots));
+    append(Op::CancelReturn, pos);
+}
+
 void Lowerer::site(Position pos) {
     if (debug_ && live_) fn_.code[append(Op::Site, pos)].target = visible_;
 }
@@ -1645,6 +1708,112 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
     inherit_local_requirements(module);
     for (const Expr* expr : detail::cell_expressions(cell.body.front(), analysis))
         if (expr->kind == Expr::Kind::Timeout || analysis.exprs.at(expr).builtin == detail::Builtin::ClockNow) module.tasks = true;
+    verify_or_throw(module, true);
+    return module;
+}
+
+Module lower_mir_repl_cell(const salus::Program& program, const Statement& cell,
+                           const std::vector<Parameter>& params,
+                           const detail::Signature& signature, Position pos,
+                           const detail::Analysis& analysis) {
+    Module module;
+    module.entry = 0;
+    module.live_io = analysis.live_io;
+    FunctionIds ids{};
+    std::vector<const salus::Function*> declarations{nullptr}; // index 0 is <repl>
+    for (const auto& f : program.functions) {
+        if (f.type_parameter || !analysis.signatures.contains(&f)) continue;
+        if (ids.try_emplace(&f, declarations.size()).second) declarations.push_back(&f);
+    }
+    for (const auto& [name, fn] : analysis.functions) {
+        if (fn->type_parameter || !analysis.signatures.contains(fn)) continue;
+        if (ids.try_emplace(fn, declarations.size()).second) declarations.push_back(fn);
+    }
+    for (const auto& instance : analysis.method_instances) {
+        if (ids.try_emplace(&instance->body, declarations.size()).second) declarations.push_back(&instance->body);
+    }
+    for (const auto* fn : analysis.local_functions) {
+        if (!analysis.signatures.contains(fn)) continue;
+        if (ids.try_emplace(fn, declarations.size()).second) declarations.push_back(fn);
+    }
+    for (const auto& closure : analysis.closures) {
+        if (ids.try_emplace(&closure->body, declarations.size()).second) declarations.push_back(&closure->body);
+    }
+    Types types(module, ids, declarations);
+    for (const auto& [name, sig] : analysis.extern_functions) {
+        Module::ExternDecl decl;
+        decl.name = name;
+        for (const auto& p : sig.params) {
+            decl.params.push_back(types.lower(p, Position{}));
+            decl.param_borrowed.push_back(p.is_borrowed_value());
+            decl.param_exclusive.push_back(p.is_exclusive_borrow());
+        }
+        decl.result = types.lower(sig.result, Position{});
+        module.externs.push_back(std::move(decl));
+    }
+    for (Index index = 0; index < declarations.size(); ++index) {
+        if (index == 0) {
+            Function fn{"<repl>", pos, types.lower(signature.result, pos),
+                        params.size(), {}, {}, {}, none, {}, {}};
+            fn.result_borrowed = uses_borrowed_struct_mir(signature.result);
+            fn.is_async = true;
+            for (Index i = 0; i < fn.parameters; ++i) {
+                const Type type = types.lower(signature.params[i], pos);
+                fn.slots.push_back(type);
+                if (types.owns(type) && !signature.params[i].is_borrowed_value() &&
+                    !params[i].type.is_live_handle_borrow()) {
+                    fn.owners.push_back(i);
+                }
+                module.repl_binding_outputs.push_back(i);
+            }
+            Lowerer(analysis, ids, types, fn, true, false, &cell, &module.repl_binding_outputs, true)
+                .body_repl_cell(cell, params, signature, pos);
+            if (!module.tasks) {
+                module.tasks = std::ranges::any_of(fn.code, [](const Instruction& inst) {
+                    return inst.op == Op::ClockNow || inst.op == Op::SleepUntil ||
+                           inst.op == Op::ScopeOpen || inst.op == Op::TimedOpen ||
+                           inst.op == Op::ChannelNew || inst.op == Op::AtomicNew ||
+                           inst.op == Op::Supervise;
+                });
+            }
+            module.functions.push_back(std::move(fn));
+            continue;
+        }
+        const auto* decl = declarations[index];
+        const auto& fn_sig = analysis.signatures.at(decl);
+        Function fn{decl->name, decl->pos, types.lower(fn_sig.result, decl->result.pos),
+                    fn_sig.params.size(), {}, {}, {}, none, {}, {}};
+        fn.block_local = decl->local;
+        fn.method_specialization = decl->type_parameter.has_value();
+        fn.result_borrowed = uses_borrowed_struct_mir(fn_sig.result);
+        fn.is_async = decl->is_async;
+        for (Index i = 0; i < fn.parameters; ++i) {
+            const Type type = types.lower(fn_sig.params[i], decl->params[i].type.pos);
+            fn.slots.push_back(type);
+            if (types.owns(type) && !decl->name.starts_with('~') &&
+                !fn_sig.params[i].is_borrowed_value() && !decl->params[i].type.is_live_handle_borrow()) {
+                fn.owners.push_back(i);
+            }
+        }
+        if (has_analyzed_body(*decl, analysis)) {
+            Lowerer(analysis, ids, types, fn, true, false).body(*decl);
+        }
+        if (!module.tasks) {
+            module.tasks = std::ranges::any_of(fn.code, [](const Instruction& inst) {
+                return inst.op == Op::ClockNow || inst.op == Op::SleepUntil ||
+                       inst.op == Op::ScopeOpen || inst.op == Op::TimedOpen ||
+                       inst.op == Op::ChannelNew || inst.op == Op::AtomicNew ||
+                       inst.op == Op::Supervise;
+            });
+        }
+        module.functions.push_back(std::move(fn));
+    }
+    inherit_local_requirements(module);
+    for (const Expr* expr : detail::cell_expressions(cell, analysis)) {
+        if (expr->kind == Expr::Kind::Timeout || analysis.exprs.at(expr).builtin == detail::Builtin::ClockNow) {
+            module.tasks = true;
+        }
+    }
     verify_or_throw(module, true);
     return module;
 }

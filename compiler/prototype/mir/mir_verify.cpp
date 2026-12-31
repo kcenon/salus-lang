@@ -197,6 +197,18 @@ std::optional<VerificationError> verify_module_shapes(const Module& m) {
     if (m.entry != none && m.entry >= m.functions.size()) {
         return make_error("V1", none, "<module>", none, {}, "module entry function index out of range");
     }
+    if (!m.repl_binding_outputs.empty()) {
+        if (m.functions.empty()) {
+            return make_error("V1", none, "<module>", none, {}, "repl_binding_outputs requires function 0");
+        }
+        const std::size_t slot_count = m.functions[0].slots.size();
+        for (Index out_slot : m.repl_binding_outputs) {
+            if (out_slot >= slot_count) {
+                return make_error("V1", 0, m.functions[0].name, none, m.functions[0].pos,
+                                  "repl_binding_outputs slot out of range");
+            }
+        }
+    }
     return std::nullopt;
 }
 
@@ -1360,6 +1372,11 @@ std::optional<VerificationError> verify_fn_dataflow_v3_v4(const Module& m, Index
             if (inst.dst != none) set_bit(state.data(), inst.dst);
         }
         if (fn.owners.empty()) return std::nullopt;
+        std::vector<std::uint8_t> repl_escape_mask;
+        if (fi == 0 && !m.repl_binding_outputs.empty()) {
+            repl_escape_mask.assign(num_slots, 0);
+            for (Index out_slot : m.repl_binding_outputs) repl_escape_mask[out_slot] = 1;
+        }
         std::fill(state.begin(), state.end(), std::uint64_t{0});
         for (Index s = 0; s < fn.parameters; ++s) {
             if (owner_mask[s]) set_bit(state.data(), s);
@@ -1371,6 +1388,7 @@ std::optional<VerificationError> verify_fn_dataflow_v3_v4(const Module& m, Index
             }
             if (inst.op == Op::Return || inst.op == Op::CancelReturn) {
                 for (Index owner : fn.owners) {
+                    if (inst.op == Op::Return && !repl_escape_mask.empty() && repl_escape_mask[owner]) continue;
                     if (test_bit(state.data(), owner)) {
                         return make_error("V4", fi, fn.name, pc, inst.pos,
                                           "owning slot %" + std::to_string(owner) + " still holds a value at return");
@@ -1497,6 +1515,11 @@ std::optional<VerificationError> verify_fn_dataflow_v3_v4(const Module& m, Index
         }
     }
 
+    std::vector<std::uint8_t> repl_escape_mask;
+    if (fi == 0 && !m.repl_binding_outputs.empty()) {
+        repl_escape_mask.assign(num_slots, 0);
+        for (Index out_slot : m.repl_binding_outputs) repl_escape_mask[out_slot] = 1;
+    }
     for (Index b = 0; b < num_blocks; ++b) {
         if (!visited[b]) continue;
         std::memcpy(state.data(), &in_live[b * words], words * sizeof(std::uint64_t));
@@ -1509,6 +1532,7 @@ std::optional<VerificationError> verify_fn_dataflow_v3_v4(const Module& m, Index
             }
             if (inst.op == Op::Return || inst.op == Op::CancelReturn) {
                 for (Index owner : fn.owners) {
+                    if (inst.op == Op::Return && !repl_escape_mask.empty() && repl_escape_mask[owner]) continue;
                     if (test_bit(state.data(), owner)) {
                         return make_error("V4", fi, fn.name, pc, inst.pos,
                                           "owning slot %" + std::to_string(owner) + " still holds a value at return");

@@ -1389,7 +1389,7 @@ class StageInputsCoverReads(unittest.TestCase):
         ("verify-tests", "runtime/adapters/kcenon_ecosystem.json"): "위와 같다",
         **{("verify-tests", path): "가져온 tools/doccheck/parity.py 또는 anchors.py가 받은 root 아래에서 확인하는 문서/경로다(가짜 체크아웃)"
            for path in (
-               "CLAUDE.md",
+               "AGENTS.md",
                "SECURITY.md",
                "SECURITY.ko.md",
                "docs/04-dual-execution.md",
@@ -1424,8 +1424,10 @@ class StageInputsCoverReads(unittest.TestCase):
            )},
         **{("verify-tests", path): "ChangeSelection이 select_for_changes·path_matches에 넘기는 가상의 경로다(읽지 않는다)"
            for path in ("docs/usage.md", "docs/07-regulatory.md", "docs/guide")},
-        **{(sid, "tests/prototype"): "문자열 리터럴 '.'(구두점 접미사 또는 DICOM OID 바이트)이 here='tests/prototype'와 합쳐진 것이며 디렉터리를 읽지 않는다"
-           for sid in ("kcenon-live-link", "rt-observability-abi", "rt-pacs-bridge-abi")},
+        **{(sid, "tests/prototype"): "문자열 리터럴 '.'(구두점 접미사, LSP 트리거 문자 또는 DICOM OID 바이트)이 here='tests/prototype'와 합쳐진 것이며 디렉터리를 읽지 않는다"
+           for sid in ("kcenon-live-link", "rt-observability-abi", "rt-pacs-bridge-abi", "phase4-tcb-coverage")},
+        ("*", "tests/prototype/shim_cov_obs_extra.inc"): "shim_sanitizer_harness.c(tools/coverage.py 및 prototype-regression.yml 전용 독립 C99 하네스)의 #include 조각이며 개별 Python 시험 단계가 읽지 않는다",
+        ("*", "tests/prototype/shim_cov_net_extra.inc"): "위와 같다",
     }
 
     @classmethod

@@ -2,6 +2,42 @@
 
 These workspace rules apply to all changes in `kcenon/salus-lang`. Where any generic global rule defaults to squash-merging into every branch, **Section 1 below takes precedence for `develop -> main` promotions** so the milestone history on `main` stays connected to `develop`.
 
+## Overview
+
+Salus is a safety-first systems programming language targeting medical software (networking, HL7/FHIR, DICOM/PACS, and 3D spatial safety). The repository hosts the language design specification, bilingual documentation, and a self-contained C++20 compiler prototype with three execution engines:
+
+- **MIR VM & source debugger** (default `salus run`, `salus test`, and `salus repl`, `salus run --engine mir`, `salus debug`, DAP, encrypted `.salrec` record/replay)
+- **LLVM native AOT compiler** (`salus build [--release]`, `salus run --engine native`, `salus emit-llvm`)
+- **Frozen AST comparison interpreter** (`salus run --engine ast`, `salus repl --engine ast`, `--engines=both`, `salus verify` on the frozen subset; see [ADR-017](docs/adr/adr-017-execution-engine-consolidation.md))
+
+Current ecosystem deliverables in the prototype:
+
+- `compiler/prototype/`: Zero-dependency C++20 compiler frontend, MIR VM, LLVM IR emitter, and C++20/C99 native runtime archive (`libsalus_rt.a`: 23 C++20 runtime core sources + Monocypher C99), paired with standalone C99 stdlib shims (`stdlib/salus/*_shim.c`)
+- `stdlib/salus/`: 24 standard library modules across pure core, synthetic clinical protocols, and runtime-backed systems
+- `runtime/`: Standalone C99 ABI headers (`runtime/abi/salus_rt_*.h`) and opt-in C++20 live-link adapters for `kcenon/*` ecosystem libraries (`--backend kcenon`, pinned to upstream `main` SHAs in `runtime/adapters/kcenon.lock.json`)
+- `editors/vscode/`: VS Code / Antigravity extension (`0.3.0` pre-release aligned with `VERSION` `0.3.0-alpha.1`)
+- `VERSION`: Single authoritative toolchain version string (`0.3.0-alpha.1`)
+- `docs/`, `spec/`, `tools/`: Language specification, Track L/M pre-registration gates, claim ledger ([spec/claims.md](spec/claims.md)), and verification scripts
+
+## Quick Build & Test
+
+```bash
+# Build compiler prototype (outputs compiler/prototype/build/salus)
+make -C compiler/prototype all
+
+# Single-file check and 3-engine differential tests
+./compiler/prototype/build/salus check examples/prototype.sal
+./compiler/prototype/build/salus test --engines=both examples/logic.sal
+
+# Default quick verification (add --full for all verification stages) and guardrails
+python3 -IB tools/verify.py
+python3 -IB tools/check_boundary.py
+python3 -IB tools/kcenon_deps.py --verify-lock
+python3 -IB tools/doccheck/check.py --syntax
+python3 -IB tools/doccheck/terminology.py
+python3 -IB tools/audit_action_pins.py --check-sha
+```
+
 ## 1. Branching and Merge Policy
 
 - **Protected branches (`develop`, `main`)**: Never direct-push or force-push to `develop` or `main`. Every change enters through a Pull Request after all CI checks pass.
@@ -32,7 +68,7 @@ Key deliverables:
 
 - Use **pure 7-bit ASCII English** for all git commit messages, PR titles, PR bodies, and GitHub issue titles/comments (`assert all(ord(c) < 128 for c in text)`).
 - Do not include AI attribution prose or `Co-Authored-By` trailers in commits, PRs, or GitHub issues.
-- Keep `CONTRIBUTING.md`, `CLAUDE.md`, and this file aligned whenever branch or release conventions change; see [CLAUDE.md](CLAUDE.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+- Keep `CONTRIBUTING.md` and this file aligned whenever branch or release conventions change; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 3. CI Gate and Failure Handling
 
@@ -56,7 +92,7 @@ Before pushing a branch to `origin`, run the relevant checks locally:
 - **GitHub Actions 40-hex SHA pin audit**:
   - `python3 -IB tools/audit_action_pins.py --check-sha`
 - **Frozen AST interpreter & two-engine rule** ([docs/adr/adr-017-execution-engine-consolidation.md](docs/adr/adr-017-execution-engine-consolidation.md)):
-  - Implement post-freeze language features in `typeck`, `mir_lower`, `mir_vm`, and `mir_llvm` only; register unsupported post-freeze constructs in the pre-execution `E_AST` freeze gate instead of extending `engine_interpreter.cpp`.
+  - Implement post-freeze language features in `typeck`, `mir_lower`, `mir_vm`, and `mir_llvm` only; register unsupported post-freeze constructs in the pre-execution `E_AST` freeze gate (`--engine ast` and pre-commit in `salus repl --engine ast`) instead of extending `engine_interpreter.cpp`.
   - Annotate tests for post-freeze features with `// engines: mir, native` and include **hand-derived expected output** (`// expect-stdout:`, `// expect-audit:`, or explicit hand-computed value assertions) because AST comparison does not run on them.
   - Record any `mir_lower.cpp` defect caught uniquely by AST comparison in ADR-017's defect ledger for `#593`.
 - **Prototype compiler build and verification**:

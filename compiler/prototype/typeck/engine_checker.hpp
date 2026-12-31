@@ -552,8 +552,8 @@ private:
                     preserve_unit_mismatch_kind = true;
                 }
             }
-            finalize_inference();
-            Type resolved = resolve_type_vars(actual);
+            Type resolved = actual;
+            finalize_inference(nullptr, &resolved, expr.pos);
             if (preserve_unit_mismatch_kind) {
                 resolved.kind = expected.kind;
                 resolved.infer_var = 0;
@@ -1491,7 +1491,7 @@ private:
                                bool record_result);
     void validate_cast_types(const Expr& e, const Expr& operand, const Type& source, const Type& target,
                              std::optional<double> special, bool record_result);
-    void finalize_inference(Scope* persist_scope = nullptr);
+    void finalize_inference(Scope* persist_scope = nullptr, Type* result_out = nullptr, Position result_pos = {});
 
     Type check_expr(const Expr& e, const Scope& scope, const Type* expect = nullptr);
 

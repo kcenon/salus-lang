@@ -737,7 +737,7 @@ void Checker::materialize_var_literals(std::uint32_t root, const Type& concrete)
     }
 }
 
-void Checker::finalize_inference(Scope* persist_scope) {
+void Checker::finalize_inference(Scope* persist_scope, Type* result_out, Position result_pos) {
     if (!infer_ctx_ || infer_ctx_->finalizing) return;
     InferCtx& ctx = *infer_ctx_;
     ctx.finalizing = true;
@@ -874,6 +874,9 @@ void Checker::finalize_inference(Scope* persist_scope) {
             for (auto& [_, binding] : persist_scope->locals) {
                 static_cast<Type&>(binding) = materialize_type(binding, binding.position, true);
             }
+        }
+        if (result_out) {
+            *result_out = materialize_type(*result_out, result_pos, true);
         }
         if (ctx.is_top_level) {
             cleanup_ephemeral_infer_wrappers(analysis_);

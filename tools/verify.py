@@ -133,7 +133,7 @@ _KO_TERMINOLOGY_SCAN = (
     "tools/doccheck/README.ko.md",
 )
 _PARITY_INPUTS = (
-    "CLAUDE.md",
+    "AGENTS.md",
     "compiler/prototype/Makefile",
     "compiler/prototype/frontend/units.cpp",
     "runtime/adapters/kcenon_ecosystem.json",
@@ -154,8 +154,8 @@ _PARITY_INPUTS = (
 _VERIFY_IMPORT = ("tools/verify.py", "tools/doccheck/", "spec/p0-hazards.md", "spec/p0-hazards.ko.md", "spec/claims.md")
 _CLI = (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "review/g2-coverage/linked/", "review/g2-coverage/sources/")
 _DIAGNOSTICS = (PROCESSOR, _PROTO_TESTS, "spec/diagnostics.md", "tests/ui/")
-# tests/unit/frontend.cpp가 tests/fuzz/valid_programs.hpp를 #include 한다.
-_FRONTEND_UNIT = (PROCESSOR, "tests/unit/", "tests/fuzz/")
+# tests/unit/frontend.cpp가 tests/fuzz/valid_programs.hpp와 cpu_job_pool.hpp(-> runtime/abi/salus_rt_pool.h)를 #include 한다.
+_FRONTEND_UNIT = (PROCESSOR, "runtime/abi/", "tests/unit/", "tests/fuzz/")
 _ENGINES = (PROCESSOR, "tests/g2/", "review/g2-coverage/", _EXAMPLES, "tests/run/")
 _M2 = (PROCESSOR, "tests/m2/", "review/m2-equivalence/")
 # debug.test.cjs는 review/g2-coverage/linked의 연결 프로그램을, 시험 도우미 editor.cjs는 review 아래 두 파일을 쓴다.
@@ -377,7 +377,6 @@ STAGE_INPUTS = {
         "docs/adr/adr-017-execution-engine-consolidation.ko.md",
         "CONTRIBUTING.md",
         "AGENTS.md",
-        "CLAUDE.md",
         "tests/ui/declarative/README.md",
         "tests/prototype/test_ast_freeze.py",
     ),
