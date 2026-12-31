@@ -11,6 +11,7 @@ Exercises uncovered error/boundary paths in:
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -28,6 +29,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
+from cli_test_harness import EditorChannel, linked_digest  # noqa: E402
 if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
     SALUS = Path(sys.argv[1]).resolve()
     UNITTEST_ARGV = [sys.argv[0], *sys.argv[2:]]
@@ -1124,6 +1127,1252 @@ class TestOwnershipBranchCoverage(unittest.TestCase):
                 nsrc = write_file(tmp, f"own_neg_{idx}.sal", code)
                 res = run_salus("check", str(nsrc))
                 self.assertNotEqual(res.returncode, 0, f"expected E_BORROW for neg case #{idx}")
+
+
+class TestNativeRtPoolCoverage(unittest.TestCase):
+    def test_native_rt_pool_full_c_abi_and_error_paths(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="salus-p4-pool-") as td:
+            tmp = Path(td)
+            src = write_file(tmp, "pool_cov.sal", """
+                module p4.pool_cov;
+                import salus.pool;
+
+                extern "C" {
+                    fn salus_rt_pool_create_ordered(workers: i32, prios: *const i32, counts: *const i32) -> i32;
+                    fn salus_rt_pool_submit(handle: i32, priority: i32, fn_ptr: *const u8, ctx: *const u8, out_id: *mut i64) -> i32;
+                    fn salus_rt_pool_submit_with_claim(handle: i32, priority: i32, fn_ptr: *const u8, ctx: *const u8, out_id: *mut i64) -> i32;
+                    fn salus_rt_pool_wait(handle: i32, job_id: i64, out_result: *mut i32) -> i32;
+                    fn salus_rt_pool_cancel_job(handle: i32, job_id: i64) -> i32;
+                }
+
+                fn main() {
+                    let bname = pool::backend_name();
+                    let h = pool::create(2);
+                    let r_hi = pool::run_i32(h, pool::prio_high(), 11, 20);
+                    let r_no = pool::run_i32(h, pool::prio_normal(), 22, 20);
+                    let r_lo = pool::run_i32(h, pool::prio_low(), 33, 20);
+                    let pk = pool::peak_active(h);
+                    let cl = pool::claims(h);
+                    let qc = pool::queued_count(h);
+                    let cp = pool::cancel_pending(h);
+                    let after_cp = pool::run_i32(h, pool::prio_normal(), 1, 1);
+                    let ds = pool::destroy(h);
+                    let ds_stale = pool::destroy(h);
+                    io::println(f"basic={bname}|{h > 0}|{r_hi >= 0}|{r_no >= 0}|{r_lo >= 0}|{pk >= 1}|{cl >= 3}|{qc == 0}|{cp == 0}|{after_cp < 0}|{ds == 0}|{ds_stale < 0}");
+
+                    // Invalid create / handle / priority / work_iters paths
+                    let e_c0 = pool::create(0);
+                    let e_c65 = pool::create(65);
+                    let e_rh = pool::run_i32(99999, pool::prio_normal(), 1, 1);
+                    let e_rp = pool::run_i32(99999, 9, 1, 1);
+                    let e_ri1 = pool::run_i32(99999, pool::prio_normal(), 1, -1);
+                    let e_ri2 = pool::run_i32(99999, pool::prio_normal(), 1, 2000000);
+                    let e_cp = pool::cancel_pending(99999);
+                    let e_pk = pool::peak_active(99999);
+                    let e_cl = pool::claims(99999);
+                    let e_qc = pool::queued_count(99999);
+                    io::println(f"errs={e_c0 < 0}|{e_c65 < 0}|{e_rh < 0}|{e_rp < 0}|{e_ri1 < 0}|{e_ri2 < 0}|{e_cp < 0}|{e_pk < 0}|{e_cl < 0}|{e_qc < 0}");
+
+                    // Direct C ABI ordered create, submit/wait/cancel_job error paths, and valid ordered run
+                    let ok_prios: [i32; 5] = [0, 1, 2, 2, 1];
+                    let ok_counts: [i32; 2] = [3, 2];
+                    let bad_cnt0: [i32; 1] = [0];
+                    let bad_cnt4: [i32; 1] = [4];
+                    let bad_grade: [i32; 1] = [9];
+                    let dup_grade: [i32; 2] = [0, 0];
+                    let one_cnt: [i32; 1] = [1];
+                    let two_cnt: [i32; 1] = [2];
+                    var jid: i64 = 0;
+                    var out_res: i32 = 0;
+
+                    #[safety("exercise salus_rt_pool_* C ABI positive and negative paths")]
+                    unsafe {
+                        let p_ok = ptr::from_ref(&ok_prios[0]);
+                        let c_ok = ptr::from_ref(&ok_counts[0]);
+                        let null_i32 = ptr::null::<i32>();
+                        let null_u8 = ptr::null::<u8>();
+                        let null_i64 = ptr::null_mut::<i64>();
+                        let null_res = ptr::null_mut::<i32>();
+
+                        let eo0 = salus_rt_pool_create_ordered(0, p_ok, c_ok);
+                        let eo65 = salus_rt_pool_create_ordered(65, p_ok, c_ok);
+                        let eon1 = salus_rt_pool_create_ordered(1, null_i32, c_ok);
+                        let eon2 = salus_rt_pool_create_ordered(1, p_ok, null_i32);
+                        let eoc0 = salus_rt_pool_create_ordered(1, p_ok, ptr::from_ref(&bad_cnt0[0]));
+                        let eoc4 = salus_rt_pool_create_ordered(1, p_ok, ptr::from_ref(&bad_cnt4[0]));
+                        let eog = salus_rt_pool_create_ordered(1, ptr::from_ref(&bad_grade[0]), ptr::from_ref(&one_cnt[0]));
+                        let eod = salus_rt_pool_create_ordered(1, ptr::from_ref(&dup_grade[0]), ptr::from_ref(&two_cnt[0]));
+
+                        let ho = salus_rt_pool_create_ordered(2, p_ok, c_ok);
+                        let ro = pool::run_i32(ho, pool::prio_high(), 7, 10);
+                        let es1 = salus_rt_pool_submit(ho, 1, null_u8, null_u8, ptr::from_mut(&mut jid));
+                        let es2 = salus_rt_pool_submit_with_claim(ho, 1, null_u8, null_u8, ptr::from_mut(&mut jid));
+                        let ew1 = salus_rt_pool_wait(ho, 0, ptr::from_mut(&mut out_res));
+                        let ew2 = salus_rt_pool_wait(ho, 1, null_res);
+                        let ew3 = salus_rt_pool_wait(99999, 1, ptr::from_mut(&mut out_res));
+                        let ew4 = salus_rt_pool_wait(ho, 99999, ptr::from_mut(&mut out_res));
+                        let ec1 = salus_rt_pool_cancel_job(ho, 0);
+                        let ec2 = salus_rt_pool_cancel_job(99999, 1);
+                        let ec3 = salus_rt_pool_cancel_job(ho, 99999);
+                        let _ = null_i64;
+                        let dso = pool::destroy(ho);
+                        io::println(f"ord={eo0 < 0}|{eo65 < 0}|{eon1 < 0}|{eon2 < 0}|{eoc0 < 0}|{eoc4 < 0}|{eog < 0}|{eod < 0}|{ho > 0}|{ro >= 0}|{es1 < 0}|{es2 < 0}|{ew1 < 0}|{ew2 < 0}|{ew3 < 0}|{ew4 < 0}|{ec1 < 0}|{ec2 < 0}|{ec3 < 0}|{dso == 0}");
+                    }
+
+                    // Leave one pool open at process exit to cover stop_all_native_pools_atexit & ~PoolRegistry.
+                    let leaked_for_atexit = pool::create(1);
+                    let _ = pool::run_i32(leaked_for_atexit, pool::prio_normal(), 9, 5);
+                    io::println(f"atexit={leaked_for_atexit > 0}");
+                }
+            """)
+            out_bin = tmp / "pool_cov"
+            bld = run_salus("build", "-o", str(out_bin), str(src))
+            self.assertEqual(bld.returncode, 0, bld.stderr)
+            run = subprocess.run([str(out_bin)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("basic=standalone|true|true|true|true|true|true|true|true|true|true|true", run.stdout)
+            self.assertIn("errs=true|true|true|true|true|true|true|true|true|true", run.stdout)
+            self.assertIn("ord=true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true", run.stdout)
+            self.assertIn("atexit=true", run.stdout)
+
+
+class TestLspIndexCoverage(unittest.TestCase):
+    @staticmethod
+    def _frame(msg: dict) -> bytes:
+        body = json.dumps(msg).encode("utf-8")
+        return f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
+
+    @staticmethod
+    def _read_messages(raw: bytes) -> list[dict]:
+        msgs = []
+        pos = 0
+        while pos < len(raw):
+            sep = raw.find(b"\r\n\r\n", pos)
+            if sep < 0:
+                break
+            headers = raw[pos:sep].decode("ascii", errors="replace")
+            length = None
+            for line in headers.split("\r\n"):
+                if line.lower().startswith("content-length:"):
+                    length = int(line.split(":", 1)[1].strip())
+            if length is None:
+                break
+            start = sep + 4
+            end = start + length
+            msgs.append(json.loads(raw[start:end].decode("utf-8")))
+            pos = end
+        return msgs
+
+    def test_lsp_index_manifests_trace_ids_namespaces_semantic_and_syntax_fallback(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="salus-p4-lsp-") as td:
+            root = Path(td)
+            (root / "src/lib").mkdir(parents=True)
+            (root / "checks").mkdir(parents=True)
+            (root / "reqs.md").write_text(
+                "# Requirements\n- REQ-101 Primary requirement\n| RC-202 | Risk control |\n",
+                encoding="utf-8",
+            )
+            salproj = root / "app.salproj"
+            salproj.write_text(
+                'entry "src/main.sal";\nchecks "checks";\nrequirements "reqs.md";\n',
+                encoding="utf-8",
+            )
+            # Also create an invalid manifest that sorts before app.salproj to hit entry.valid = false
+            (root / "00_bad.salproj").write_text("not_a_valid_directive;\n", encoding="utf-8")
+            # Create a nested disk-only module with syntax error to hit module_root_for unparsed module-header fallback
+            (root / "src/pkg/sub").mkdir(parents=True)
+            disk_mod = root / "src/pkg/sub/disk_err.sal"
+            disk_mod.write_text("module pkg.sub.disk_err;\nfn bad( {\n", encoding="utf-8")
+            disk_uri = disk_mod.resolve().as_uri()
+            util_p = root / "src/lib/util.sal"
+            util_p.write_text(
+                "module lib.util;\n"
+                "export const MAGIC: i32 = 7;\n"
+                "export struct Boxed { export val: i32; }\n"
+                "export enum Mode { Fast, Safe }\n"
+                "export fn double_it(x: i32) -> i32 { x * 2 }\n",
+                encoding="utf-8",
+            )
+            reexp_p = root / "src/lib/reexp.sal"
+            reexp_p.write_text(
+                "module lib.reexp;\n"
+                "export import lib.util.{ double_it as dbl };\n"
+                "import lib.util.*;\n",
+                encoding="utf-8",
+            )
+
+            main_src = textwrap.dedent("""\
+                module app;
+                import lib.util as u;
+                import lib.util.{ double_it };
+
+                enum LocalFlag { On, Off }
+                enum MyErr { Fail }
+                struct NoClone { x: i32; }
+                struct Item {
+                    id: i32;
+                    fn label(&self) -> i32 { self.id }
+                    fn clone(&self) -> Item { Item { id: self.id } }
+                }
+                concept Tag { fn tag(&self) -> i32; }
+                impl Tag for Item { fn tag(&self) -> i32 { self.id } }
+
+                #[req("REQ-101")]
+                #[risk_control("RC-202", hazard = "hz")]
+                fn semantic_demo(
+                    v: Vec<i32>,
+                    v_sec: Vec<Secret<str>>,
+                    v_it: Vec<Item>,
+                    opt: Option<i32>,
+                    opt_nc: Option<NoClone>,
+                    res: Result<i32, MyErr>,
+                    arc_it: Arc<Item>,
+                    box_it: Box<Item>,
+                    box_nc: Box<NoClone>,
+                    mtx: Mutex<i32>,
+                    rw: RwLock<i32>,
+                    phi_v: Phi<i32>,
+                    phi_ref: &Phi<i32>,
+                    phi_it: Phi<Item>,
+                    phi_nc: Phi<NoClone>,
+                    sec: Secret<str>,
+                    pid: PatientId,
+                    lc: Code<Loinc>,
+                    cell: Cell<i32>,
+                    atom: AtomicI32,
+                    ch: Channel<i32>,
+                    pt: Point3<Lps>,
+                    num: f64,
+                    qty: i32[mg],
+                    arr: [i32; 2],
+                    arr_own: [String; 2],
+                    sl: &[i32],
+                    sl_own: &[String],
+                    txt: String,
+                    it: Item,
+                ) {
+                    if let Ok(mg) = mtx.lock() {
+                        let _ = mg.get();
+                    }
+                    if let Ok(rg) = rw.read() {
+                        let _ = rg.get();
+                    }
+                    if let Ok(wg) = rw.write() {
+                        let _ = wg.get();
+                    }
+                    let _ = v.len();
+                    let _ = v_sec.len();
+                    let _ = v_it.len();
+                    let _ = opt.is_some();
+                    let _ = opt_nc.is_some();
+                    let _ = res.is_ok();
+                    let _ = arc_it.label();
+                    let _ = box_it.label();
+                    let _ = box_nc.x;
+                    let _ = mtx.is_poisoned();
+                    let _ = rw.is_poisoned();
+                    let _ = phi_v.clone();
+                    let _ = phi_ref.clone();
+                    let _ = phi_it.clone();
+                    let _ = phi_nc;
+                    let _ = sec.byte_len();
+                    let _ = pid.is_empty();
+                    let _ = lc.as_str();
+                    let _ = cell.get();
+                    let _ = atom.load();
+                    let _ = pt.distance(pt);
+                    let _ = num.is_finite();
+                    let _ = qty;
+                    let _ = arr.len();
+                    let _ = arr_own.len();
+                    let _ = sl.len();
+                    let _ = sl_own.len();
+                    let _ = txt.clone();
+                    let _ = it.label();
+                    let _ = ch;
+                }
+
+                #[test]
+                #[verifies("REQ-101")]
+                fn t_req_check() {}
+
+                async fn noop() {}
+
+                async fn scope_and_ns() {
+                    task::scope(async |sc| {
+                        sc.spawn(noop());
+                    }).await;
+                    let _ = u::double_it(1);
+                }
+
+                fn main() {
+                    let _ = double_it(1);
+                }
+            """)
+            main_p = root / "src/main.sal"
+            main_p.write_text(main_src, encoding="utf-8")
+            chk_main = run_salus("check", str(main_p))
+            self.assertEqual(chk_main.returncode, 0, chk_main.stderr)
+            main_uri = main_p.resolve().as_uri()
+
+            # Build completion probe buffer containing namespace, trace-attr, import, and dot-completion lines.
+            ns_names = [
+                "u", "task::Priority", "LocalFlag", "io", "time", "log", "trace", "dev", "env", "fs",
+                "file", "text", "bytes", "map", "json", "tcp", "term", "task", "channel", "Phi",
+                "LockError", "Duration", "String", "Affine", "u8", "Cel", "loinc", "RoundingMode",
+            ]
+            ns_lines = [f"    let _ns_{idx} = {ns}::;" for idx, ns in enumerate(ns_names)]
+            probe_src = (
+                main_src
+                + "\nfn ns_probes() {\n"
+                + "    // import salus.\n"
+                + "\n".join(ns_lines)
+                + "\n    \n}\n"
+            )
+            # Also create a standalone file with `import salus.` on line 1 for Case 1 completion.
+            imp_p = root / "src/imp_probe.sal"
+            imp_src = "module imp_probe;\nimport salus.\n"
+            imp_p.write_text(imp_src, encoding="utf-8")
+            imp_uri = imp_p.resolve().as_uri()
+
+            # Fresh broken buffer (never valid -> triggers emit_completions_from_syntax_fallback & fn_has_obvious_phi_impurity)
+            broken_p = root / "src/broken.sal"
+            broken_src = textwrap.dedent("""\
+                module broken;
+                struct Clean {
+                    v: i32;
+                    fn clone(&self) -> Clean { Clean { v: self.v } }
+                }
+                struct Impure {
+                    v: i32;
+                    fn clone(&self) -> Impure {
+                        io::println(self.v);
+                        Impure { v: self.v }
+                    }
+                }
+                struct GenWrap<T> {
+                    inner: T;
+                    fn clone(&self) -> GenWrap<T> {
+                        fn loc_impure() { trace::audit("x"); }
+                        match self.inner {
+                            _ => {
+                                loc_impure();
+                                GenWrap { inner: self.inner }
+                            }
+                        }
+                    }
+                }
+                extern "C" { fn ext_ping(); }
+                struct ArrWrap<T> { items: [T; 2]; fn clone(&self) -> ArrWrap<T> { ArrWrap { items: self.items } } }
+                struct PairWrap<T> { pair: (T, i32); fn clone(&self) -> PairWrap<T> { PairWrap { pair: self.pair } } }
+                struct UnsafeImpure {
+                    v: i32;
+                    fn clone(&self) -> UnsafeImpure {
+                        unsafe { ext_ping(); }
+                        UnsafeImpure { v: self.v }
+                    }
+                }
+                struct AssertImpure {
+                    c: Cell<i32>;
+                    fn clone(&self) -> AssertImpure {
+                        self.c.set(1);
+                        assert(true);
+                        AssertImpure { c: Cell::new(0) }
+                    }
+                }
+                struct PhiRevealImpure {
+                    p: Phi<i32>;
+                    fn clone(&self) -> PhiRevealImpure {
+                        let _ = self.p.reveal("r");
+                        PhiRevealImpure { p: Phi::new(0) }
+                    }
+                }
+                concept MyCloner {
+                    type Out;
+                    fn clone(&self) -> Self::Out;
+                }
+                struct AssocClone { v: i32; }
+                impl MyCloner for AssocClone {
+                    type Out = Self;
+                    fn clone(&self) -> Self::Out { AssocClone { v: self.v } }
+                }
+                struct MultiWrap<A, B> {
+                    x: A;
+                    y: B;
+                    fn clone(&self) -> MultiWrap<A, B> { MultiWrap { x: self.x, y: self.y } }
+                }
+                struct BadRet<T> {
+                    x: T;
+                    fn clone(&self) -> i32 { 0 }
+                }
+                struct Holder<T> {
+                    cell: T;
+                }
+                struct FieldImpure {
+                    h: Holder<Cell<i32>>;
+                    fn helper(&self) -> i32 { self.h.cell.set(1); 0 }
+                    fn clone(&self) -> FieldImpure {
+                        let _ = self.helper();
+                        match 1 {
+                            v if v > 0 => FieldImpure { h: Holder { cell: Cell::new(0) } },
+                            _ => FieldImpure { h: Holder { cell: Cell::new(0) } },
+                        }
+                    }
+                }
+                struct Rec {
+                    a: i32;
+                    fn ping(&self) -> i32 { self.a }
+                }
+                export import lib.util as u_broken;
+                fn f(
+                    v1: Vec<Clean>,
+                    v2: Vec<Impure>,
+                    a1: [i32; 4],
+                    a_own: [String; 2],
+                    s1: &[i32],
+                    s_ptr: &[*const u8],
+                    s_mut: &[&mut i32],
+                    s_arr: &[[i32; 2]],
+                    s_unit: &[()],
+                    s_qty: &[f64[mg]],
+                    s_own: &[String],
+                    o1: Option<Clean>,
+                    r1: Result<i32, str>,
+                    p_ok: Phi<Clean>,
+                    p_bad: Phi<Impure>,
+                    p_gen: Phi<GenWrap<i32>>,
+                    p_arr: Phi<ArrWrap<i32>>,
+                    p_pair: Phi<PairWrap<i32>>,
+                    p_mw: Phi<MultiWrap<Option<[i32; 2]>, (i32, f64)>>,
+                    p_br: Phi<BadRet<i32>>,
+                    p_fi: Phi<FieldImpure>,
+                    p_uns: Phi<UnsafeImpure>,
+                    p_ass: Phi<AssertImpure>,
+                    p_rev: Phi<PhiRevealImpure>,
+                    p_assoc: Phi<AssocClone>,
+                    p_ref: &Phi<Clean>,
+                    pid: PatientId,
+                    c1: Cell<i32>,
+                    m1: Mutex<i32>,
+                    rw1: RwLock<i32>,
+                    at1: AtomicI32,
+                    ch1: Channel<i32>,
+                    rec: Rec,
+                ) {
+                    v1.
+                    v2.
+                    a1.
+                    a_own.
+                    s1.
+                    s_ptr.
+                    s_mut.
+                    s_arr.
+                    s_unit.
+                    s_qty.
+                    s_own.
+                    o1.
+                    r1.
+                    p_ok.
+                    p_bad.
+                    p_gen.
+                    p_arr.
+                    p_pair.
+                    p_mw.
+                    p_br.
+                    p_fi.
+                    p_uns.
+                    p_ass.
+                    p_rev.
+                    p_assoc.
+                    p_ref.
+                    pid.
+                    c1.
+                    m1.
+                    rw1.
+                    at1.
+                    ch1.
+                    rec.
+                    u_broken::
+                    let broken_syntax = (
+                }
+            """)
+            broken_p.write_text(broken_src, encoding="utf-8")
+            broken_uri = broken_p.resolve().as_uri()
+
+            reqs: list[dict] = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"rootUri": root.resolve().as_uri(), "capabilities": {}},
+                },
+                {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": main_uri, "languageId": "salus", "version": 1, "text": main_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": imp_uri, "languageId": "salus", "version": 1, "text": imp_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": broken_uri, "languageId": "salus", "version": 1, "text": broken_src}}},
+            ]
+            req_id = 10
+
+            def add_comp(uri: str, line: int, ch: int) -> int:
+                nonlocal req_id
+                cid = req_id
+                req_id += 1
+                reqs.append({
+                    "jsonrpc": "2.0",
+                    "id": cid,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": uri}, "position": {"line": line, "character": ch}},
+                })
+                return cid
+
+            # 1. Trace attribute completions (#[req("REQ-101")], #[risk_control("RC-202", hazard = "hz")])
+            main_lines = main_src.splitlines()
+            req_line = next(i for i, l in enumerate(main_lines) if '#[req("REQ-101")]' in l)
+            rc_line = next(i for i, l in enumerate(main_lines) if '#[risk_control("RC-202"' in l)
+            id_req_attr = add_comp(main_uri, req_line, main_lines[req_line].index("REQ-") + 4)
+            add_comp(main_uri, rc_line, main_lines[rc_line].index("RC-") + 3)
+            add_comp(main_uri, rc_line, main_lines[rc_line].index("hz") + 1)  # secondary key=value -> no trace completion
+
+            # 2. `import salus.` completion (Case 1)
+            id_stdlib_imp = add_comp(imp_uri, 1, len("import salus."))
+
+            # 3. Live semantic dot-completions on main.sal (every member line `let _ = <recv>.<meth>`)
+            dot_targets = [
+                "mg.", "rg.", "wg.", "v.", "v_sec.", "v_it.", "opt.", "opt_nc.", "res.",
+                "arc_it.", "box_it.", "box_nc.", "mtx.", "rw.",
+                "phi_v.", "phi_ref.", "phi_it.", "sec.", "pid.", "lc.", "cell.", "atom.", "pt.",
+                "num.", "arr.", "arr_own.", "sl.", "sl_own.", "txt.", "it.",
+            ]
+            id_vec_dot = None
+            for idx_l, l in enumerate(main_lines):
+                for tok in dot_targets:
+                    needle = " " + tok
+                    if needle in l:
+                        cid = add_comp(main_uri, idx_l, l.index(needle) + len(needle))
+                        if tok == "v.":
+                            id_vec_dot = cid
+                        break
+
+            # 4. Syntax-fallback dot-completions on broken.sal (Case 3 fallback + fn_has_obvious_phi_impurity)
+            broken_lines = broken_src.splitlines()
+            id_broken_ok = None
+            id_broken_bad = None
+            for idx_l, l in enumerate(broken_lines):
+                s = l.strip()
+                if (s.endswith(".") or s.endswith("::")) and len(s) <= 12:
+                    cid = add_comp(broken_uri, idx_l, len(l))
+                    if s == "p_ok.":
+                        id_broken_ok = cid
+                    elif s == "p_bad.":
+                        id_broken_bad = cid
+
+            # 4b. Definition/Hover on qualified `u::double_it` (hits qualified_ident_at & resolve_imported_module)
+            # plus completion on unopened disk_err.sal (hits module_root_for unparsed module-header fallback).
+            u_call_line = next(i for i, l in enumerate(main_lines) if "u::double_it" in l)
+            u_call_ch = main_lines[u_call_line].index("double_it") + 2
+            reqs.append({
+                "jsonrpc": "2.0",
+                "id": 901,
+                "method": "textDocument/definition",
+                "params": {"textDocument": {"uri": main_uri}, "position": {"line": u_call_line, "character": u_call_ch}},
+            })
+            reqs.append({
+                "jsonrpc": "2.0",
+                "id": 902,
+                "method": "textDocument/hover",
+                "params": {"textDocument": {"uri": main_uri}, "position": {"line": u_call_line, "character": u_call_ch}},
+            })
+            reqs.append({
+                "jsonrpc": "2.0",
+                "id": 903,
+                "method": "textDocument/references",
+                "params": {"textDocument": {"uri": main_uri}, "position": {"line": u_call_line, "character": u_call_ch},
+                           "context": {"includeDeclaration": True}},
+            })
+            add_comp(disk_uri, 1, 2)
+
+            # 5. Update main.sal with namespace probes (`ns::`) + broken tail to hit last_good & Case 2 & Case 4
+            reqs.append({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {"uri": main_uri, "version": 2},
+                    "contentChanges": [{"text": probe_src}],
+                },
+            })
+            probe_lines = probe_src.splitlines()
+            id_u_ns = None
+            for idx_l, l in enumerate(probe_lines):
+                if "let _ns_" in l and "::;" in l:
+                    cid = add_comp(main_uri, idx_l, l.index("::;") + 2)
+                    if " u::;" in l:
+                        id_u_ns = cid
+            # Case 4 general completion inside ns_probes
+            add_comp(main_uri, len(probe_lines) - 2, 4)
+            # Trigger last_good fallback on `qty.` / `ch.` / `sc.` after syntax breakage in didChange v3
+            broken_main_v3 = main_src.replace("let _ = qty;", "let _ = qty.").replace("let _ = ch;", "let _ = ch.").replace("sc.spawn(noop());", "sc.").replace("let _ = phi_nc;", "let _ = phi_nc.") + "\nfn broken_eof( {"
+            reqs.append({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {"uri": main_uri, "version": 3},
+                    "contentChanges": [{"text": broken_main_v3}],
+                },
+            })
+            v3_lines = broken_main_v3.splitlines()
+            for tok in ("qty.", "ch.", "sc.", "phi_nc."):
+                for idx_l, l in enumerate(v3_lines):
+                    if tok in l:
+                        add_comp(main_uri, idx_l, l.index(tok) + len(tok))
+                        break
+
+            reqs.extend([
+                {"jsonrpc": "2.0", "id": 999, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            payload = b"".join(self._frame(r) for r in reqs)
+            proc = subprocess.run(
+                [str(SALUS), "lsp", "--stdio"],
+                input=payload,
+                capture_output=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            by_id = {m["id"]: m for m in self._read_messages(proc.stdout) if "id" in m}
+
+            def labels(cid: int) -> set[str]:
+                res = by_id[cid].get("result") or []
+                return {item["label"] for item in res}
+
+            self.assertIn("REQ-101", labels(id_req_attr))
+            self.assertIn("pool", labels(id_stdlib_imp))
+            self.assertIsNotNone(id_vec_dot)
+            self.assertIn("push", labels(id_vec_dot))
+            self.assertIsNotNone(id_u_ns)
+            self.assertIn("double_it", labels(id_u_ns))
+            self.assertIsNotNone(id_broken_ok)
+            self.assertIn("clone", labels(id_broken_ok))
+            self.assertIsNotNone(id_broken_bad)
+            self.assertNotIn("clone", labels(id_broken_bad))
+
+
+class TestMirDebugCoverage(unittest.TestCase):
+    def test_terminal_and_editor_bridge_debug_reload_and_interrupted_replay(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="salus-p4-dbg-") as td:
+            tmp = Path(td)
+            helper_v1 = (
+                "module lib;\n"
+                "export fn bump(x: i32) -> i32 {\n"
+                "    let y: i32 = x + 1;\n"
+                "    y\n"
+                "}\n"
+            )
+            helper_v2 = (
+                "module lib;\n"
+                "export fn bump(x: i32) -> i32 {\n"
+                "    let y: i32 = x + 10;\n"
+                "    y\n"
+                "}\n"
+            )
+            main_src = (
+                "module app;\n"
+                "import lib;\n"
+                "fn main() {\n"
+                "    let atom = AtomicI32::new(1);\n"
+                "    let msg = Phi::new(\"secret\");\n"
+                "    var total: i32 = 0;\n"
+                "    for i in 0..3 {\n"
+                "        total = total + lib::bump(i);\n"
+                "        atom.store(total);\n"
+                "    }\n"
+                "    let _ = msg;\n"
+                "    io::println(total);\n"
+                "}\n"
+            )
+            helper_p = tmp / "lib.sal"
+            main_p = tmp / "main.sal"
+            helper_p.write_text(helper_v1, encoding="utf-8")
+            main_p.write_text(main_src, encoding="utf-8")
+
+            # 1. Terminal debugger session exercising help/sources/breakpoints/step/next/out/bt/locals/watch/panic/reload/continue
+            term_cmds = "\n".join([
+                "help",
+                "sources",
+                "b",
+                "b 999",
+                "b 9:1",
+                "b abc",
+                "b 1:3",
+                "b 1:3 hit >=2 if x >= 0",
+                "b 1:3 hit %2",
+                "b 1:3 hit ==1",
+                "b 1:3 bogus",
+                "b",
+                "d 1:3 extra",
+                "d 1:3",
+                "d 1:3",
+                "panic",
+                "panic on",
+                "panic off",
+                "panic bogus",
+                "watch",
+                "watch missing",
+                "unwatch 999",
+                "bt",
+                "locals",
+                "bogus_cmd",
+                "reload",
+                "b 0:8",
+                "s",
+                "bt",
+                "locals",
+                "n",
+                "n",
+                "watch atom",
+                "watch",
+                "c",
+                "bt",
+                "locals",
+                "s",
+                "o",
+                "c",
+                "unwatch 1",
+                "d 0:8",
+                "c",
+            ]) + "\n"
+            r_term = run_salus("debug", str(main_p), input_text=term_cmds)
+            self.assertEqual(r_term.returncode, 0, r_term.stderr)
+            self.assertIn("Salus debugger:", r_term.stderr)
+            self.assertIn("[program finished]", r_term.stderr)
+            self.assertIn("<masked>", r_term.stderr)
+            self.assertIn("6\n", r_term.stdout)
+
+            # 2. Terminal debugger panic breakpoint + quit
+            panic_p = write_file(tmp, "panic_dbg.sal", "module p;\nfn main() {\n    assert(false);\n}\n")
+            r_pan = run_salus("debug", str(panic_p), input_text="panic on\nc\nbt\nq\n")
+            self.assertEqual(r_pan.returncode, 0, r_pan.stderr)
+            self.assertIn("[panic]", r_pan.stderr)
+            self.assertIn("[session ended; program stopped]", r_pan.stderr)
+
+            # 3. Editor bridge (`salus debug --editor`) on linked program with sources/revisions/text/bp/match/stack/watch/reload
+            env = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"))
+            ch = EditorChannel(["debug", "--editor", str(main_p)], env, binary=SALUS)
+            try:
+                ready = ch.next()
+                self.assertEqual(ready["event"], "ready")
+                self.assertEqual(ready.get("linkedSources"), 2)
+                self.assertEqual(ready.get("linkedReload"), 1)
+                ch.send("sources 1")
+                s0 = ch.next()
+                s1 = ch.next()
+                self.assertEqual((s0["event"], s1["event"]), ("source", "source"))
+                ch.send("revisions 1", "text 0")
+                t0 = ch.next()
+                self.assertEqual(t0["event"], "text")
+                ch.send("panic on", "panic off", "bp 1 0:8\th>=1\tc", "bp 2 0:999\th\tc")
+                b1 = ch.next()
+                b2 = ch.next()
+                self.assertEqual(b1["event"], "bound")
+                self.assertEqual(b1["problem"], "")
+                self.assertEqual(b2["problem"], "line")
+                d_v1 = linked_digest([main_p.read_bytes(), helper_p.read_bytes()]).decode()
+                ch.send("delbp 2", f"reload {d_v1}", "go")
+                rel0 = ch.next()
+                self.assertEqual(rel0["event"], "reloaded")
+                self.assertEqual(rel0["status"], "unchanged")
+
+                watched = False
+                reloaded_v2 = False
+                while (ev := ch.next()) is not None:
+                    if ev["event"] == "site":
+                        ch.send("match")
+                        m = ch.next()
+                        self.assertEqual(m["event"], "matches")
+                        if not watched and ev.get("source") == 0 and ev.get("line", 0) >= 6:
+                            ch.send("stack")
+                            st = ch.next()
+                            self.assertEqual(st["event"], "stack")
+                            for loc in st["frames"][0]["locals"]:
+                                if loc.get("atomic"):
+                                    ch.send(f"watch {loc['atomic']}")
+                                    watched = True
+                        if not reloaded_v2 and ev.get("source") == 0 and ev.get("line") == 8:
+                            helper_p.write_text(helper_v2, encoding="utf-8")
+                            d_v2 = linked_digest([main_p.read_bytes(), helper_p.read_bytes()]).decode()
+                            ch.send(f"reload {d_v2}")
+                            rel1 = ch.next()
+                            self.assertEqual(rel1["event"], "reloaded")
+                            self.assertEqual(rel1["status"], "applied")
+                            reloaded_v2 = True
+                        ch.send("go")
+                    elif ev["event"] in ("data", "panic"):
+                        ch.send("go")
+                code, out_b, err_b = ch.wait()
+                self.assertEqual(code, 0, err_b.decode("utf-8", errors="replace"))
+                self.assertIn(b"33\n", out_b)
+            finally:
+                ch.dispose()
+
+            # Restore helper_v1 for clean recording/replay check
+            helper_p.write_text(helper_v1, encoding="utf-8")
+
+            # 4. Interrupted recording + terminal/silent/editor replay with resume
+            rec_path = tmp / "interrupted.salrec"
+            single_p = write_file(tmp, "rec_single.sal", """
+                module rec_s;
+                fn main() {
+                    let a: i32 = 10;
+                    let b: i32 = a + 5;
+                    io::println(b);
+                }
+            """)
+            r_rec = run_salus("debug", "--record", str(rec_path), str(single_p), input_text="s\nq\n", env=env)
+            self.assertEqual(r_rec.returncode, 0, r_rec.stderr)
+            self.assertTrue(rec_path.is_file())
+
+            # Silent replay of interrupted recording (exercises Silent session)
+            r_sil = run_salus("replay", str(rec_path), env=env)
+            self.assertEqual(r_sil.returncode, 0, r_sil.stderr)
+            self.assertIn("reached the end of the interrupted recording", r_sil.stderr)
+
+            # Terminal replay of interrupted recording with resume
+            r_trep = run_salus("replay", str(rec_path), "--debug", input_text="c\nc\nresume\nc\n", env=env)
+            self.assertEqual(r_trep.returncode, 0, r_trep.stderr)
+            self.assertIn("[resumed]", r_trep.stderr)
+            self.assertIn("15\n", r_trep.stdout)
+
+            # Editor replay of interrupted recording with ends 1 + resumes 1 + resume
+            ch2 = EditorChannel(["replay", str(rec_path), "--debug", "--editor"], env, binary=SALUS)
+            try:
+                rdy2 = ch2.next()
+                self.assertEqual(rdy2.get("replayEnd"), 1)
+                ch2.send("ends 1", "resumes 1", "resumeload 1", "go")
+                saw_end = False
+                while (ev := ch2.next()) is not None:
+                    if ev.get("recordingEnd") == "stop":
+                        saw_end = True
+                        ch2.send("resume")
+                        resumed_ev = ch2.next()
+                        self.assertEqual(resumed_ev["event"], "resumed")
+                        ch2.send("go")
+                    elif ev["event"] in ("site", "panic", "data"):
+                        ch2.send("go")
+                code2, out2, err2 = ch2.wait()
+                self.assertEqual(code2, 0, err2.decode("utf-8", errors="replace"))
+                self.assertTrue(saw_end)
+                self.assertIn(b"15\n", out2)
+            finally:
+                ch2.dispose()
+
+            # 5. Single-file (non-linked) terminal & editor debugger covering !linked() branches, compile reload error,
+            #    editor panic + data watch events, and Start-interrupted recording replay (conclude_start).
+            sf_v1 = (
+                "module sf;\n"
+                "fn calc(x: i32) -> i32 {\n"
+                "    x + 1\n"
+                "}\n"
+                "fn main() {\n"
+                "    let cell = AtomicI32::new(0);\n"
+                "    let v: i32 = calc(2);\n"
+                "    cell.store(v);\n"
+                "    io::println(v);\n"
+                "}\n"
+            )
+            sf_v2 = sf_v1.replace("x + 1", "x + 20")
+            sf_bad = "module sf;\nfn calc(x: i32) -> i32 { (\n"
+            sf_p = tmp / "sf.sal"
+            sf_p.write_text(sf_v1, encoding="utf-8")
+
+            # Single-file terminal debug: b/d/reload/c (exercises !linked() spot/place/rebind)
+            r_sf = run_salus("debug", str(sf_p), input_text="b 7\nb\nd 7\nd 7\nb 7\nreload\nc\nbt\nlocals\nc\n")
+            self.assertEqual(r_sf.returncode, 0, r_sf.stderr)
+            self.assertIn("breakpoints on line 7", r_sf.stderr)
+            self.assertIn("deleted the breakpoint on line 7", r_sf.stderr)
+            self.assertIn("3\n", r_sf.stdout)
+
+            # Single-file editor debug: data watch event + applied reload + compile-error reload
+            ch3 = EditorChannel(["debug", "--editor", str(sf_p)], env, binary=SALUS)
+            try:
+                rdy3 = ch3.next()
+                self.assertTrue(rdy3.get("hotReload"))
+                ch3.send("go")
+                saw_data = False
+                did_bad_reload = False
+                did_good_reload = False
+                while (ev := ch3.next()) is not None:
+                    if ev["event"] == "site":
+                        if not did_bad_reload and ev.get("line") == 7:
+                            sf_p.write_text(sf_bad, encoding="utf-8")
+                            ch3.send("reload " + hashlib.sha256(sf_bad.encode()).hexdigest())
+                            rb = ch3.next()
+                            self.assertEqual(rb["status"], "compile")
+                            did_bad_reload = True
+                            sf_p.write_text(sf_v2, encoding="utf-8")
+                            ch3.send("reload " + hashlib.sha256(sf_v2.encode()).hexdigest())
+                            rg = ch3.next()
+                            self.assertEqual(rg["status"], "applied")
+                            did_good_reload = True
+                            ch3.send("stack")
+                            st3 = ch3.next()
+                            for loc in st3["frames"][0]["locals"]:
+                                if loc.get("atomic"):
+                                    ch3.send(f"watch {loc['atomic']}")
+                        ch3.send("go")
+                    elif ev["event"] == "data":
+                        saw_data = True
+                        ch3.send("go")
+                c3, o3, e3 = ch3.wait()
+                self.assertEqual(c3, 0, e3.decode("utf-8", errors="replace"))
+                self.assertTrue(did_bad_reload and did_good_reload and saw_data)
+                self.assertIn(b"22\n", o3)
+            finally:
+                ch3.dispose()
+
+            # Editor debug hitting panic breakpoint + Start-interrupted recording (conclude_start)
+            ch4 = EditorChannel(["debug", "--editor", str(panic_p)], env, binary=SALUS)
+            try:
+                ch4.next()
+                ch4.send("panic on", "go")
+                saw_panic = False
+                while (ev := ch4.next()) is not None:
+                    if ev["event"] == "panic":
+                        saw_panic = True
+                        ch4.send("stack")
+                        _ = ch4.next()
+                        ch4.send("go")
+                    elif ev["event"] == "site":
+                        ch4.send("go")
+                c4, _, _ = ch4.wait()
+                self.assertEqual(c4, 1)
+                self.assertTrue(saw_panic)
+            finally:
+                ch4.dispose()
+
+            # Start-interrupted recording (quit at initial launch prompt before program starts)
+            rec_start = tmp / "start_end.salrec"
+            r_rs = run_salus("debug", "--record", str(rec_start), str(single_p), input_text="q\n", env=env)
+            self.assertEqual(r_rs.returncode, 0, r_rs.stderr)
+            r_rs_sil = run_salus("replay", str(rec_start), env=env)
+            self.assertEqual(r_rs_sil.returncode, 0, r_rs_sil.stderr)
+            self.assertIn("before the program started", r_rs_sil.stderr)
+            r_rs_term = run_salus("replay", str(rec_start), "--debug", input_text="c\nresume\nc\n", env=env)
+            self.assertEqual(r_rs_term.returncode, 0, r_rs_term.stderr)
+            self.assertIn("15\n", r_rs_term.stdout)
+            ch5 = EditorChannel(["replay", str(rec_start), "--debug", "--editor"], env, binary=SALUS)
+            try:
+                ch5.next()
+                ch5.send("ends 1", "resumes 1", "go")
+                end_ev = ch5.next()
+                self.assertEqual(end_ev["event"], "recordingEnd")
+                self.assertEqual(end_ev["at"], "start")
+                ch5.send("resume")
+                self.assertEqual(ch5.next()["event"], "resumed")
+                ch5.send("go")
+                ch5.drive()
+                c5, o5, e5 = ch5.wait()
+                self.assertEqual(c5, 0, e5.decode("utf-8", errors="replace"))
+                self.assertIn(b"15\n", o5)
+            finally:
+                ch5.dispose()
+
+
+class TestReplAndMirReplCoverage(unittest.TestCase):
+    def test_mir_ast_and_native_repl_commands_types_and_error_paths(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="salus-p4-repl-") as td:
+            tmp = Path(td)
+            mod_p = write_file(tmp, "repl_cov.sal", """
+                module p4.repl_cov;
+                struct Boxed {
+                    v: i32;
+                    ~Boxed() { io::println(self.v); }
+                }
+                struct Bomb {
+                    ~Bomb() { assert(false); }
+                }
+                export fn step(x: i32) -> i32 { inner(x) + 1 }
+                export fn inner(x: i32) -> i32 { x * 2 }
+                export fn get_phi() -> Phi<i32> { Phi::new(7) }
+            """)
+            mod_v2 = """
+                module p4.repl_cov;
+                struct Boxed {
+                    v: i32;
+                    ~Boxed() { io::println(self.v); }
+                }
+                struct Bomb {
+                    ~Bomb() { assert(false); }
+                }
+                export fn step(x: i32) -> i32 { inner(x) + 10 }
+                export fn inner(x: i32) -> i32 { x * 2 }
+                export fn get_phi() -> Phi<i32> { Phi::new(7) }
+            """
+
+            # 1. Default MIR REPL: all commands, value formatters, CellRef across cells, var reassignment, multiline, errors
+            mir_cmds = "\n".join([
+                ":help",
+                ":bogus",
+                ":own missing_var",
+                ":trace on",
+                ":trace off",
+                ":type 1 + 2",
+                "let c = Cell::new(10)",
+                "c.set(25)",
+                "c.get()",
+                "var b = Boxed { v: 111 }",
+                "b = Boxed { v: 222 }",
+                ":own b",
+                "let s = Secret::new(\"pw\")",
+                "s",
+                "let p = PatientId::new(\"MRN-1\")",
+                "p",
+                'loinc!("2345-7")',
+                "'Z'",
+                "task::Priority::High",
+                "RoundingMode::HalfUp",
+                "100[mg]",
+                "1.5",
+                "true",
+                "1..4",
+                "Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm])",
+                "Affine::<Lps, Ras>::flip_xy()",
+                "get_phi()",
+                ":{",
+                "let ml = 40 + 2",
+                ":}",
+                "ml",
+                "assert(false)",
+                ":load " + str(tmp / "missing.sal"),
+                ":load " + str(mod_p),
+                ":reset",
+                ":quit",
+            ]) + "\n"
+            r_mir = run_salus("repl", str(mod_p), input_text=mir_cmds)
+            self.assertEqual(r_mir.returncode, 0, r_mir.stderr)
+            for token in ("25\n", "111\n", "<secret>\n", "<masked>\n", "'Z'\n",
+                          "task::Priority::High\n", "RoundingMode::HalfUp\n", "100 mg\n",
+                          "1.5\n", "true\n", "1..4\n", "42\n", "222\n"):
+                self.assertIn(token, r_mir.stdout, f"missing {token!r} in stdout:\n{r_mir.stdout}")
+            self.assertIn("[E_RUNTIME]", r_mir.stderr)
+
+            # Unterminated multiline cell + destructor panic on close
+            r_bomb = run_salus("repl", str(mod_p), input_text="let _b = Bomb {}\n:{\n1 + 2\n")
+            self.assertEqual(r_bomb.returncode, 1)
+            self.assertIn("unterminated multiline cell discarded", r_bomb.stderr)
+            self.assertIn("[E_RUNTIME]", r_bomb.stderr)
+
+            # Interactive PTY check covering interactive prompts & confirmation lines
+            m_fd, s_fd = pty.openpty()
+            try:
+                proc = subprocess.Popen(
+                    [str(SALUS), "repl"],
+                    stdin=s_fd,
+                    stdout=s_fd,
+                    stderr=s_fd,
+                    close_fds=True,
+                )
+                os.close(s_fd)
+                s_fd = -1
+                time.sleep(0.05)
+                os.write(m_fd, b":trace on\n:trace off\n:reset\n:quit\n")
+                chunks: list[bytes] = []
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    rd, _, _ = select.select([m_fd], [], [], 0.1)
+                    if rd:
+                        try:
+                            data = os.read(m_fd, 4096)
+                            if not data:
+                                break
+                            chunks.append(data)
+                        except OSError:
+                            break
+                    if proc.poll() is not None and not rd:
+                        break
+                proc.wait(timeout=5)
+                self.assertEqual(proc.returncode, 0)
+                pty_out = b"".join(chunks).decode("utf-8", errors="replace")
+                self.assertIn("Salus REPL.", pty_out)
+                self.assertIn("Task tracing enabled.", pty_out)
+                self.assertIn("Bindings cleared.", pty_out)
+            finally:
+                if s_fd >= 0:
+                    os.close(s_fd)
+                os.close(m_fd)
+
+            # 2. Explicit AST REPL + CLI error options
+            r_ast = run_salus("repl", "--engine", "ast", input_text="let x = 3\nx + 4\n:quit\n")
+            self.assertEqual(r_ast.returncode, 0, r_ast.stderr)
+            self.assertIn("7\n", r_ast.stdout)
+            self.assertEqual(run_salus("repl", "--input", str(tmp / "no_input")).returncode, 2)
+            self.assertEqual(run_salus("repl", str(tmp / "no_module.sal")).returncode, 2)
+
+            # 3. Native REPL commands (:help, :type, :own, :break/:breaks/:clear, paused :help/:reload/:continue/:cancel, :reset, :load)
+            nat_cmds = "\n".join([
+                ":help",
+                ":bogus",
+                ":breaks",
+                ":break inner",
+                ":breaks",
+                ":clear inner",
+                ":clear inner",
+                ":clear",
+                ":break inner",
+                ":type step(3)",
+                "let k = 5",
+                ":own k",
+                "step(k)",
+                ":help",
+                ":reload",
+                ":continue",
+                "step(k)",
+                ":cancel",
+                ":reset",
+                ":load " + str(mod_p),
+                ":quit",
+            ]) + "\n"
+            r_nat = run_salus("repl", "--engine", "native", str(mod_p), input_text=nat_cmds)
+            self.assertEqual(r_nat.returncode, 0, r_nat.stderr)
+            self.assertIn("11\n", r_nat.stdout)
+            self.assertIn("Paused before native call:", r_nat.stderr)
+            self.assertIn("Native call cancelled.", r_nat.stderr)
+
+            # Exercise native :reload with changed body
+            write_file(tmp, "repl_cov.sal", mod_v2)
+            r_nat2 = run_salus("repl", "--engine", "native", str(mod_p),
+                               input_text=":reload\nstep(5)\n:quit\n")
+            self.assertEqual(r_nat2.returncode, 0, r_nat2.stderr)
+            self.assertIn("20\n", r_nat2.stdout)
+
+            # 4. Multi-file .salproj native REPL covering all native value displays, :type non-direct/errors,
+            #    associated & qualified breakpoints, private rejection, reload rejections, and panic/double-panic.
+            proj_dir = tmp / "nat_proj"
+            proj_dir.mkdir()
+            write_file(proj_dir, "proj.salproj", 'entry "entry.sal";\n')
+            lib_p = write_file(proj_dir, "helper.sal", """
+                module helper;
+                export struct Pair {
+                    export a: i32;
+                    export fn sum(&self) -> i32 { self.a + 1 }
+                    export fn make(v: i32) -> Pair { Pair { a: v } }
+                }
+                fn secret_fn() -> i32 { 9 }
+                export fn pub_fn(x: i32) -> i32 { x + secret_fn() }
+            """)
+            entry_p = write_file(proj_dir, "entry.sal", """
+                module entry;
+                import helper;
+                struct Guard {
+                    id: i32;
+                    ~Guard() { io::println(self.id); }
+                }
+                struct BadDrop {
+                    ~BadDrop() { assert(false); }
+                }
+                export fn call_pub(x: i32) -> i32 { helper::pub_fn(x) }
+                export fn make_guard(id: i32) -> Guard { Guard { id } }
+                export fn blow_up() -> i32 {
+                    let _g = Guard { id: 77 };
+                    assert(false);
+                    0
+                }
+                export fn double_blow() -> i32 {
+                    let _b = BadDrop {};
+                    assert(false);
+                    0
+                }
+            """)
+            proj_cmds = "\n".join([
+                ":break helper::pub_fn",
+                ":break helper::secret_fn",
+                ":break helper::Pair::make",
+                ":break missing_fn",
+                ":breaks",
+                ":clear helper::pub_fn",
+                ":clear helper::Pair::make",
+                ":type 1 + 2",
+                ":type 1..4",
+                "let k = 2",
+                "let bad_own = make_guard(1)",
+                "Cell::new(1)",
+                "k == 2",
+                "1.5",
+                "100[mg]",
+                '"hello"',
+                "Phi::new(9)",
+                'Secret::new("k")',
+                'PatientId::new("P-1")',
+                "Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm])",
+                "Affine::<Lps, Ras>::flip_xy()",
+                "[1, 2]",
+                "make_guard(5)",
+                "call_pub(3)",
+                "blow_up()",
+                ":load " + str(proj_dir / "missing.salproj"),
+                ":load " + str(proj_dir / "missing.sal"),
+                ":quit",
+            ]) + "\n"
+            r_np = run_salus("repl", "--engine", "native", str(proj_dir / "proj.salproj"), input_text=proj_cmds)
+            self.assertEqual(r_np.returncode, 0, r_np.stderr)
+            for tok in ("true\n", "1.5\n", "100 mg\n", "<masked>\n", "<secret>\n",
+                        "Point3<Lps>(1 mm, 2 mm, 3 mm)\n", "Affine<Lps,Ras>::flip_xy\n",
+                        "<[i32; 2]>\n", "<Guard>\n", "5\n", "12\n", "77\n"):
+                self.assertIn(tok, r_np.stdout, f"missing {tok!r} in native stdout:\n{r_np.stdout}")
+            self.assertIn("E_MODULE_PRIVATE", r_np.stderr)
+
+            # Native double-panic during unwinding returns exit 1 with double panic diagnostic
+            r_dp = run_salus("repl", "--engine", "native", str(proj_dir / "proj.salproj"),
+                             input_text="double_blow()\n:quit\n")
+            self.assertEqual(r_dp.returncode, 1)
+            self.assertIn("double panic while unwinding", r_dp.stderr)
+
+            # Native reload rejection paths (syntax error & interface change)
+            bad_lib = lib_p.read_text(encoding="utf-8") + "\nfn broken( {\n"
+            iface_lib = lib_p.read_text(encoding="utf-8").replace("pub_fn(x: i32) -> i32", "pub_fn(x: i32, y: i32) -> i32")
+            r_nr = run_salus("repl", "--engine", "native", str(entry_p), input_text=":reload\n:quit\n")
+            self.assertEqual(r_nr.returncode, 0, r_nr.stderr)
+            # Interactive PTY native REPL with reload failure (syntax error & interface change)
+            lib_orig = lib_p.read_text(encoding="utf-8")
+            m2, s2 = pty.openpty()
+            try:
+                p2 = subprocess.Popen(
+                    [str(SALUS), "repl", "--engine", "native", str(entry_p)],
+                    stdin=s2, stdout=s2, stderr=s2, close_fds=True,
+                )
+                os.close(s2)
+                s2 = -1
+                time.sleep(0.15)
+                lib_p.write_text(bad_lib, encoding="utf-8")
+                os.write(m2, b":reload\n")
+                time.sleep(0.15)
+                lib_p.write_text(iface_lib, encoding="utf-8")
+                os.write(m2, b":reload\n:quit\n")
+                out_chunks: list[bytes] = []
+                dl = time.monotonic() + 10.0
+                while time.monotonic() < dl:
+                    rd, _, _ = select.select([m2], [], [], 0.1)
+                    if rd:
+                        try:
+                            data = os.read(m2, 4096)
+                            if not data:
+                                break
+                            out_chunks.append(data)
+                        except OSError:
+                            break
+                    if p2.poll() is not None and not rd:
+                        break
+                p2.wait(timeout=10)
+                self.assertEqual(p2.returncode, 0)
+                nat_pty = b"".join(out_chunks).decode("utf-8", errors="replace")
+                self.assertIn("previous native module kept", nat_pty)
+                self.assertIn("module interface changed", nat_pty)
+            finally:
+                lib_p.write_text(lib_orig, encoding="utf-8")
+                if s2 >= 0:
+                    os.close(s2)
+                os.close(m2)
 
 
 if __name__ == "__main__":
