@@ -1,0 +1,75 @@
+// engines: mir, native
+// claim: CL-28
+// rule: Emergency PendingDecisionRef enforces job/job_version/order_version matching and source-state restrictions on apply_emergency_decision across AST, MIR, and Native (--release); normal DecisionRef audit persistence is verified natively in test_gateway_product_claims.py.
+// release
+// out: stale_rejected:true
+// out: wrong_state_rejected:true
+// out: linked:Linked:2
+module claims.cl28.accept_decision_ref_version_check;
+
+import salus.audit;
+import salus.workflow;
+
+fn main() {
+    let stale_job = workflow::GatewayJob {
+        job_id: "J-28",
+        study_uid: "1.2.28",
+        patient_id: PatientId::new("PAT-OLD"),
+        order_version: 2,
+        job_version: 1,
+        state: workflow::GatewayState::PendingAudit,
+        redecide_flagged: false,
+        has_initiation_marker: false,
+    };
+    let pref_stale = match audit::decide_emergency(
+        "er-1", "D-STALE", "J-28", 1, PatientId::new("PAT-NEW"), 1, "trauma outage", 1000
+    ) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let stale_rej = audit::apply_emergency_decision(stale_job, pref_stale, workflow::GatewayState::Linked).is_err();
+    io::println(f"stale_rejected:{stale_rej}");
+
+    let wrong_state_job = workflow::GatewayJob {
+        job_id: "J-28",
+        study_uid: "1.2.28",
+        patient_id: PatientId::new("PAT-OLD"),
+        order_version: 2,
+        job_version: 1,
+        state: workflow::GatewayState::PendingReceipt,
+        redecide_flagged: false,
+        has_initiation_marker: false,
+    };
+    let pref_ws = match audit::decide_emergency(
+        "er-1", "D-WS", "J-28", 1, PatientId::new("PAT-NEW"), 2, "trauma outage", 1500
+    ) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let ws_rej = audit::apply_emergency_decision(wrong_state_job, pref_ws, workflow::GatewayState::Linked).is_err();
+    io::println(f"wrong_state_rejected:{ws_rej}");
+
+    let fresh_job = workflow::GatewayJob {
+        job_id: "J-28",
+        study_uid: "1.2.28",
+        patient_id: PatientId::new("PAT-OLD"),
+        order_version: 2,
+        job_version: 1,
+        state: workflow::GatewayState::PendingAudit,
+        redecide_flagged: false,
+        has_initiation_marker: false,
+    };
+    let pref_ok = match audit::decide_emergency(
+        "er-1", "D-OK", "J-28", 1, PatientId::new("PAT-NEW"), 2, "trauma outage", 2000
+    ) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    match audit::apply_emergency_decision(fresh_job, pref_ok, workflow::GatewayState::Linked) {
+        Ok(updated) => {
+            let st = workflow::gateway_state_name(updated.state);
+            io::println(f"linked:{st}:{updated.job_version}");
+        },
+        Err(_) => io::println("ERR_APPLY"),
+    }
+}

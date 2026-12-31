@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-37",
+  "status": "tested",
+  "scope": "prototype-unit-conversion-oracle: compile-time rational conversion factors, non-contracted (-ffp-contract=off) affine rounding verified against independent 398-case M1 rational oracle, static rejection of lossy integer unit 'as', and runtime overflow panic",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-37",
+    "tests/m1/test_unit_oracle.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

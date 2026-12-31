@@ -3554,6 +3554,288 @@ int main(int argc, char** argv) {
             self.assertEqual(run.returncode, 0, f"scp bind/concurrency check failed rc={run.returncode} stderr={run.stderr}")
             self.assertIn("PACS_BIND_CONC_OK", run.stdout)
 
+    def test_cl56_typed_tags_parse_report_and_cl77_part10_ct_hu(self):
+        """CL-56 & CL-77: typed PS3.6 tags, ParseReport VR mismatch, strict use-time gate, and Part 10 CT HU extraction."""
+        salus_prog = r"""
+module pacs_cl56_cl77;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {
+    let tmp_dir: str = env::arg(0);
+
+    // 1. Typed tag 4-state separation: Absent, Empty, Value, and decode Err
+    match dicom::open_new() {
+        Ok(ds_in) => {
+            var ds = ds_in;
+            if ds.set("00080060", "CS", "CT").is_err() { return 10; }
+            if ds.set("00081030", "LO", "").is_err() { return 11; }
+            if ds.set("00100010", "PN", "Kim^Test").is_err() { return 12; }
+            if ds.set("00100020", "LO", "MRN-CL56-1").is_err() { return 13; }
+            if ds.set_u16("00280010", 512).is_err() { return 14; }
+            if ds.set("00281053", "DS", "1.5").is_err() { return 15; }
+            if ds.set("00281052", "DS", "NOT_A_NUM").is_err() { return 16; }
+
+            match ds.get_typed_str(dicom::typed_modality()) {
+                Ok(dicom::AttrValue::Value(v)) => { if v != "CT" { return 17; } },
+                _ => return 17,
+            }
+            match ds.get_typed_str(dicom::typed_study_description()) {
+                Ok(dicom::AttrValue::Empty) => {},
+                _ => return 18,
+            }
+            match ds.get_typed_str(dicom::typed_study_date()) {
+                Ok(dicom::AttrValue::Absent) => {},
+                _ => return 19,
+            }
+            match ds.get_typed_phi(dicom::typed_patient_name()) {
+                Ok(dicom::PhiAttrValue::Value(pn)) => {
+                    if pn.reveal("cl56_test") != "Kim^Test" { return 20; }
+                },
+                _ => return 20,
+            }
+            match ds.get_typed_phi(dicom::typed_patient_birth_date()) {
+                Ok(dicom::PhiAttrValue::Absent) => {},
+                _ => return 21,
+            }
+            match ds.get_typed_patient_id(dicom::typed_patient_id()) {
+                Ok(dicom::PatientIdAttrValue::Value(pid)) => {
+                    let expected = PatientId::new("MRN-CL56-1");
+                    if !pid.matches(&expected) { return 22; }
+                },
+                _ => return 22,
+            }
+            match ds.get_typed_u16(dicom::typed_rows()) {
+                Ok(dicom::U16AttrValue::Value(r)) => { if r != 512 { return 23; } },
+                _ => return 23,
+            }
+            match ds.get_typed_u16(dicom::typed_columns()) {
+                Ok(dicom::U16AttrValue::Absent) => {},
+                _ => return 24,
+            }
+            match ds.get_typed_f64(dicom::typed_rescale_slope()) {
+                Ok(dicom::F64AttrValue::Value(s)) => { if s < 1.49 || s > 1.51 { return 25; } },
+                _ => return 25,
+            }
+            match ds.get_typed_f64(dicom::typed_rescale_intercept()) {
+                Err(e) => { if e.code != -4 { return 26; } },
+                Ok(_) => return 26,
+            }
+            // Conforming dataset passes strict use-time check
+            if ds.require_strict_use_time().is_err() { return 27; }
+
+            // 2. Write Explicit VR LE Part 10 with non-PS3.6 VR mismatch on (0008,0020): LO instead of DA
+            if ds.set("00080020", "LO", "20261231").is_err() { return 28; }
+            let mismatch_dcm = f"{tmp_dir}/vr_mismatch.dcm";
+            if ds.write(mismatch_dcm).is_err() { return 29; }
+            match dicom::open_part10_with_report(mismatch_dcm) {
+                Ok(opened) => {
+                    if !opened.report.has_warnings { return 30; }
+                    if opened.report.vr_mismatches.len() != 1 { return 31; }
+                    let mm = &opened.report.vr_mismatches[0];
+                    if mm.tag != "00080020" || mm.expected_vr != "DA" || mm.actual_vr != "LO" { return 32; }
+                    // Value was still parsed per file VR (LO), and strict use-time check rejects it
+                    match opened.dataset.get_typed_str(dicom::typed_study_date()) {
+                        Ok(dicom::AttrValue::Value(d)) => { if d != "20261231" { return 33; } },
+                        _ => return 33,
+                    }
+                    match opened.dataset.require_strict_use_time() {
+                        Err(e) => { if e.code != -25 { return 34; } },
+                        Ok(_) => return 34,
+                    }
+                },
+                Err(_) => return 35,
+            }
+        },
+        Err(_) => return 36,
+    }
+
+    // 3. CL-77: Part 10 Classic CT HU extraction (12-bit signed + high-bit mask + padding + negative intercept)
+    match dicom::open_new() {
+        Ok(ct_in) => {
+            var ct = ct_in;
+            if ct.set("00080016", "UI", "1.2.840.10008.5.1.4.1.1.2").is_err() { return 40; }
+            if ct.set("00080018", "UI", "1.2.840.999.77.1").is_err() { return 41; }
+            if ct.set("00080060", "CS", "CT").is_err() { return 42; }
+            if ct.set("00080008", "CS", "ORIGINAL\\PRIMARY\\AXIAL").is_err() { return 43; }
+            if ct.set("00280004", "CS", "MONOCHROME2").is_err() { return 44; }
+            if ct.set_u16("00280002", 1).is_err() { return 45; }
+            if ct.set_u16("00280010", 1).is_err() { return 46; }
+            if ct.set_u16("00280011", 3).is_err() { return 47; }
+            if ct.set_u16("00280100", 16).is_err() { return 48; }
+            if ct.set_u16("00280101", 12).is_err() { return 49; }
+            if ct.set_u16("00280102", 11).is_err() { return 50; }
+            if ct.set_u16("00280103", 1).is_err() { return 51; }
+            if ct.set_i16("00280120", -2048).is_err() { return 52; }
+            if ct.set("00281053", "DS", "1").is_err() { return 53; }
+            if ct.set("00281052", "DS", "-1024").is_err() { return 54; }
+            // Pixels: 0xD800 (-2048 -> pad), 0xE000 (0 -> -1024 HU), 0xC400 (+1024 -> 0 HU)
+            if ct.set_bytes_hex("7FE00010", "OW", "00d800e000c4").is_err() { return 55; }
+            let ct_path = f"{tmp_dir}/classic_ct.dcm";
+            if ct.write(ct_path).is_err() { return 56; }
+            match dicom::open_part10(ct_path) {
+                Ok(loaded) => {
+                    match loaded.extract_classic_ct_hu() {
+                        Ok(samples) => {
+                            if samples.len() != 3 { return 57; }
+                            if !samples[0].is_padding || samples[0].stored != -2048 { return 58; }
+                            if samples[1].is_padding || samples[1].stored != 0 || samples[1].hu != -1024.0 { return 59; }
+                            if samples[2].is_padding || samples[2].stored != 1024 || samples[2].hu != 0.0 { return 60; }
+                        },
+                        Err(_) => return 61,
+                    }
+                },
+                Err(_) => return 62,
+            }
+            // Contradictory RescaleType = "OD" must never emit HU
+            if ct.set("00281054", "LO", "OD").is_err() { return 63; }
+            let bad_ct_path = f"{tmp_dir}/bad_ct_od.dcm";
+            if ct.write(bad_ct_path).is_err() { return 64; }
+            match dicom::open_part10(bad_ct_path) {
+                Ok(loaded_bad) => {
+                    match loaded_bad.extract_classic_ct_hu() {
+                        Err(e) => { if e.status != "invalid" || e.reason != "hu-type" { return 65; } },
+                        Ok(_) => return 66,
+                    }
+                },
+                Err(_) => return 67,
+            }
+        },
+        Err(_) => return 68,
+    }
+    io::println("CL56_CL77_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            src = tmpdir / "pacs_cl56_cl77.sal"
+            out_bin = tmpdir / "pacs_cl56_cl77"
+            src.write_text(salus_prog, encoding="utf-8")
+            build = subprocess.run(
+                [str(BINARY), "build", "-o", str(out_bin), str(src)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(build.returncode, 0, f"build failed:\n{build.stderr}")
+            run = subprocess.run([str(out_bin), str(tmpdir)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f"cl56/cl77 failed rc={run.returncode} stderr={run.stderr}")
+            self.assertIn("CL56_CL77_OK", run.stdout)
+        ui_res = subprocess.run(
+            [str(BINARY), "test", "--engines=both", str(ROOT / "tests/ui/declarative/dicom_typed_tag_reject.sal")],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(ui_res.returncode, 0, ui_res.stdout + ui_res.stderr)
+
+    def test_cl49_mtls_ae_cert_binding(self):
+        """CL-49: PACS mTLS SCP enforces peer certificate CN/SAN == Calling AE Title (A-ASSOCIATE-RJ on mismatch)."""
+        ossl = find_openssl_flags()
+        if not ossl:
+            self.skipTest("OpenSSL 3 development headers not found")
+        openssl_cli = shutil.which("openssl")
+        if not openssl_cli:
+            self.skipTest("openssl CLI not available")
+
+        salus_prog = r"""module pacs_cl49_mtls_ae;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {
+    let store_dir: str = env::arg(0);
+    let ca: str = env::arg(1);
+    let srv_cert: str = env::arg(2);
+    let srv_key: str = env::arg(3);
+    let cn_cert: str = env::arg(4);
+    let cn_key: str = env::arg(5);
+    let san_cert: str = env::arg(6);
+    let san_key: str = env::arg(7);
+
+    // 1. Missing client CA must fail closed on mTLS AE-bound SCP.
+    if dicom::store_scp_start_mtls_ae("SALUS_AE_SCP", 0, store_dir, srv_cert, srv_key, "") != -1 {
+        return 10;
+    }
+
+    // 2. Start mTLS AE-bound SCP.
+    match dicom::open_store_scp_mtls_ae("SALUS_AE_SCP", 0, store_dir, srv_cert, srv_key, ca) {
+        Err(_) => return 11,
+        Ok(scp) => {
+            let port = scp.port();
+            if port < 1 { return 12; }
+
+            // Matching Subject CN ("SalusPacsClient") succeeds C-ECHO & C-STORE.
+            if dicom::c_echo_tls("127.0.0.1", port, "SalusPacsClient", "SALUS_AE_SCP", ca, cn_cert, cn_key, 5000) != 0 {
+                return 13;
+            }
+            // Mismatched Calling AE with valid mTLS cert is rejected via A-ASSOCIATE-RJ.
+            if dicom::c_echo_tls("127.0.0.1", port, "SPOOFED_SCU", "SALUS_AE_SCP", ca, cn_cert, cn_key, 5000) == 0 {
+                return 14;
+            }
+            // Matching SAN DNS ("SAN_AE_SCU") succeeds C-ECHO & C-STORE; mismatched AE rejected.
+            if dicom::c_echo_tls("127.0.0.1", port, "SAN_AE_SCU", "SALUS_AE_SCP", ca, san_cert, san_key, 5000) != 0 {
+                return 15;
+            }
+            if dicom::c_echo_tls("127.0.0.1", port, "OTHER_CN_ONLY", "SALUS_AE_SCP", ca, san_cert, san_key, 5000) == 0 {
+                return 16;
+            }
+
+            match dicom::open_new() {
+                Err(_) => return 17,
+                Ok(ds_in) => {
+                    var ds = ds_in;
+                    if ds.set("00080016", "UI", "1.2.840.10008.5.1.4.1.1.2").is_err() { return 18; }
+                    if ds.set("00080018", "UI", "1.2.840.999.49.1").is_err() { return 19; }
+                    if ds.c_store_tls("127.0.0.1", port, "SalusPacsClient", "SALUS_AE_SCP", ca, cn_cert, cn_key, 5000).is_err() {
+                        return 20;
+                    }
+                    if ds.c_store_tls("127.0.0.1", port, "SPOOFED_SCU", "SALUS_AE_SCP", ca, cn_cert, cn_key, 5000).is_ok() {
+                        return 21;
+                    }
+                },
+            }
+            if scp.received_count() != 1 { return 22; }
+        },
+    }
+    io::println("CL49_MTLS_AE_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            certs = generate_mtls_certs(tmpdir)
+            self.assertIsNotNone(certs)
+            # Generate second client cert with CN=NOT_AN_AE and SAN DNS:SAN_AE_SCU
+            (tmpdir / "san_ext.cnf").write_text(
+                "[v3_req]\nsubjectAltName = DNS:SAN_AE_SCU\nextendedKeyUsage = clientAuth\n",
+                encoding="utf-8",
+            )
+            for args in (
+                ("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=NOT_AN_AE",
+                 "-keyout", "san_client.key", "-out", "san_client.csr"),
+                ("x509", "-req", "-in", "san_client.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+                 "-CAcreateserial", "-out", "san_client.pem", "-days", "1",
+                 "-extfile", str(tmpdir / "san_ext.cnf"), "-extensions", "v3_req"),
+            ):
+                r = subprocess.run([openssl_cli, *args], cwd=tmpdir, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+            store_dir = tmpdir / "store"
+            store_dir.mkdir()
+            src = tmpdir / "cl49_ae.sal"
+            out_bin = tmpdir / "cl49_ae"
+            src.write_text(salus_prog, encoding="utf-8")
+            build = subprocess.run(
+                [str(BINARY), "build", "-o", str(out_bin), str(src)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(build.returncode, 0, f"build failed:\n{build.stderr}")
+            run = subprocess.run(
+                [str(out_bin), str(store_dir), certs["ca"], certs["server_cert"], certs["server_key"],
+                 certs["client_cert"], certs["client_key"],
+                 str(tmpdir / "san_client.pem"), str(tmpdir / "san_client.key")],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(run.returncode, 0, f"CL-49 mTLS AE failed rc={run.returncode} out={run.stdout} err={run.stderr}")
+            self.assertIn("CL49_MTLS_AE_OK", run.stdout)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

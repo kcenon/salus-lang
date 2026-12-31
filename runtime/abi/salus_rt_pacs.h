@@ -109,6 +109,11 @@ int32_t salus_rt_dimse_store_scp_start_tls(const char* ae_title, int32_t port, c
 int32_t salus_rt_dimse_store_scp_start_tls_bind(const char* bind_host, const char* ae_title, int32_t port,
                                                 const char* store_dir,
                                                 const char* cert_pem, const char* key_pem, const char* ca_pem);
+int32_t salus_rt_dimse_store_scp_start_mtls_ae(const char* ae_title, int32_t port, const char* store_dir,
+                                               const char* cert_pem, const char* key_pem, const char* ca_pem);
+int32_t salus_rt_dimse_store_scp_start_mtls_ae_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                                    const char* store_dir,
+                                                    const char* cert_pem, const char* key_pem, const char* ca_pem);
 int32_t salus_rt_dimse_scp_port(int32_t server_handle);
 int32_t salus_rt_dimse_scp_received_count(int32_t server_handle);
 int32_t salus_rt_dimse_scp_stop(int32_t server_handle);

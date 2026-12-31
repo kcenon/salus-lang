@@ -25,7 +25,7 @@ A **design draft and prototype** of a safety-first systems programming language 
 No. Do not use it for medical device software, real patient data, or production environments. The reasons:
 
 - Official stage is P3 (`G0`, `G1`, and `G2` passed; `G3`, `G3b`, and `G4` remain open).
-- Of 78 claim statements in `spec/claims.md`, 19 are "Evidenced" in prototype scope, 9 are "Tested" (scope stated), and 50 remain "Design only". Even "Evidenced" applies to prototype-scope verification rather than product-certified binaries.
+- Of 78 claim statements in `spec/claims.md`, 19 are "Evidenced" in prototype scope, 46 are "Tested" (scope stated), and 13 remain "Design only". Even "Evidenced" applies to prototype-scope verification rather than product-certified binaries.
 - Real participant experiments and reviews by medical-domain or regulatory experts stand at 0.
 - Certified product medical libraries (`med.hl7`, `med.fhir`, `med.pacs`) do not exist yet (current standalone C99 shims and `kcenon` adapters are prototype runtime layers for synthetic data only).
 - There are no syntax or behavioral compatibility guarantees.

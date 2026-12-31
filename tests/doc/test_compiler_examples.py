@@ -3132,6 +3132,21 @@ async fn main() {
         self.assertEqual([(d["line"], d["code"], d["origin"]) for d in broken_item["diagnostics"][:1]],
                          [(162, "E_TYPE", "source")])
 
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_repository_doc_compiler_non_regression_ratchet(self):
+        """Non-regression ratchet across all repository doc examples without mutating frozen snippets."""
+        snippets = scan(ROOT)[1]
+        marker_summary, _ = markers.check(ROOT, snippets)
+        report, _ = audit.check(ROOT, SALUS, snippets, marker_summary["items"])
+        statuses = report["statuses"]
+        self.assertEqual(statuses["tool-error"], 0, statuses)
+        self.assertEqual(statuses["design-invalid"], 0, statuses)
+        self.assertEqual(statuses["body-only"], 0, statuses)
+        self.assertLessEqual(statuses["diagnostic-mismatch"], 1, statuses)
+        self.assertLessEqual(statuses["blocked"], 15, statuses)
+        self.assertGreaterEqual(statuses["accepted"], 236, statuses)
+        self.assertGreaterEqual(statuses["expected-errors"], 17, statuses)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-71",
+  "status": "tested",
+  "scope": "salus-clinical-hl7-outbound-generator: salus.clinical.hl7_schema outbound generators (generate_adt_v251, generate_orm_o01_v251) validate required segments/fields, ORC-1 codes, delimiter absence, and segment allowlists against the v2.5.1 schema and reject non-conforming emission requests across 3 engines",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_stdlib_medical_modules.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

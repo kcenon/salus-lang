@@ -150,7 +150,7 @@ class StdlibPathCliTests(unittest.TestCase):
                         advertised.append(tok)
         self.assertGreaterEqual(len(advertised), 15)
         for cmd in advertised:
-            if cmd in ("lsp", "repl"):
+            if cmd in ("lsp", "dap", "repl"):
                 continue
             probe = subprocess.run([str(SALUS), cmd], capture_output=True, text=True)
             self.assertNotIn(

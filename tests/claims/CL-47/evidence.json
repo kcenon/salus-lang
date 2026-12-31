@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-47",
+  "status": "tested",
+  "scope": "salus-encrypted-recording-and-phi-pseudonymization: recordings are AEAD-encrypted by default (XChaCha20-Poly1305) rejecting wrong keys and storing zero plaintext on disk; --pseudonymize-phi on --record applies deterministic keyed-BLAKE2b format-preserving pseudonymization (preserving length, character class, and Luhn Mod-10 check digits) across execution and embedded replay input",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_ergonomics_text_dx.py",
+    "tests/prototype/test_cli_record_revision.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

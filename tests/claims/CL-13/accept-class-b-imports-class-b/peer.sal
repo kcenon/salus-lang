@@ -1,0 +1,7 @@
+#![safety_class(B)]
+module peer;
+
+#[req("REQ-CL13-PEER")]
+export fn calibrated_dose() -> i32 {
+    42
+}

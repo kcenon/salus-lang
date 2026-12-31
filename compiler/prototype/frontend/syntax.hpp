@@ -760,6 +760,7 @@ struct RunOptions {
     std::ostream* job_stats = nullptr;    // 선택적인 네이티브 풀 측정값으로, 코디네이터가 기록한다.
     WorkerPriorities worker_priorities{}; // 비어 있으면 원래의 공유 디스패치 큐를 선택한다.
     bool debug_show_strings = false;      // MIR 디버거에서 PHI가 아닌 str/String 표시를 허용한다.
+    std::string debug_show_strings_reason; // --show-strings 감사 사유(CL-46).
 };
 
 inline bool select_schedule(std::string_view order, RunOptions& options) {

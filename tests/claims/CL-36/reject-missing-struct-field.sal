@@ -1,0 +1,13 @@
+module cl36_reject_missing_struct_field;
+// claim: CL-36
+// rule: 구조체 리터럴에서 필수 필드가 하나라도 빠지면 E_TYPE으로 거부해야 한다. 부분 초기화된 구조체 생성을 허용하는 결함을 가려낸다
+
+struct DoseOrder {
+    amount: i32;
+    unit_code: i32;
+}
+
+fn main() {
+    let order = DoseOrder { amount: 10 }; // reject: E_TYPE
+    io::println(order.amount);
+}

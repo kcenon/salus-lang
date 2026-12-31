@@ -2265,6 +2265,128 @@ export fn main() -> i32 {
                 httpd.server_close()
                 lsock.close()
 
+    def test_cl53_fhir_client_write_outcomes_and_fault_injection(self):
+        """CL-53: verify salus.clinical.fhir_client Committed / Rejected / Uncertain separation against mock TCP faults."""
+        # Reserve an unused port for deterministic pre-send connection refusal.
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        closed_port = probe.getsockname()[1]
+        probe.close()
+
+        # Custom raw TCP fault-injection server handling 8 sequential requests:
+        # 1. /ok -> 201 Created (Committed)
+        # 2. /drop -> reads request then closes socket with zero response bytes (Uncertain)
+        # 3. /hang -> reads request then stalls past client timeout (Uncertain)
+        # 4. /err503 -> 503 Service Unavailable (Uncertain)
+        # 5. /acc202 -> 202 Accepted (Uncertain)
+        # 6. /err422 -> 422 Unprocessable Entity (Rejected)
+        # 7. /cond-new -> 201 Created (Conditional create Committed)
+        # 8. /cond-exists -> 200 OK (Conditional create Rejected)
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(16)
+        srv_port = srv_sock.getsockname()[1]
+
+        def serve_faults():
+            srv_sock.settimeout(10.0)
+            for _ in range(8):
+                try:
+                    conn, _ = srv_sock.accept()
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(3.0)
+                    raw = b""
+                    while b"\r\n\r\n" not in raw:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        raw += chunk
+                    first_line = raw.split(b"\r\n", 1)[0].decode("ascii", "replace")
+                    parts = first_line.split(" ")
+                    path = parts[1] if len(parts) >= 2 else ""
+                    if path == "/drop":
+                        continue  # close immediately after reading request
+                    if path == "/hang":
+                        time.sleep(0.55)
+                        continue
+                    responses = {
+                        "/ok": b"HTTP/1.1 201 Created\r\nContent-Type: application/fhir+json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        "/err503": b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        "/acc202": b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        "/err422": b"HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        "/cond-new": b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        "/cond-exists": b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    }
+                    payload = responses.get(path, b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    try:
+                        conn.sendall(payload)
+                    except OSError:
+                        pass
+
+        sal_code = r"""module fhir_client_cl53;
+import salus.clinical.fhir_client;
+import salus.http;
+import salus.env;
+
+export fn main() -> i32 {
+    let srv_port: i32 = text::parse_i32(env::arg(0));
+    let closed_port: i32 = text::parse_i32(env::arg(1));
+    let body: str = "{\"resourceType\":\"ImagingStudy\",\"status\":\"available\"}";
+
+    let o_ok = fhir_client::write_fhir_resource("POST", "127.0.0.1", srv_port, "/ok", body, 2000);
+    if fhir_client::outcome_kind(&o_ok) != "Committed" { return 10; }
+
+    let o_refused = fhir_client::write_fhir_resource("POST", "127.0.0.1", closed_port, "/ok", body, 1000);
+    if fhir_client::outcome_kind(&o_refused) != "Rejected" { return 11; }
+
+    let o_drop = fhir_client::write_fhir_resource("POST", "127.0.0.1", srv_port, "/drop", body, 2000);
+    if fhir_client::outcome_kind(&o_drop) != "Uncertain" { return 12; }
+
+    let o_hang = fhir_client::write_fhir_resource("POST", "127.0.0.1", srv_port, "/hang", body, 200);
+    if fhir_client::outcome_kind(&o_hang) != "Uncertain" { return 13; }
+
+    let o_503 = fhir_client::write_fhir_resource("POST", "127.0.0.1", srv_port, "/err503", body, 2000);
+    if fhir_client::outcome_kind(&o_503) != "Uncertain" { return 14; }
+
+    let o_202 = fhir_client::write_fhir_resource("POST", "127.0.0.1", srv_port, "/acc202", body, 2000);
+    if fhir_client::outcome_kind(&o_202) != "Uncertain" { return 15; }
+
+    let o_422 = fhir_client::write_fhir_resource("POST", "127.0.0.1", srv_port, "/err422", body, 2000);
+    if fhir_client::outcome_kind(&o_422) != "Rejected" { return 16; }
+
+    let o_cnew = fhir_client::conditional_create_fhir_resource("127.0.0.1", srv_port, "/cond-new", "identifier=s1", body, 2000);
+    if fhir_client::outcome_kind(&o_cnew) != "Committed" { return 17; }
+
+    let o_cexs = fhir_client::conditional_create_fhir_resource("127.0.0.1", srv_port, "/cond-exists", "identifier=s1", body, 2000);
+    if fhir_client::outcome_kind(&o_cexs) != "Rejected" { return 18; }
+
+    if http::response_active_count() != 0 { return 19; }
+    io::println("FHIR_CLIENT_CL53_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            cli_src = tmpdir / "fhir_cl53.sal"
+            cli_bin = tmpdir / "fhir_cl53"
+            cli_src.write_text(sal_code, encoding="utf-8")
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+            t = threading.Thread(target=serve_faults, daemon=True)
+            t.start()
+            try:
+                res = subprocess.run(
+                    [str(cli_bin), str(srv_port), str(closed_port)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(res.returncode, 0, f"CL-53 failed rc={res.returncode} out={res.stdout} err={res.stderr}")
+                self.assertIn("FHIR_CLIENT_CL53_OK", res.stdout)
+            finally:
+                t.join(timeout=5)
+                srv_sock.close()
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

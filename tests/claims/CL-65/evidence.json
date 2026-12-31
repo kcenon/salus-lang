@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-65",
+  "status": "tested",
+  "scope": "salus-dap-loopback-token-and-prod-gate: built-in salus dap rejects non-loopback --listen binds before bind(), requires a constant-time verified session token on TCP sessions, and refuses startup against declared production endpoints without explicit --confirm-production",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_ergonomics_text_dx.py",
+    "tests/prototype/test_cli_debug_reload.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

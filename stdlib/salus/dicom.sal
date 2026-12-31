@@ -48,6 +48,8 @@ extern "C" {
     fn salus_rt_dimse_store_scp_start_bind(bind_host: str, ae_title: str, port: i32, store_dir: str) -> i32;
     fn salus_rt_dimse_store_scp_start_tls(ae_title: str, port: i32, store_dir: str, cert_pem: str, key_pem: str, ca_pem: str) -> i32;
     fn salus_rt_dimse_store_scp_start_tls_bind(bind_host: str, ae_title: str, port: i32, store_dir: str, cert_pem: str, key_pem: str, ca_pem: str) -> i32;
+    fn salus_rt_dimse_store_scp_start_mtls_ae(ae_title: str, port: i32, store_dir: str, cert_pem: str, key_pem: str, ca_pem: str) -> i32;
+    fn salus_rt_dimse_store_scp_start_mtls_ae_bind(bind_host: str, ae_title: str, port: i32, store_dir: str, cert_pem: str, key_pem: str, ca_pem: str) -> i32;
     fn salus_rt_dimse_scp_port(server_handle: i32) -> i32;
     fn salus_rt_dimse_scp_received_count(server_handle: i32) -> i32;
     fn salus_rt_dimse_scp_stop(server_handle: i32) -> i32;
@@ -583,6 +585,28 @@ export fn store_scp_start_tls_bind(bind_host: str, ae_title: str, port: i32, sto
 }
 
 #[req("REQ-MED-DICOM")]
+export fn store_scp_start_mtls_ae(ae_title: str, port: i32, store_dir: str, cert_pem: str, key_pem: str, ca_pem: str) -> i32 {
+    if has_nul(ae_title) || has_nul(store_dir) || has_nul(cert_pem) || has_nul(key_pem) || has_nul(ca_pem) {
+        return -7;
+    }
+    #[safety("salus_rt_dimse_store_scp_start_mtls_ae binds mTLS C-STORE SCP requiring peer cert CN/SAN == Calling AE Title")]
+    unsafe {
+        salus_rt_dimse_store_scp_start_mtls_ae(ae_title, port, store_dir, cert_pem, key_pem, ca_pem)
+    }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn store_scp_start_mtls_ae_bind(bind_host: str, ae_title: str, port: i32, store_dir: str, cert_pem: str, key_pem: str, ca_pem: str) -> i32 {
+    if has_nul(bind_host) || has_nul(ae_title) || has_nul(store_dir) || has_nul(cert_pem) || has_nul(key_pem) || has_nul(ca_pem) {
+        return -7;
+    }
+    #[safety("salus_rt_dimse_store_scp_start_mtls_ae_bind resolves bind_host and binds mTLS C-STORE SCP with Calling AE cert binding")]
+    unsafe {
+        salus_rt_dimse_store_scp_start_mtls_ae_bind(bind_host, ae_title, port, store_dir, cert_pem, key_pem, ca_pem)
+    }
+}
+
+#[req("REQ-MED-DICOM")]
 export fn scp_port(server_handle: i32) -> i32 {
     #[safety("salus_rt_dimse_scp_port queries bound listening port for active SCP handle")]
     unsafe {
@@ -801,6 +825,675 @@ export enum AttrValue {
     Absent,
     Empty,
     Value(str),
+}
+
+/// Typed attribute state for a DICOM PS3.15 identifying string tag (`CL-56`).
+export enum PhiAttrValue {
+    Absent,
+    Empty,
+    Value(Phi<str>),
+}
+
+/// Typed attribute state for DICOM Patient ID `(0010,0020)` (`CL-56`).
+export enum PatientIdAttrValue {
+    Absent,
+    Empty,
+    Value(PatientId),
+}
+
+/// Typed attribute state for a DICOM unsigned 16-bit (`US`) tag (`CL-56`).
+export enum U16AttrValue {
+    Absent,
+    Empty,
+    Value(i32),
+}
+
+/// Typed attribute state for a DICOM floating-point (`FL`/`FD`/`DS`) tag (`CL-56`).
+export enum F64AttrValue {
+    Absent,
+    Empty,
+    Value(f64),
+}
+
+/// Nominal tag descriptor for a non-PHI DICOM string attribute (`CL-56`).
+export struct DicomPublicStrTag {
+    export tag_hex: str;
+}
+
+/// Nominal tag descriptor for a PS3.15 patient-identifying DICOM string attribute (`CL-56`).
+export struct DicomPhiStrTag {
+    export tag_hex: str;
+}
+
+/// Nominal tag descriptor for DICOM Patient ID `(0010,0020)` (`CL-56`).
+export struct DicomPatientIdTag {
+    export tag_hex: str;
+}
+
+/// Nominal tag descriptor for a DICOM unsigned 16-bit (`US`) attribute (`CL-56`).
+export struct DicomU16Tag {
+    export tag_hex: str;
+}
+
+/// Nominal tag descriptor for a DICOM floating-point (`FL`/`FD`/`DS`) attribute (`CL-56`).
+export struct DicomF64Tag {
+    export tag_hex: str;
+}
+
+/// Recorded discrepancy where an Explicit VR element's actual VR differs from DICOM PS3.6 (`CL-56`).
+export struct DicomVrMismatch {
+    export tag: str;
+    export expected_vr: str;
+    export actual_vr: str;
+}
+
+/// Parse diagnostic report produced alongside an opened DICOM Part 10 dataset (`CL-56`).
+export struct DicomParseReport {
+    export vr_mismatches: Vec<DicomVrMismatch>;
+    export has_warnings: bool;
+}
+
+/// Classic CT rescale metadata matching the M1/CL-77 specification.
+export struct CtHuMeta {
+    export iod: str;
+    export frames: i32;
+    export modality: str;
+    export has_modality_lut: bool;
+    export transfer: str;
+    export image_type_0: str;
+    export image_type_2: str;
+    export has_multi_energy: bool;
+    export multi_energy: str;
+    export rescale_type: str;
+    export samples_per_pixel: i32;
+    export allocated: i32;
+    export stored_bits: i32;
+    export high_bit: i32;
+    export representation: i32;
+    export photometric: str;
+    export has_pad: bool;
+    export pad_is_int: bool;
+    export pad_val: i32;
+    export has_pad_lim: bool;
+    export pad_lim_is_int: bool;
+    export pad_lim_val: i32;
+    export has_slope: bool;
+    export slope_raw: str;
+    export has_intercept: bool;
+    export intercept_raw: str;
+}
+
+/// One decoded stored pixel sample and its rescaled Hounsfield Unit value (or padding sentinel) (`CL-77`).
+export struct CtHuSample {
+    export stored: i32;
+    export is_padding: bool;
+    export hu: f64;
+}
+
+/// Structured rejection returned atomically when classic CT HU conversion is invalid or outside scope (`CL-77`).
+export struct CtHuError {
+    export status: str;
+    export reason: str;
+}
+
+struct CtDsParsed {
+    ok: bool;
+    reason: str;
+    is_zero: bool;
+    val: f64;
+}
+
+fn ct_is_digit(b: i32) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn ct_is_hex(b: i32) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+fn ct_hex_val(b: i32) -> i32 {
+    if b >= 48 && b <= 57 {
+        return b - 48;
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55;
+    }
+    b - 87
+}
+
+fn ct_pow10_f64(exp: i32) -> f64 {
+    var res: f64 = 1.0;
+    var e: i32 = exp;
+    if e >= 300 {
+        res = 1.0e300;
+        e -= 300;
+    } else if e >= 200 {
+        res = 1.0e200;
+        e -= 200;
+    } else if e >= 100 {
+        res = 1.0e100;
+        e -= 100;
+    }
+    if e >= 50 {
+        res = res * 1.0e50;
+        e -= 50;
+    }
+    if e >= 25 {
+        res = res * 1.0e25;
+        e -= 25;
+    }
+    var base: f64 = 10.0;
+    while e > 0 {
+        if e % 2 == 1 {
+            res = res * base;
+        }
+        e = e / 2;
+        if e > 0 {
+            base = base * base;
+        }
+    }
+    res
+}
+
+fn ct_parse_ds_coefficient(has_val: bool, raw: str) -> CtDsParsed {
+    if !has_val {
+        return CtDsParsed { ok: false, reason: "rescale-ds", is_zero: false, val: 0.0 };
+    }
+    let raw_len: i32 = text::byte_len(raw);
+    if raw_len == 0 || raw_len > 16 {
+        return CtDsParsed { ok: false, reason: "rescale-ds", is_zero: false, val: 0.0 };
+    }
+    var lo: i32 = 0;
+    var hi: i32 = raw_len;
+    while lo < hi && text::byte_at(raw, lo) == 32 {
+        lo += 1;
+    }
+    while hi > lo && text::byte_at(raw, hi - 1) == 32 {
+        hi -= 1;
+    }
+    if lo >= hi {
+        return CtDsParsed { ok: false, reason: "rescale-ds", is_zero: false, val: 0.0 };
+    }
+    var pos: i32 = lo;
+    var neg: bool = false;
+    let b0: i32 = text::byte_at(raw, pos);
+    if b0 == 43 {
+        pos += 1;
+    } else if b0 == 45 {
+        neg = true;
+        pos += 1;
+    }
+    var digits_total: i32 = 0;
+    var nonzero_digits: i32 = 0;
+    var first_nonzero_pos: i32 = -1;
+    var sig_len: i32 = 0;
+    var mant_f64: f64 = 0.0;
+    var int_digits: i32 = 0;
+    var frac_sig_consumed: i32 = 0;
+    var norm_sig: f64 = 0.0;
+    var norm_scale: f64 = 1.0;
+
+    while pos < hi && ct_is_digit(text::byte_at(raw, pos)) {
+        let d: i32 = text::byte_at(raw, pos) - 48;
+        digits_total += 1;
+        int_digits += 1;
+        if d != 0 || nonzero_digits > 0 {
+            if nonzero_digits == 0 {
+                first_nonzero_pos = digits_total - 1;
+            }
+            nonzero_digits += 1;
+            if sig_len < 16 {
+                mant_f64 = mant_f64 * 10.0 + (d as f64);
+                sig_len += 1;
+                if sig_len == 1 {
+                    norm_sig = d as f64;
+                } else {
+                    norm_scale = norm_scale * 0.1;
+                    norm_sig = norm_sig + (d as f64) * norm_scale;
+                }
+            }
+        }
+        pos += 1;
+    }
+
+    if pos < hi && text::byte_at(raw, pos) == 46 {
+        pos += 1;
+        while pos < hi && ct_is_digit(text::byte_at(raw, pos)) {
+            let d: i32 = text::byte_at(raw, pos) - 48;
+            digits_total += 1;
+            if d != 0 || nonzero_digits > 0 {
+                if nonzero_digits == 0 {
+                    first_nonzero_pos = digits_total - 1;
+                }
+                nonzero_digits += 1;
+                if sig_len < 16 {
+                    mant_f64 = mant_f64 * 10.0 + (d as f64);
+                    sig_len += 1;
+                    frac_sig_consumed += 1;
+                    if sig_len == 1 {
+                        norm_sig = d as f64;
+                    } else {
+                        norm_scale = norm_scale * 0.1;
+                        norm_sig = norm_sig + (d as f64) * norm_scale;
+                    }
+                }
+            }
+            pos += 1;
+        }
+    }
+
+    if digits_total == 0 {
+        return CtDsParsed { ok: false, reason: "rescale-ds", is_zero: false, val: 0.0 };
+    }
+
+    var exp_val: i32 = 0;
+    var exp_overflow: bool = false;
+    if pos < hi {
+        let eb: i32 = text::byte_at(raw, pos);
+        if eb != 101 && eb != 69 {
+            return CtDsParsed { ok: false, reason: "rescale-ds", is_zero: false, val: 0.0 };
+        }
+        pos += 1;
+        var exp_neg: bool = false;
+        if pos < hi && text::byte_at(raw, pos) == 43 {
+            pos += 1;
+        } else if pos < hi && text::byte_at(raw, pos) == 45 {
+            exp_neg = true;
+            pos += 1;
+        }
+        var exp_digits: i32 = 0;
+        while pos < hi && ct_is_digit(text::byte_at(raw, pos)) {
+            let d: i32 = text::byte_at(raw, pos) - 48;
+            exp_digits += 1;
+            if exp_val <= 10000 {
+                exp_val = exp_val * 10 + d;
+            } else {
+                exp_overflow = true;
+            }
+            pos += 1;
+        }
+        if exp_digits == 0 || pos != hi {
+            return CtDsParsed { ok: false, reason: "rescale-ds", is_zero: false, val: 0.0 };
+        }
+        if exp_neg {
+            exp_val = -exp_val;
+        }
+    }
+    if pos != hi {
+        return CtDsParsed { ok: false, reason: "rescale-ds", is_zero: false, val: 0.0 };
+    }
+    if exp_overflow || exp_val > 400 || exp_val < -400 {
+        return CtDsParsed { ok: false, reason: "rescale-range", is_zero: false, val: 0.0 };
+    }
+    if nonzero_digits == 0 {
+        return CtDsParsed { ok: true, reason: "", is_zero: true, val: 0.0 };
+    }
+
+    let sci_exp: i32 = exp_val + (int_digits - first_nonzero_pos - 1);
+    if sci_exp > 308 || (sci_exp == 308 && norm_sig > 1.7976931348623157) {
+        return CtDsParsed { ok: false, reason: "rescale-range", is_zero: false, val: 0.0 };
+    }
+    if sci_exp < -324 || (sci_exp == -324 && norm_sig <= 2.4703282292062328) {
+        return CtDsParsed { ok: false, reason: "rescale-range", is_zero: false, val: 0.0 };
+    }
+
+    let unused_int_trailing: i32 = (int_digits - first_nonzero_pos) - (sig_len - frac_sig_consumed);
+    let dec_exp: i32 = exp_val - frac_sig_consumed + unused_int_trailing;
+
+    var val: f64 = mant_f64;
+    if dec_exp >= 0 {
+        if dec_exp <= 308 {
+            val = val * ct_pow10_f64(dec_exp);
+        } else {
+            val = val * ct_pow10_f64(308) * ct_pow10_f64(dec_exp - 308);
+        }
+    } else {
+        let neg_de: i32 = -dec_exp;
+        if neg_de <= 308 {
+            val = val / ct_pow10_f64(neg_de);
+        } else {
+            val = (val / ct_pow10_f64(308)) / ct_pow10_f64(neg_de - 308);
+        }
+    }
+    if val == 0.0 {
+        return CtDsParsed { ok: false, reason: "rescale-range", is_zero: false, val: 0.0 };
+    }
+    if neg {
+        val = -val;
+    }
+    CtDsParsed { ok: true, reason: "", is_zero: false, val: val }
+}
+
+/// Converts packed 16-bit little-endian classic CT pixel bytes to Hounsfield Units atomically (`CL-77`).
+/// Interprets stored bit width (12..16), masks unused high bits, applies signedness, validates padding and
+/// IOD/unit conditions, and returns `Err(CtHuError)` with zero partial samples on any violation.
+#[req("REQ-MED-DICOM-HU")]
+export fn classic_ct_hu_from_meta(meta: &CtHuMeta, pixel_hex: str, pixel_count: i32) -> Result<Vec<CtHuSample>, CtHuError> {
+    if meta.iod != "classic-ct" || meta.frames != 1 {
+        return Err(CtHuError { status: "outside-scope", reason: "iod-or-frames" });
+    }
+    if meta.modality != "CT" {
+        return Err(CtHuError { status: "outside-scope", reason: "modality" });
+    }
+    if meta.has_modality_lut {
+        return Err(CtHuError { status: "outside-scope", reason: "modality-lut" });
+    }
+    if meta.transfer != "implicit-le" && meta.transfer != "explicit-le" {
+        return Err(CtHuError { status: "outside-scope", reason: "transfer-syntax" });
+    }
+    if meta.image_type_0 == "" || meta.image_type_2 == "" {
+        return Err(CtHuError { status: "invalid", reason: "image-type" });
+    }
+    if meta.image_type_0 != "ORIGINAL" || meta.image_type_2 != "AXIAL" ||
+       (meta.has_multi_energy && meta.multi_energy != "NO") {
+        return Err(CtHuError { status: "outside-scope", reason: "hu-profile" });
+    }
+    if meta.rescale_type != "HU" {
+        return Err(CtHuError { status: "invalid", reason: "hu-type" });
+    }
+    if meta.samples_per_pixel != 1 || meta.allocated != 16 || meta.stored_bits < 12 ||
+       meta.stored_bits > 16 || meta.high_bit != meta.stored_bits - 1 ||
+       (meta.representation != 0 && meta.representation != 1) ||
+       (meta.photometric != "MONOCHROME1" && meta.photometric != "MONOCHROME2") {
+        return Err(CtHuError { status: "invalid", reason: "pixel-layout" });
+    }
+
+    let hex_len: i32 = text::byte_len(pixel_hex);
+    if pixel_count < 1 || hex_len != pixel_count * 4 {
+        return Err(CtHuError { status: "invalid", reason: "pixel-length" });
+    }
+    var hi: i32 = 0;
+    while hi < hex_len {
+        if !ct_is_hex(text::byte_at(pixel_hex, hi)) {
+            return Err(CtHuError { status: "invalid", reason: "pixel-length" });
+        }
+        hi += 1;
+    }
+
+    var modulus: i32 = 1;
+    var w: i32 = 0;
+    while w < meta.stored_bits {
+        modulus = modulus * 2;
+        w += 1;
+    }
+    let half: i32 = modulus / 2;
+    let is_signed: bool = meta.representation == 1;
+    let lowest: i32 = if is_signed { -half } else { 0 };
+    let highest: i32 = lowest + modulus - 1;
+
+    var use_pad: bool = false;
+    var pad_lo: i32 = 0;
+    var pad_hi: i32 = 0;
+    if meta.has_pad || meta.has_pad_lim {
+        if !meta.has_pad || !meta.has_pad_lim || !meta.pad_is_int || !meta.pad_lim_is_int {
+            return Err(CtHuError { status: "invalid", reason: "padding" });
+        }
+        if meta.pad_val < lowest || meta.pad_val > highest ||
+           meta.pad_lim_val < lowest || meta.pad_lim_val > highest {
+            return Err(CtHuError { status: "invalid", reason: "padding" });
+        }
+        if (meta.photometric == "MONOCHROME2" && meta.pad_val > meta.pad_lim_val) ||
+           (meta.photometric == "MONOCHROME1" && meta.pad_val < meta.pad_lim_val) {
+            return Err(CtHuError { status: "invalid", reason: "padding" });
+        }
+        use_pad = true;
+        pad_lo = if meta.pad_val < meta.pad_lim_val { meta.pad_val } else { meta.pad_lim_val };
+        pad_hi = if meta.pad_val > meta.pad_lim_val { meta.pad_val } else { meta.pad_lim_val };
+    }
+
+    let slope_p = ct_parse_ds_coefficient(meta.has_slope, meta.slope_raw);
+    if !slope_p.ok {
+        return Err(CtHuError { status: "invalid", reason: slope_p.reason });
+    }
+    let inter_p = ct_parse_ds_coefficient(meta.has_intercept, meta.intercept_raw);
+    if !inter_p.ok {
+        return Err(CtHuError { status: "invalid", reason: inter_p.reason });
+    }
+    if slope_p.is_zero {
+        return Err(CtHuError { status: "invalid", reason: "zero-slope" });
+    }
+
+    var out: Vec<CtHuSample> = Vec::<CtHuSample>::new();
+    var idx: i32 = 0;
+    while idx < pixel_count {
+        let base_i: i32 = idx * 4;
+        let lo_b: i32 = ct_hex_val(text::byte_at(pixel_hex, base_i)) * 16 + ct_hex_val(text::byte_at(pixel_hex, base_i + 1));
+        let hi_b: i32 = ct_hex_val(text::byte_at(pixel_hex, base_i + 2)) * 16 + ct_hex_val(text::byte_at(pixel_hex, base_i + 3));
+        let raw_u16: i32 = hi_b * 256 + lo_b;
+        var stored: i32 = raw_u16 % modulus;
+        if is_signed && stored >= half {
+            stored = stored - modulus;
+        }
+        if use_pad && stored >= pad_lo && stored <= pad_hi {
+            out.push(CtHuSample { stored: stored, is_padding: true, hu: 0.0 });
+        } else {
+            let sf: f64 = stored as f64;
+            let abs_sf: f64 = if sf < 0.0 { -sf } else { sf };
+            let abs_sl: f64 = if slope_p.val < 0.0 { -slope_p.val } else { slope_p.val };
+            let dbl_max: f64 = 1.7976931348623157e308;
+            if abs_sf > 1.0 && abs_sl > dbl_max / abs_sf {
+                return Err(CtHuError { status: "invalid", reason: "hu-range" });
+            }
+            let prod: f64 = sf * slope_p.val;
+            if (prod > 0.0 && inter_p.val > 0.0 && prod > dbl_max - inter_p.val) ||
+               (prod < 0.0 && inter_p.val < 0.0 && prod < -dbl_max - inter_p.val) {
+                return Err(CtHuError { status: "invalid", reason: "hu-range" });
+            }
+            let hu: f64 = prod + inter_p.val;
+            if !(hu >= -dbl_max && hu <= dbl_max) {
+                return Err(CtHuError { status: "invalid", reason: "hu-range" });
+            }
+            out.push(CtHuSample { stored: stored, is_padding: false, hu: hu });
+        }
+        idx += 1;
+    }
+    return Ok(out);
+}
+
+/// Curated DICOM PS3.6 VR dictionary lookup (`CL-56`).
+/// Multi-VR tags are returned pipe-delimited (e.g. `"US|SS"`, `"OW|OB"`).
+#[req("REQ-MED-DICOM")]
+export fn ps36_expected_vr(tag_hex: str) -> str? {
+    let norm = strings::to_upper(strings::trim(tag_hex));
+    if norm == "00020010" { return Some("UI"); }
+    if norm == "00080005" { return Some("CS"); }
+    if norm == "00080008" { return Some("CS"); }
+    if norm == "00080016" { return Some("UI"); }
+    if norm == "00080018" { return Some("UI"); }
+    if norm == "00080020" { return Some("DA"); }
+    if norm == "00080030" { return Some("TM"); }
+    if norm == "00080050" { return Some("SH"); }
+    if norm == "00080060" { return Some("CS"); }
+    if norm == "00080070" { return Some("LO"); }
+    if norm == "00080080" { return Some("LO"); }
+    if norm == "00080090" { return Some("PN"); }
+    if norm == "00081030" { return Some("LO"); }
+    if norm == "0008103E" { return Some("LO"); }
+    if norm == "00081050" { return Some("PN"); }
+    if norm == "00081070" { return Some("PN"); }
+    if norm == "00081115" { return Some("SQ"); }
+    if norm == "00081150" { return Some("UI"); }
+    if norm == "00081155" { return Some("UI"); }
+    if norm == "00100010" { return Some("PN"); }
+    if norm == "00100020" { return Some("LO"); }
+    if norm == "00100030" { return Some("DA"); }
+    if norm == "00100040" { return Some("CS"); }
+    if norm == "00180050" { return Some("DS"); }
+    if norm == "00181160" { return Some("SH"); }
+    if norm == "00189361" { return Some("CS"); }
+    if norm == "0020000D" { return Some("UI"); }
+    if norm == "0020000E" { return Some("UI"); }
+    if norm == "00200010" { return Some("SH"); }
+    if norm == "00200011" { return Some("IS"); }
+    if norm == "00200013" { return Some("IS"); }
+    if norm == "00200032" { return Some("DS"); }
+    if norm == "00200037" { return Some("DS"); }
+    if norm == "00280002" { return Some("US"); }
+    if norm == "00280004" { return Some("CS"); }
+    if norm == "00280008" { return Some("IS"); }
+    if norm == "00280010" { return Some("US"); }
+    if norm == "00280011" { return Some("US"); }
+    if norm == "00280030" { return Some("DS"); }
+    if norm == "00280100" { return Some("US"); }
+    if norm == "00280101" { return Some("US"); }
+    if norm == "00280102" { return Some("US"); }
+    if norm == "00280103" { return Some("US"); }
+    if norm == "00280120" { return Some("US|SS"); }
+    if norm == "00280121" { return Some("US|SS"); }
+    if norm == "00280301" { return Some("CS"); }
+    if norm == "00281050" { return Some("DS"); }
+    if norm == "00281051" { return Some("DS"); }
+    if norm == "00281052" { return Some("DS"); }
+    if norm == "00281053" { return Some("DS"); }
+    if norm == "00281054" { return Some("LO"); }
+    if norm == "00283000" { return Some("SQ"); }
+    if norm == "00400275" { return Some("SQ"); }
+    if norm == "04000561" { return Some("SQ"); }
+    if norm == "7FE00010" { return Some("OW|OB"); }
+    return None;
+}
+
+fn vr_matches_ps36(expected: str, actual: str) -> bool {
+    if expected == actual {
+        return true;
+    }
+    if expected == "US|SS" {
+        return actual == "US" || actual == "SS";
+    }
+    if expected == "OW|OB" {
+        return actual == "OW" || actual == "OB";
+    }
+    return false;
+}
+
+fn ps36_checked_tags() -> Vec<str> {
+    var tags: Vec<str> = Vec::<str>::new();
+    tags.push("00020010");
+    tags.push("00080005");
+    tags.push("00080008");
+    tags.push("00080016");
+    tags.push("00080018");
+    tags.push("00080020");
+    tags.push("00080030");
+    tags.push("00080050");
+    tags.push("00080060");
+    tags.push("00080070");
+    tags.push("00080080");
+    tags.push("00080090");
+    tags.push("00081030");
+    tags.push("0008103E");
+    tags.push("00081050");
+    tags.push("00081070");
+    tags.push("00081115");
+    tags.push("00100010");
+    tags.push("00100020");
+    tags.push("00100030");
+    tags.push("00100040");
+    tags.push("00180050");
+    tags.push("00181160");
+    tags.push("00189361");
+    tags.push("0020000D");
+    tags.push("0020000E");
+    tags.push("00200010");
+    tags.push("00200011");
+    tags.push("00200013");
+    tags.push("00200032");
+    tags.push("00200037");
+    tags.push("00280002");
+    tags.push("00280004");
+    tags.push("00280008");
+    tags.push("00280010");
+    tags.push("00280011");
+    tags.push("00280030");
+    tags.push("00280100");
+    tags.push("00280101");
+    tags.push("00280102");
+    tags.push("00280103");
+    tags.push("00280120");
+    tags.push("00280121");
+    tags.push("00280301");
+    tags.push("00281050");
+    tags.push("00281051");
+    tags.push("00281052");
+    tags.push("00281053");
+    tags.push("00281054");
+    tags.push("00283000");
+    tags.push("00400275");
+    tags.push("04000561");
+    tags.push("7FE00010");
+    return tags;
+}
+
+// --- Typed PS3.6 Tag Descriptor Constructors (CL-56) ---
+
+#[req("REQ-MED-DICOM")]
+export fn typed_modality() -> DicomPublicStrTag {
+    DicomPublicStrTag { tag_hex: "00080060" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_study_description() -> DicomPublicStrTag {
+    DicomPublicStrTag { tag_hex: "00081030" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_study_date() -> DicomPublicStrTag {
+    DicomPublicStrTag { tag_hex: "00080020" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_study_instance_uid() -> DicomPublicStrTag {
+    DicomPublicStrTag { tag_hex: "0020000D" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_sop_instance_uid() -> DicomPublicStrTag {
+    DicomPublicStrTag { tag_hex: "00080018" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_patient_name() -> DicomPhiStrTag {
+    DicomPhiStrTag { tag_hex: "00100010" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_patient_birth_date() -> DicomPhiStrTag {
+    DicomPhiStrTag { tag_hex: "00100030" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_accession_number() -> DicomPhiStrTag {
+    DicomPhiStrTag { tag_hex: "00080050" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_patient_id() -> DicomPatientIdTag {
+    DicomPatientIdTag { tag_hex: "00100020" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_rows() -> DicomU16Tag {
+    DicomU16Tag { tag_hex: "00280010" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_columns() -> DicomU16Tag {
+    DicomU16Tag { tag_hex: "00280011" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_bits_stored() -> DicomU16Tag {
+    DicomU16Tag { tag_hex: "00280101" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_rescale_slope() -> DicomF64Tag {
+    DicomF64Tag { tag_hex: "00281053" }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn typed_rescale_intercept() -> DicomF64Tag {
+    DicomF64Tag { tag_hex: "00281052" }
 }
 
 /// RAII-managed DICOM dataset handle that automatically frees native resources on drop.
@@ -1177,6 +1870,291 @@ export struct DicomDataset {
         }
         return Ok(0);
     }
+
+    /// Scans present standard tags against the curated PS3.6 VR dictionary and reports any VR mismatches (`CL-56`).
+    #[req("REQ-MED-DICOM")]
+    export fn parse_report(&self) -> DicomParseReport {
+        let tags = ps36_checked_tags();
+        var mismatches: Vec<DicomVrMismatch> = Vec::<DicomVrMismatch>::new();
+        var i: i32 = 0;
+        while i < tags.len() {
+            let tag = tags[i];
+            if tag_state(self.handle, tag) > 0 {
+                let actual = self.tag_vr(tag);
+                if text::byte_len(actual) > 0 {
+                    match ps36_expected_vr(tag) {
+                        Some(expected) => {
+                            if !vr_matches_ps36(expected, actual) {
+                                mismatches.push(DicomVrMismatch {
+                                    tag: tag,
+                                    expected_vr: expected,
+                                    actual_vr: actual,
+                                });
+                            }
+                        },
+                        None => {},
+                    }
+                }
+            }
+            i += 1;
+        }
+        let warn = mismatches.len() > 0;
+        return DicomParseReport { vr_mismatches: mismatches, has_warnings: warn };
+    }
+
+    /// Enforces strict PS3.6 VR conformance at clinical use time (`HZ-P0-20`, `CL-56`).
+    #[req("REQ-MED-DICOM")]
+    export fn require_strict_use_time(&self) -> Result<i32, DicomError> {
+        let rep = self.parse_report();
+        if rep.has_warnings {
+            return Err(DicomError { code: -25, op: "ps36_vr_mismatch_at_use_time" });
+        }
+        return Ok(0);
+    }
+
+    /// Typed read for a non-PHI string tag distinguishing `Absent`, `Empty`, `Value`, and decoding errors (`CL-56`).
+    #[req("REQ-MED-DICOM")]
+    export fn get_typed_str(&self, tag: DicomPublicStrTag) -> Result<AttrValue, DicomError> {
+        self.attr(tag.tag_hex)
+    }
+
+    /// Typed read for a PS3.15 identifying tag returning `Phi<str>` while separating `Absent`, `Empty`, and `Err` (`CL-56`).
+    #[req("REQ-MED-DICOM")]
+    export fn get_typed_phi(&self, tag: DicomPhiStrTag) -> Result<PhiAttrValue, DicomError> {
+        match self.attr_unchecked(tag.tag_hex) {
+            Err(e) => Err(e),
+            Ok(AttrValue::Absent) => Ok(PhiAttrValue::Absent),
+            Ok(AttrValue::Empty) => Ok(PhiAttrValue::Empty),
+            Ok(AttrValue::Value(v)) => Ok(PhiAttrValue::Value(Phi::new(v))),
+        }
+    }
+
+    /// Typed read for DICOM Patient ID `(0010,0020)` separating `Absent`, `Empty`, `Value(PatientId)`, and `Err` (`CL-56`).
+    #[req("REQ-MED-DICOM")]
+    export fn get_typed_patient_id(&self, tag: DicomPatientIdTag) -> Result<PatientIdAttrValue, DicomError> {
+        match self.attr_unchecked(tag.tag_hex) {
+            Err(e) => Err(e),
+            Ok(AttrValue::Absent) => Ok(PatientIdAttrValue::Absent),
+            Ok(AttrValue::Empty) => Ok(PatientIdAttrValue::Empty),
+            Ok(AttrValue::Value(v)) => {
+                let pid = PatientId::new(v);
+                if pid.is_empty() {
+                    return Ok(PatientIdAttrValue::Empty);
+                }
+                Ok(PatientIdAttrValue::Value(pid))
+            },
+        }
+    }
+
+    /// Typed read for a `US` tag separating `Absent`, `Empty`, `Value(i32)`, and decoding/VR errors (`CL-56`).
+    #[req("REQ-MED-DICOM")]
+    export fn get_typed_u16(&self, tag: DicomU16Tag) -> Result<U16AttrValue, DicomError> {
+        let st = tag_state(self.handle, tag.tag_hex);
+        if st < 0 {
+            return Err(DicomError { code: st, op: "get_typed_u16" });
+        }
+        if st == 0 {
+            return Ok(U16AttrValue::Absent);
+        }
+        if st == 1 {
+            return Ok(U16AttrValue::Empty);
+        }
+        match self.get_u16(tag.tag_hex) {
+            Ok(v) => Ok(U16AttrValue::Value(v)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Typed read for a floating-point (`FL`/`FD` or `DS`) tag separating `Absent`, `Empty`, `Value(f64)`, and `Err` (`CL-56`).
+    #[req("REQ-MED-DICOM")]
+    export fn get_typed_f64(&self, tag: DicomF64Tag) -> Result<F64AttrValue, DicomError> {
+        let st = tag_state(self.handle, tag.tag_hex);
+        if st < 0 {
+            return Err(DicomError { code: st, op: "get_typed_f64" });
+        }
+        if st == 0 {
+            return Ok(F64AttrValue::Absent);
+        }
+        if st == 1 {
+            return Ok(F64AttrValue::Empty);
+        }
+        let vr = self.tag_vr(tag.tag_hex);
+        if vr == "FL" || vr == "FD" {
+            match self.get_f64(tag.tag_hex) {
+                Ok(v) => return Ok(F64AttrValue::Value(v)),
+                Err(e) => return Err(e),
+            }
+        }
+        if vr == "DS" {
+            match self.attr_unchecked(tag.tag_hex) {
+                Err(e) => return Err(e),
+                Ok(AttrValue::Absent) => return Ok(F64AttrValue::Absent),
+                Ok(AttrValue::Empty) => return Ok(F64AttrValue::Empty),
+                Ok(AttrValue::Value(raw)) => {
+                    match parse_dicom_ds_f64(raw) {
+                        Some(v) => return Ok(F64AttrValue::Value(v)),
+                        None => return Err(DicomError { code: -4, op: "get_typed_f64_ds_parse" }),
+                    }
+                },
+            }
+        }
+        return Err(DicomError { code: -1, op: "get_typed_f64_vr_mismatch" });
+    }
+
+    /// Extracts and converts Classic CT pixel data from a Part 10 dataset to Hounsfield Units (`CL-77`).
+    #[req("REQ-MED-DICOM-HU")]
+    export fn extract_classic_ct_hu(&self) -> Result<Vec<CtHuSample>, CtHuError> {
+        let sop_class = strings::trim(self.get_raw("00080016"));
+        let iod = if sop_class == "1.2.840.10008.5.1.4.1.1.2" { "classic-ct" } else { sop_class };
+
+        var frames: i32 = 1;
+        if tag_state(self.handle, "00280008") == 2 {
+            frames = strings::parse_i32(self.get_raw("00280008")).unwrap_or(-1);
+        }
+
+        let modality = strings::trim(self.get_raw("00080060"));
+        let has_lut = seq_count(self.handle, "00283000") > 0;
+
+        let ts_raw = strings::trim(self.get_raw("00020010"));
+        var transfer: str = "explicit-le";
+        if ts_raw == "1.2.840.10008.1.2" {
+            transfer = "implicit-le";
+        } else if ts_raw != "" && ts_raw != "1.2.840.10008.1.2.1" {
+            transfer = ts_raw;
+        }
+
+        let img_type = strings::trim(self.get_raw("00080008"));
+        var img_t0: str = "";
+        var img_t2: str = "";
+        if text::byte_len(img_type) > 0 && text::field_count(img_type, "\\") >= 3 {
+            img_t0 = strings::trim(text::field(img_type, "\\", 0));
+            img_t2 = strings::trim(text::field(img_type, "\\", 2));
+        }
+
+        let has_me = tag_state(self.handle, "00189361") == 2;
+        let me_val = if has_me { strings::trim(self.get_raw("00189361")) } else { "" };
+
+        var rescale_type: str = "HU";
+        if tag_state(self.handle, "00281054") == 2 {
+            rescale_type = strings::trim(self.get_raw("00281054"));
+        }
+
+        let spp = self.get_u16("00280002").unwrap_or(-1);
+        let allocated = self.get_u16("00280100").unwrap_or(-1);
+        let stored_bits = self.get_u16("00280101").unwrap_or(-1);
+        let high_bit = self.get_u16("00280102").unwrap_or(-1);
+        let rep = self.get_u16("00280103").unwrap_or(-1);
+        let photometric = strings::trim(self.get_raw("00280004"));
+
+        let pad_st = tag_state(self.handle, "00280120");
+        let has_pad = pad_st == 2;
+        var pad_is_int: bool = false;
+        var pad_val: i32 = 0;
+        if has_pad {
+            match self.get_i64("00280120") {
+                Ok(v) => {
+                    match strings::parse_i32(f"{v}") {
+                        Some(iv) => {
+                            pad_is_int = true;
+                            pad_val = iv;
+                        },
+                        None => {},
+                    }
+                },
+                Err(_) => {},
+            }
+        }
+
+        let pad_lim_st = tag_state(self.handle, "00280121");
+        var has_pad_lim: bool = has_pad;
+        var pad_lim_is_int: bool = pad_is_int;
+        var pad_lim_val: i32 = pad_val;
+        if pad_lim_st == 2 {
+            has_pad_lim = true;
+            pad_lim_is_int = false;
+            pad_lim_val = 0;
+            match self.get_i64("00280121") {
+                Ok(v) => {
+                    match strings::parse_i32(f"{v}") {
+                        Some(iv) => {
+                            pad_lim_is_int = true;
+                            pad_lim_val = iv;
+                        },
+                        None => {},
+                    }
+                },
+                Err(_) => {},
+            }
+        }
+
+        let has_slope = tag_state(self.handle, "00281053") == 2;
+        let slope_raw = if has_slope { self.get_raw("00281053") } else { "" };
+        let has_intercept = tag_state(self.handle, "00281052") == 2;
+        let intercept_raw = if has_intercept { self.get_raw("00281052") } else { "" };
+
+        let pix_hex = match self.get_bytes_hex("7FE00010") {
+            Ok(h) => h,
+            Err(_) => return Err(CtHuError { status: "invalid", reason: "pixel-length" }),
+        };
+        let hex_len = text::byte_len(pix_hex);
+        if hex_len < 4 || hex_len % 4 != 0 {
+            return Err(CtHuError { status: "invalid", reason: "pixel-length" });
+        }
+        var pixel_count: i32 = hex_len / 4;
+        if tag_state(self.handle, "00280010") == 2 && tag_state(self.handle, "00280011") == 2 {
+            let rows = self.get_u16("00280010").unwrap_or(0);
+            let cols = self.get_u16("00280011").unwrap_or(0);
+            if rows > 0 && cols > 0 {
+                pixel_count = rows * cols;
+            }
+        }
+
+        let meta = CtHuMeta {
+            iod: iod,
+            frames: frames,
+            modality: modality,
+            has_modality_lut: has_lut,
+            transfer: transfer,
+            image_type_0: img_t0,
+            image_type_2: img_t2,
+            has_multi_energy: has_me,
+            multi_energy: me_val,
+            rescale_type: rescale_type,
+            samples_per_pixel: spp,
+            allocated: allocated,
+            stored_bits: stored_bits,
+            high_bit: high_bit,
+            representation: rep,
+            photometric: photometric,
+            has_pad: has_pad,
+            pad_is_int: pad_is_int,
+            pad_val: pad_val,
+            has_pad_lim: has_pad_lim,
+            pad_lim_is_int: pad_lim_is_int,
+            pad_lim_val: pad_lim_val,
+            has_slope: has_slope,
+            slope_raw: slope_raw,
+            has_intercept: has_intercept,
+            intercept_raw: intercept_raw,
+        };
+        return classic_ct_hu_from_meta(&meta, pix_hex, pixel_count);
+    }
+}
+
+/// Pair returned by `open_part10_with_report`: opened dataset plus PS3.6 VR mismatch report (`CL-56`).
+export struct DicomOpenedWithReport {
+    export dataset: DicomDataset;
+    export report: DicomParseReport;
+}
+
+#[req("REQ-MED-DICOM")]
+export fn open_part10_with_report(path: str) -> Result<DicomOpenedWithReport, DicomError> {
+    let ds = match open_part10(path) {
+        Ok(d) => d,
+        Err(e) => return Err(e),
+    };
+    let rep = ds.parse_report();
+    return Ok(DicomOpenedWithReport { dataset: ds, report: rep });
 }
 
 #[req("REQ-MED-DICOM")]
@@ -1253,6 +2231,23 @@ export fn open_store_scp_tls(
     let h = store_scp_start_tls(ae_title, port, store_dir, cert_pem, key_pem, ca_pem);
     if h <= 0 {
         return Err(DicomError { code: h, op: "store_scp_start_tls" });
+    }
+    Ok(DicomStoreScp { handle: h })
+}
+
+/// Opens a DICOM C-STORE/C-ECHO SCP enforcing mTLS certificate CN/SAN == Calling AE Title (`CL-49`).
+#[req("REQ-MED-DICOM")]
+export fn open_store_scp_mtls_ae(
+    ae_title: str,
+    port: i32,
+    store_dir: str,
+    cert_pem: str,
+    key_pem: str,
+    ca_pem: str
+) -> Result<DicomStoreScp, DicomError> {
+    let h = store_scp_start_mtls_ae(ae_title, port, store_dir, cert_pem, key_pem, ca_pem);
+    if h <= 0 {
+        return Err(DicomError { code: h, op: "store_scp_start_mtls_ae" });
     }
     Ok(DicomStoreScp { handle: h })
 }

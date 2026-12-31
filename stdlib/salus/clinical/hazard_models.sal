@@ -1,0 +1,521 @@
+#![safety_class(B)]
+module salus.clinical.hazard_models;
+
+import salus.clinical.alert;
+import salus.strings;
+import salus.workflow;
+
+// =========================================================================
+// 1. HZ-P0-15: reveal & audit fail-closed, quarantine with pending audit,
+//    and product-enabled emergency break-glass (pure 3-engine model)
+// =========================================================================
+
+export struct AuditGatePolicy {
+    export emergency_enabled: bool;
+    export max_emergency_ttl_ms: i64;
+}
+
+export struct AuditGateState {
+    export audit_available: bool;
+    export audit_count: i32;
+    export pending_audits: Vec<str>;
+    export quarantined_studies: Vec<str>;
+    export alerts: alert::AlertHub;
+}
+
+export struct GateActionResult {
+    export allowed: bool;
+    export code: str;
+    export value: str;
+    export expires_ms: i64;
+}
+
+#[req("REQ-HZ-P0-15")]
+export fn audit_gate_new(audit_available: bool) -> AuditGateState {
+    AuditGateState {
+        audit_available: audit_available,
+        audit_count: 0,
+        pending_audits: Vec::<str>::new(),
+        quarantined_studies: Vec::<str>::new(),
+        alerts: alert::hub_new(),
+    }
+}
+
+/// Normal-path `reveal`: fails closed when audit is unavailable; never reveals PHI without durable audit (`HZ-P0-15`).
+#[req("REQ-HZ-P0-15")]
+export fn gate_normal_reveal(
+    st: &mut AuditGateState,
+    actor: str,
+    study_key: str,
+    phi_val: Phi<str>,
+    now_ms: i64,
+) -> GateActionResult {
+    if !st.audit_available {
+        let _ = alert::raise_alert(
+            &mut st.alerts,
+            f"audit-reveal:{study_key}",
+            study_key,
+            "audit-outage",
+            "reveal_blocked",
+            alert::AlertPriority::High,
+            "audit unavailable: normal reveal blocked",
+            60000,
+            now_ms,
+        );
+        return GateActionResult { allowed: false, code: "E_AUDIT_BLOCKED", value: "", expires_ms: 0 };
+    }
+    st.audit_count += 1;
+    let revealed = phi_val.reveal("hz_p0_15.authorized_reveal");
+    return GateActionResult { allowed: true, code: "OK", value: revealed, expires_ms: 0 };
+}
+
+/// Normal-path patient-link change: blocked when audit is unavailable (`HZ-P0-15`).
+#[req("REQ-HZ-P0-15")]
+export fn gate_normal_patient_link(
+    st: &mut AuditGateState,
+    actor: str,
+    study_key: str,
+    target_patient: str,
+    now_ms: i64,
+) -> GateActionResult {
+    if !st.audit_available {
+        let _ = alert::raise_alert(
+            &mut st.alerts,
+            f"audit-link:{study_key}",
+            study_key,
+            "audit-outage",
+            "link_blocked",
+            alert::AlertPriority::High,
+            "audit unavailable: patient-link change blocked",
+            60000,
+            now_ms,
+        );
+        return GateActionResult { allowed: false, code: "E_AUDIT_BLOCKED", value: "", expires_ms: 0 };
+    }
+    st.audit_count += 1;
+    return GateActionResult { allowed: true, code: "LINKED", value: target_patient, expires_ms: 0 };
+}
+
+/// Inbound imaging receipt during audit outage: preserves image in quarantine with pending audit and alert (`HZ-P0-15`).
+#[req("REQ-HZ-P0-15")]
+export fn gate_receive_study(
+    st: &mut AuditGateState,
+    study_key: str,
+    now_ms: i64,
+) -> GateActionResult {
+    if !st.audit_available {
+        st.quarantined_studies.push(study_key);
+        st.pending_audits.push(f"pending:inbound:{study_key}");
+        let _ = alert::raise_alert(
+            &mut st.alerts,
+            f"inbound-quarantine:{study_key}",
+            study_key,
+            "audit-outage",
+            "quarantined_inbound",
+            alert::AlertPriority::High,
+            "inbound study preserved in quarantine with pending audit",
+            60000,
+            now_ms,
+        );
+        return GateActionResult { allowed: true, code: "QUARANTINED_PENDING_AUDIT", value: study_key, expires_ms: 0 };
+    }
+    st.audit_count += 1;
+    return GateActionResult { allowed: true, code: "RECEIVED", value: study_key, expires_ms: 0 };
+}
+
+/// Emergency break-glass path: allowed ONLY when enabled by product policy with separate role,
+/// non-empty reason, pending audit record, High alert, and bounded TTL (`HZ-P0-15`).
+#[req("REQ-HZ-P0-15")]
+export fn gate_emergency_action(
+    st: &mut AuditGateState,
+    pol: &AuditGatePolicy,
+    actor: str,
+    role: str,
+    study_key: str,
+    reason: str,
+    ttl_ms: i64,
+    now_ms: i64,
+) -> GateActionResult {
+    if !pol.emergency_enabled {
+        return GateActionResult { allowed: false, code: "E_EMERGENCY_DISABLED", value: "", expires_ms: 0 };
+    }
+    if role != "emergency_clinician" && role != "break_glass_admin" {
+        return GateActionResult { allowed: false, code: "E_EMERGENCY_ROLE", value: "", expires_ms: 0 };
+    }
+    if strings::is_empty(strings::trim(reason)) {
+        return GateActionResult { allowed: false, code: "E_EMERGENCY_REASON", value: "", expires_ms: 0 };
+    }
+    if ttl_ms <= 0 || pol.max_emergency_ttl_ms <= 0 || ttl_ms > pol.max_emergency_ttl_ms {
+        return GateActionResult { allowed: false, code: "E_EMERGENCY_TTL", value: "", expires_ms: 0 };
+    }
+    st.pending_audits.push(f"pending:emergency:{actor}:{study_key}:{reason}");
+    let _ = alert::raise_alert(
+        &mut st.alerts,
+        f"emergency:{study_key}",
+        study_key,
+        "emergency-break-glass",
+        reason,
+        alert::AlertPriority::High,
+        "emergency break-glass action executed with pending audit",
+        30000,
+        now_ms,
+    );
+    return GateActionResult { allowed: true, code: "EMERGENCY_ALLOWED", value: study_key, expires_ms: now_ms + ttl_ms };
+}
+
+// =========================================================================
+// 2. HZ-P0-18: Durable archive journal & commit-boundary restart recovery
+// =========================================================================
+
+export struct JournalRecord {
+    export sop_uid: str;
+    export study_uid: str;
+    export phase: str;
+    export quarantine_intact: bool;
+    export archive_committed: bool;
+    export registration_job_linked: bool;
+    export fhir_committed: bool;
+    export fhir_writes: i32;
+}
+
+export struct DurableJournal {
+    export records: Vec<JournalRecord>;
+    export lock_held: bool;
+}
+
+#[req("REQ-HZ-P0-18")]
+export fn journal_new() -> DurableJournal {
+    DurableJournal { records: Vec::<JournalRecord>::new(), lock_held: true }
+}
+
+fn find_journal_idx(j: &DurableJournal, sop_uid: str) -> i32 {
+    var i: i32 = 0;
+    while i < j.records.len() {
+        if j.records[i].sop_uid == sop_uid {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// Atomically links an accepted C-STORE instance to its durable follow-up registration job (`HZ-P0-18`).
+#[req("REQ-HZ-P0-18")]
+export fn journal_accept_instance(j: &mut DurableJournal, sop_uid: str, study_uid: str) -> bool {
+    if find_journal_idx(j, sop_uid) >= 0 {
+        return true;
+    }
+    j.records.push(JournalRecord {
+        sop_uid: sop_uid,
+        study_uid: study_uid,
+        phase: "RECEIVED",
+        quarantine_intact: true,
+        archive_committed: false,
+        registration_job_linked: true,
+        fhir_committed: false,
+        fhir_writes: 0,
+    });
+    return true;
+}
+
+/// Commits archive phase while preserving the linked follow-up registration job (`HZ-P0-18`).
+/// If `stop_before_reg_commit` is true, simulates crash immediately after archive commit before registration runs.
+#[req("REQ-HZ-P0-18")]
+export fn journal_commit_archive(j: &mut DurableJournal, sop_uid: str, stop_before_reg_commit: bool) -> str {
+    let idx = find_journal_idx(j, sop_uid);
+    if idx < 0 { return "MISSING"; }
+    j.records[idx].archive_committed = true;
+    j.records[idx].phase = "ARCHIVED_PENDING_REG";
+    if stop_before_reg_commit {
+        return "STOPPED_AFTER_ARCHIVE";
+    }
+    j.records[idx].phase = "REGISTERING";
+    return "REGISTERING";
+}
+
+/// Simulates FHIR external write with optional crash before local DB commit (`HZ-P0-18`).
+#[req("REQ-HZ-P0-18")]
+export fn journal_send_fhir(j: &mut DurableJournal, sop_uid: str, stop_before_db_commit: bool) -> str {
+    let idx = find_journal_idx(j, sop_uid);
+    if idx < 0 { return "MISSING"; }
+    j.records[idx].phase = "IN_FLIGHT";
+    j.records[idx].fhir_writes += 1;
+    j.records[idx].fhir_committed = true;
+    if stop_before_db_commit {
+        return "STOPPED_AFTER_FHIR_BEFORE_COMMIT";
+    }
+    j.records[idx].phase = "DONE";
+    return "DONE";
+}
+
+/// Restart recovery (`E6`): resumes every durable record from its last committed boundary
+/// without stalling in "archived with no registration job" and without duplicate FHIR writes (`HZ-P0-18`).
+#[req("REQ-HZ-P0-18")]
+export fn journal_restart_recover(j: &mut DurableJournal, sop_uid: str) -> str {
+    let idx = find_journal_idx(j, sop_uid);
+    if idx < 0 { return "MISSING"; }
+    let ph = j.records[idx].phase;
+    if ph == "RECEIVED" {
+        return "RESUMED_RECEIVED";
+    }
+    if ph == "ARCHIVED_PENDING_REG" || ph == "REGISTERING" {
+        if !j.records[idx].fhir_committed {
+            j.records[idx].fhir_writes += 1;
+            j.records[idx].fhir_committed = true;
+        }
+        j.records[idx].phase = "DONE";
+        return "RECOVERED_REGISTERED_DONE";
+    }
+    if ph == "IN_FLIGHT" {
+        // Reconcile against external FHIR state: already committed -> mark DONE without duplicate write
+        if j.records[idx].fhir_committed {
+            j.records[idx].phase = "DONE";
+            return "RECONCILED_DONE_NO_DUP";
+        }
+        j.records[idx].fhir_writes += 1;
+        j.records[idx].fhir_committed = true;
+        j.records[idx].phase = "DONE";
+        return "RETRIED_DONE";
+    }
+    return ph;
+}
+
+// =========================================================================
+// 3. HZ-P0-22: Additive reflection records, open correction-task lock,
+//    and retention/order-expiry lock (CL-28, CL-30)
+// =========================================================================
+
+export struct HazardError {
+    export code: str;
+}
+
+export struct ReflectionEntry {
+    export decision_id: str;
+    export patient_id: str;
+    export status: str;
+}
+
+export struct StudyCorrectionState {
+    export study_uid: str;
+    export order_id: str;
+    export order_version: i32;
+    export order_age_days: i32;
+    export retention_days: i32;
+    export correction_open: bool;
+    export correction_task_id: str;
+    export correction_decision_id: str;
+    export has_bound_waiting_job: bool;
+    export reflections: Vec<ReflectionEntry>;
+}
+
+#[req("REQ-HZ-P0-22")]
+export fn correction_state_new(study_uid: str, order_id: str, retention_days: i32) -> StudyCorrectionState {
+    StudyCorrectionState {
+        study_uid: study_uid,
+        order_id: order_id,
+        order_version: 1,
+        order_age_days: 0,
+        retention_days: retention_days,
+        correction_open: false,
+        correction_task_id: "",
+        correction_decision_id: "",
+        has_bound_waiting_job: false,
+        reflections: Vec::<ReflectionEntry>::new(),
+    }
+}
+
+/// Initiates an external reflection attempt:
+/// - While a correction task is open, ONLY `decision_id == st.correction_decision_id` is allowed.
+/// - Always APPENDS a new possible reflection entry while preserving all prior entries (`HZ-P0-22`).
+#[req("REQ-HZ-P0-22")]
+export fn initiate_reflection(
+    st: &mut StudyCorrectionState,
+    decision_id: str,
+    patient_id: str,
+    possible_status: str,
+) -> Result<i32, HazardError> {
+    if st.correction_open && decision_id != st.correction_decision_id {
+        return Err(HazardError { code: "E_CORRECTION_LOCKED" });
+    }
+    st.reflections.push(ReflectionEntry {
+        decision_id: decision_id,
+        patient_id: patient_id,
+        status: possible_status,
+    });
+    return Ok(st.reflections.len());
+}
+
+/// Opens a correction task locked to `correction_decision_id` and binds waiting work.
+#[req("REQ-HZ-P0-22")]
+export fn open_correction_task(st: &mut StudyCorrectionState, task_id: str, correction_decision_id: str) {
+    st.correction_open = true;
+    st.correction_task_id = task_id;
+    st.correction_decision_id = correction_decision_id;
+    st.has_bound_waiting_job = true;
+}
+
+/// Closes the active correction task and releases waiting-job hold.
+#[req("REQ-HZ-P0-22")]
+export fn close_correction_task(st: &mut StudyCorrectionState) {
+    st.correction_open = false;
+    st.has_bound_waiting_job = false;
+}
+
+/// Attempts to purge study reflection records past retention: BLOCKED while a correction task is open (`HZ-P0-22`).
+#[req("REQ-HZ-P0-22")]
+export fn try_purge_reflections(st: &mut StudyCorrectionState, elapsed_days: i32) -> Result<i32, HazardError> {
+    if st.correction_open {
+        return Err(HazardError { code: "E_OPEN_TASK_NO_PURGE" });
+    }
+    if elapsed_days < st.retention_days {
+        return Err(HazardError { code: "E_RETENTION_ACTIVE" });
+    }
+    let purged = st.reflections.len();
+    st.reflections = Vec::<ReflectionEntry>::new();
+    return Ok(purged);
+}
+
+/// Checks whether the study's order can expire at `elapsed_days`: BLOCKED while bound task work is waiting (`HZ-P0-22`).
+#[req("REQ-HZ-P0-22")]
+export fn try_expire_order(st: &mut StudyCorrectionState, elapsed_days: i32, order_ttl_days: i32) -> Result<bool, HazardError> {
+    if st.has_bound_waiting_job || st.correction_open {
+        return Err(HazardError { code: "E_WAITING_JOB_NO_EXPIRE" });
+    }
+    if elapsed_days >= order_ttl_days {
+        return Ok(true);
+    }
+    return Ok(false);
+}
+
+// =========================================================================
+// 4. HZ-P0-23: First-archive attribute coercion, Original Attributes Sequence,
+//    post-coercion hash, undefined-policy review export, no re-coercion (CL-78)
+// =========================================================================
+
+export struct CoercedObject {
+    export sop_uid: str;
+    export patient_id: str;
+    export order_id: str;
+    export orig_patient_id: str;
+    export orig_order_id: str;
+    export has_orig_attr_seq: bool;
+    export post_coercion_hash: str;
+}
+
+export struct CoercionArchive {
+    export stored: Vec<CoercedObject>;
+    export review_exports: Vec<str>;
+}
+
+export struct CoercionStepResult {
+    export status: str;
+    export stored_patient_id: str;
+    export orig_patient_id: str;
+    export hash_used: str;
+}
+
+#[req("REQ-HZ-P0-23")]
+export fn coercion_archive_new() -> CoercionArchive {
+    CoercionArchive {
+        stored: Vec::<CoercedObject>::new(),
+        review_exports: Vec::<str>::new(),
+    }
+}
+
+fn find_coerced_idx(a: &CoercionArchive, sop_uid: str) -> i32 {
+    var i: i32 = 0;
+    while i < a.stored.len() {
+        if a.stored[i].sop_uid == sop_uid {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn canonical_content_hash(sop_uid: str, pid: str, order_id: str, orig_pid: str, orig_order: str, pixels_tag: str) -> str {
+    f"sha256-canon:{sop_uid}|pid={pid}|ord={order_id}|orig_pid={orig_pid}|orig_ord={orig_order}|px={pixels_tag}"
+}
+
+/// Pure 3-engine model of first-write main archive attribute coercion (`HZ-P0-23`, `CL-78`):
+/// - When target differs from inbound header and coercion policy is undefined -> routes to review export (no main archive write).
+/// - On first archive write with defined policy -> coerces patient/order attributes, records original attributes in
+///   Original Attributes Sequence, and indexes by post-coercion hash.
+/// - On retry with identical post-coercion hash -> `IdempotentMatch`.
+/// - On same UID with differing content or attempt to re-coerce already-archived object -> preserves original without re-coercing.
+#[req("REQ-HZ-P0-23")]
+export fn archive_coerce_first_write(
+    arch: &mut CoercionArchive,
+    sop_uid: str,
+    header_pid: str,
+    header_order: str,
+    pixels_tag: str,
+    decision_pid: str,
+    decision_order: str,
+    policy_defined: bool,
+) -> CoercionStepResult {
+    let idx = find_coerced_idx(arch, sop_uid);
+    let differs = header_pid != decision_pid || header_order != decision_order;
+
+    if idx >= 0 {
+        let existing_pid = arch.stored[idx].patient_id;
+        let existing_ord = arch.stored[idx].order_id;
+        let existing_hash = arch.stored[idx].post_coercion_hash;
+        let existing_orig = arch.stored[idx].orig_patient_id;
+        // Already archived: NEVER re-coerce if targeting a different patient/order than already archived
+        if existing_pid != decision_pid || existing_ord != decision_order {
+            return CoercionStepResult {
+                status: "NO_RECOERCE_ALREADY_ARCHIVED",
+                stored_patient_id: existing_pid,
+                orig_patient_id: existing_orig,
+                hash_used: existing_hash,
+            };
+        }
+        let orig_p = if differs { header_pid } else { "" };
+        let orig_o = if differs { header_order } else { "" };
+        let post_h = canonical_content_hash(sop_uid, decision_pid, decision_order, orig_p, orig_o, pixels_tag);
+        if post_h == existing_hash {
+            return CoercionStepResult {
+                status: "IDEMPOTENT_POST_COERCION_MATCH",
+                stored_patient_id: existing_pid,
+                orig_patient_id: existing_orig,
+                hash_used: post_h,
+            };
+        }
+        return CoercionStepResult {
+            status: "HASH_CONFLICT_PRESERVED",
+            stored_patient_id: existing_pid,
+            orig_patient_id: existing_orig,
+            hash_used: existing_hash,
+        };
+    }
+
+    if differs && !policy_defined {
+        arch.review_exports.push(f"review-export:{sop_uid}:{header_pid}->{decision_pid}");
+        return CoercionStepResult {
+            status: "REVIEW_EXPORT_UNDEFINED_POLICY",
+            stored_patient_id: "",
+            orig_patient_id: header_pid,
+            hash_used: "",
+        };
+    }
+
+    let orig_p = if differs { header_pid } else { "" };
+    let orig_o = if differs { header_order } else { "" };
+    let post_h = canonical_content_hash(sop_uid, decision_pid, decision_order, orig_p, orig_o, pixels_tag);
+    arch.stored.push(CoercedObject {
+        sop_uid: sop_uid,
+        patient_id: decision_pid,
+        order_id: decision_order,
+        orig_patient_id: orig_p,
+        orig_order_id: orig_o,
+        has_orig_attr_seq: differs,
+        post_coercion_hash: post_h,
+    });
+    return CoercionStepResult {
+        status: if differs { "COERCED_AND_ARCHIVED" } else { "ARCHIVED_UNCHANGED" },
+        stored_patient_id: decision_pid,
+        orig_patient_id: orig_p,
+        hash_used: post_h,
+    };
+}

@@ -488,6 +488,50 @@ fn main() -> i32 {
                 imp = json.loads(r_imp.stdout)
                 self.assertEqual(imp["retest"][0].get("test_id"), "UT-99")
 
+    def test_trace_cl60_bidirectional_gaps_and_unverified_risk_control(self) -> None:
+        """CL-60: salus trace reports unimplemented reqs, unlinked export fns, and untested risk_controls."""
+        base_src = (
+            "module cl60.app;\n\n"
+            "#[req(\"REQ-01\")]\n"
+            "#[risk_control(\"RC-01\", hazard = \"HZ-01\")]\n"
+            "export fn safe_fn(x: i32) -> i32 { x + 1 }\n\n"
+            "#[test(\"UT-01\")]\n"
+            "#[verifies(\"REQ-01\", \"RC-01\")]\n"
+            "fn test_safe() { assert(safe_fn(1) == 2); }\n\n"
+            "fn main() -> i32 { 0 }\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            reqs = p / "reqs.txt"
+            reqs.write_text("REQ-01\n", encoding="utf-8")
+            src = p / "app.sal"
+            src.write_text(base_src, encoding="utf-8")
+            # 1. Clean baseline passes
+            r_ok = run_salus("trace", "--requirements", str(reqs), str(src))
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            # 2. Missing requirement implementation -> E_TRACE_IMPLEMENTATION
+            reqs.write_text("REQ-01\nREQ-MISSING\n", encoding="utf-8")
+            r_miss_req = run_salus("trace", "--requirements", str(reqs), str(src))
+            self.assertNotEqual(r_miss_req.returncode, 0)
+            self.assertIn("E_TRACE_IMPLEMENTATION", r_miss_req.stderr)
+            self.assertIn("REQ-MISSING", r_miss_req.stderr)
+            reqs.write_text("REQ-01\n", encoding="utf-8")
+            # 3. Unlinked public function -> E_TRACE_PUBLIC
+            src.write_text(base_src + "\nexport fn unlinked_pub() -> i32 { 9 }\n", encoding="utf-8")
+            r_unlinked = run_salus("trace", "--requirements", str(reqs), str(src))
+            self.assertNotEqual(r_unlinked.returncode, 0)
+            self.assertIn("E_TRACE_PUBLIC", r_unlinked.stderr)
+            self.assertIn("unlinked_pub", r_unlinked.stderr)
+            # 4. Risk control with verification link removed -> E_TRACE_TEST
+            src.write_text(
+                base_src.replace('#[verifies("REQ-01", "RC-01")]', '#[verifies("REQ-01")]'),
+                encoding="utf-8",
+            )
+            r_untested_rc = run_salus("trace", "--requirements", str(reqs), str(src))
+            self.assertNotEqual(r_untested_rc.returncode, 0)
+            self.assertIn("E_TRACE_TEST", r_untested_rc.stderr)
+            self.assertIn("RC-01", r_untested_rc.stderr)
+
 
 class BuildAndVerifyReportTests(unittest.TestCase):
     @staticmethod

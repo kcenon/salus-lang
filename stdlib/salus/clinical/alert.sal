@@ -1,0 +1,343 @@
+#![safety_class(B)]
+module salus.clinical.alert;
+
+import salus.strings;
+
+/// IEC 60601-1-8 aligned technical alert priority (`CL-24`, `CL-26`).
+export enum AlertPriority {
+    Low,
+    Medium,
+    High,
+}
+
+/// Lifecycle state of a tracked clinical technical alert.
+export enum AlertState {
+    Active,
+    Acknowledged,
+    Closed,
+}
+
+/// Structured error returned when alert or suppression lease policies are violated.
+export struct AlertError {
+    export code: str;
+    export message: str;
+}
+
+/// Bounded suppression lease requiring operator, reason, risk control ID, and automatic expiry.
+export struct SuppressionLease {
+    export operator_id: str;
+    export reason: str;
+    export risk_control_id: str;
+    export break_glass: bool;
+    export started_ms: i64;
+    export expires_ms: i64;
+}
+
+/// Per-study technical alert tracked exclusively by a PHI-free surrogate study key (`CL-24`, `CL-26`).
+export struct TechnicalAlert {
+    export alert_id: str;
+    export surrogate_study_key: str;
+    export group_key: str;
+    export priority: AlertPriority;
+    export state: AlertState;
+    priority_rank: i32;
+    state_val: i32;
+    export message: str;
+    export occurrence_seq: i32;
+    export acked_seq: i32;
+    export acked_by: str;
+    export created_ms: i64;
+    export last_notified_ms: i64;
+    export escalation_window_ms: i64;
+    export escalated: bool;
+    export active_causes: Vec<str>;
+    export has_suppression: bool;
+    export suppression: SuppressionLease;
+}
+
+/// Registry holding active/acknowledged alerts plus notification-path failure fallback telemetry (`CL-24`).
+export struct AlertHub {
+    export alerts: Vec<TechnicalAlert>;
+    export notifications_sent: i32;
+    export sink_available: bool;
+    export sink_failure_count: i32;
+    export fallback_security_events: Vec<str>;
+}
+
+/// Creates a new `AlertHub` with the notification path initially healthy.
+#[req("REQ-CL24-ALERT")]
+export fn hub_new() -> AlertHub {
+    AlertHub {
+        alerts: Vec::<TechnicalAlert>::new(),
+        notifications_sent: 0,
+        sink_available: true,
+        sink_failure_count: 0,
+        fallback_security_events: Vec::<str>::new(),
+    }
+}
+
+/// Simulates notification-sink outage or recovery (`CL-24` alert-path outage drill).
+#[req("REQ-CL24-ALERT")]
+export fn set_sink_available(hub: &mut AlertHub, available: bool) {
+    hub.sink_available = available;
+}
+
+fn priority_code(p: &AlertPriority) -> i32 {
+    match *p {
+        AlertPriority::Low => 1,
+        AlertPriority::Medium => 2,
+        AlertPriority::High => 3,
+    }
+}
+
+fn state_code(s: AlertState) -> i32 {
+    match s {
+        AlertState::Active => 0,
+        AlertState::Acknowledged => 1,
+        AlertState::Closed => 2,
+    }
+}
+
+fn empty_lease() -> SuppressionLease {
+    SuppressionLease {
+        operator_id: "",
+        reason: "",
+        risk_control_id: "",
+        break_glass: false,
+        started_ms: 0,
+        expires_ms: 0,
+    }
+}
+
+fn find_alert_idx(hub: &AlertHub, alert_id: str) -> i32 {
+    var i: i32 = 0;
+    while i < hub.alerts.len() {
+        if hub.alerts[i].alert_id == alert_id {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn is_suppressed_at(a: &TechnicalAlert, now_ms: i64) -> bool {
+    a.has_suppression && now_ms < a.suppression.expires_ms
+}
+
+fn deliver_notification(hub: &mut AlertHub, alert_id: str, reason_tag: str) -> bool {
+    if hub.sink_available {
+        hub.notifications_sent += 1;
+        return true;
+    }
+    hub.sink_failure_count += 1;
+    hub.fallback_security_events.push(f"AlertPathBroken:{alert_id}:{reason_tag}");
+    return false;
+}
+
+/// Raises or updates a grouped technical alert keyed by PHI-free `surrogate_study_key` and `group_key`.
+/// Re-notifies automatically on new occurrences after prior acknowledgment and logs a fallback
+/// `AlertPathBroken` security event if the notification sink fails (`CL-24`, `CL-26`).
+#[req("REQ-CL24-ALERT")]
+export fn raise_alert(
+    hub: &mut AlertHub,
+    alert_id: str,
+    surrogate_study_key: str,
+    group_key: str,
+    cause_id: str,
+    priority: AlertPriority,
+    message: str,
+    escalation_window_ms: i64,
+    now_ms: i64,
+) -> Result<i32, AlertError> {
+    if strings::is_empty(strings::trim(alert_id)) ||
+       strings::is_empty(strings::trim(surrogate_study_key)) ||
+       strings::is_empty(strings::trim(group_key)) ||
+       strings::is_empty(strings::trim(cause_id)) ||
+       strings::is_empty(strings::trim(message)) {
+        return Err(AlertError { code: "E_ALERT_ARG", message: "alert fields must not be blank" });
+    }
+    if escalation_window_ms <= 0 {
+        return Err(AlertError { code: "E_ALERT_WINDOW", message: "escalation_window_ms must be positive" });
+    }
+
+    let existing = find_alert_idx(hub, alert_id);
+    if existing >= 0 {
+        let suppressed = is_suppressed_at(&hub.alerts[existing], now_ms);
+        hub.alerts[existing].occurrence_seq += 1;
+        hub.alerts[existing].state = AlertState::Active;
+        hub.alerts[existing].state_val = 0;
+        hub.alerts[existing].message = message;
+        hub.alerts[existing].escalated = false;
+        // Track distinct active causes in group
+        var seen: bool = false;
+        var c: i32 = 0;
+        while c < hub.alerts[existing].active_causes.len() {
+            if hub.alerts[existing].active_causes[c] == cause_id {
+                seen = true;
+                break;
+            }
+            c += 1;
+        }
+        if !seen {
+            hub.alerts[existing].active_causes.push(cause_id);
+        }
+        if !suppressed {
+            hub.alerts[existing].last_notified_ms = now_ms;
+            let _ = deliver_notification(hub, alert_id, "renotify");
+        }
+        return Ok(hub.alerts[existing].occurrence_seq);
+    }
+
+    var causes: Vec<str> = Vec::<str>::new();
+    causes.push(cause_id);
+    let p_rank = priority_code(&priority);
+    hub.alerts.push(TechnicalAlert {
+        alert_id: alert_id,
+        surrogate_study_key: surrogate_study_key,
+        group_key: group_key,
+        priority: priority,
+        state: AlertState::Active,
+        priority_rank: p_rank,
+        state_val: 0,
+        message: message,
+        occurrence_seq: 1,
+        acked_seq: 0,
+        acked_by: "",
+        created_ms: now_ms,
+        last_notified_ms: now_ms,
+        escalation_window_ms: escalation_window_ms,
+        escalated: false,
+        active_causes: causes,
+        has_suppression: false,
+        suppression: empty_lease(),
+    });
+    let _ = deliver_notification(hub, alert_id, "initial");
+    return Ok(1);
+}
+
+/// Acknowledges all occurrences of `alert_id` up to its current `occurrence_seq`.
+/// Subsequent new occurrences automatically re-open and re-notify (`CL-24`).
+#[req("REQ-CL24-ALERT")]
+export fn acknowledge_alert(hub: &mut AlertHub, alert_id: str, operator_id: str) -> Result<i32, AlertError> {
+    if strings::is_empty(strings::trim(operator_id)) {
+        return Err(AlertError { code: "E_ALERT_OP", message: "operator_id required" });
+    }
+    let idx = find_alert_idx(hub, alert_id);
+    if idx < 0 {
+        return Err(AlertError { code: "E_ALERT_NOT_FOUND", message: "unknown alert_id" });
+    }
+    if hub.alerts[idx].state_val == 2 {
+        return Err(AlertError { code: "E_ALERT_CLOSED", message: "cannot acknowledge closed alert" });
+    }
+    let seq = hub.alerts[idx].occurrence_seq;
+    hub.alerts[idx].acked_seq = seq;
+    hub.alerts[idx].acked_by = operator_id;
+    hub.alerts[idx].state = AlertState::Acknowledged;
+    hub.alerts[idx].state_val = 1;
+    return Ok(seq);
+}
+
+/// Clears one underlying cause of a grouped alert; closes the alert ONLY when all causes have cleared (`CL-24`).
+#[req("REQ-CL24-ALERT")]
+export fn clear_cause(hub: &mut AlertHub, alert_id: str, cause_id: str) -> Result<bool, AlertError> {
+    let idx = find_alert_idx(hub, alert_id);
+    if idx < 0 {
+        return Err(AlertError { code: "E_ALERT_NOT_FOUND", message: "unknown alert_id" });
+    }
+    var remaining: Vec<str> = Vec::<str>::new();
+    var i: i32 = 0;
+    while i < hub.alerts[idx].active_causes.len() {
+        if hub.alerts[idx].active_causes[i] != cause_id {
+            remaining.push(hub.alerts[idx].active_causes[i]);
+        }
+        i += 1;
+    }
+    hub.alerts[idx].active_causes = remaining;
+    if hub.alerts[idx].active_causes.len() == 0 {
+        hub.alerts[idx].state = AlertState::Closed;
+        hub.alerts[idx].state_val = 2;
+        return Ok(true);
+    }
+    return Ok(false);
+}
+
+/// Grants a bounded suppression lease; rejects excessive durations, missing operator/reason/risk_control_id,
+/// and suppresses `High` priority alerts ONLY with explicit `break_glass == true` (`CL-24`).
+#[req("REQ-CL24-ALERT")]
+export fn grant_suppression(
+    hub: &mut AlertHub,
+    alert_id: str,
+    operator_id: str,
+    reason: str,
+    risk_control_id: str,
+    duration_ms: i64,
+    max_lease_ms: i64,
+    break_glass: bool,
+    now_ms: i64,
+) -> Result<i64, AlertError> {
+    let idx = find_alert_idx(hub, alert_id);
+    if idx < 0 {
+        return Err(AlertError { code: "E_ALERT_NOT_FOUND", message: "unknown alert_id" });
+    }
+    if strings::is_empty(strings::trim(operator_id)) ||
+       strings::is_empty(strings::trim(reason)) ||
+       strings::is_empty(strings::trim(risk_control_id)) {
+        return Err(AlertError { code: "E_SUPPRESS_META", message: "operator, reason, and risk_control_id required" });
+    }
+    if duration_ms <= 0 || max_lease_ms <= 0 || duration_ms > max_lease_ms {
+        return Err(AlertError { code: "E_SUPPRESS_TTL", message: "suppression duration exceeds configured max lease" });
+    }
+    if hub.alerts[idx].priority_rank == 3 && !break_glass {
+        return Err(AlertError { code: "E_SUPPRESS_HIGH", message: "High priority alert cannot be suppressed without break_glass" });
+    }
+    let exp = now_ms + duration_ms;
+    hub.alerts[idx].has_suppression = true;
+    hub.alerts[idx].suppression = SuppressionLease {
+        operator_id: operator_id,
+        reason: reason,
+        risk_control_id: risk_control_id,
+        break_glass: break_glass,
+        started_ms: now_ms,
+        expires_ms: exp,
+    };
+    return Ok(exp);
+}
+
+/// Evaluates escalation and suppression lease expiry at `now_ms`; escalates unacknowledged active alerts
+/// whose elapsed time since `last_notified_ms` reached `escalation_window_ms` (`CL-24`).
+#[req("REQ-CL24-ALERT")]
+export fn tick_escalations(hub: &mut AlertHub, now_ms: i64) -> i32 {
+    var escalated_now: i32 = 0;
+    var i: i32 = 0;
+    while i < hub.alerts.len() {
+        if hub.alerts[i].has_suppression && now_ms >= hub.alerts[i].suppression.expires_ms {
+            hub.alerts[i].has_suppression = false;
+        }
+        let st = hub.alerts[i].state_val;
+        if st == 0 && !hub.alerts[i].has_suppression {
+            let elapsed = now_ms - hub.alerts[i].last_notified_ms;
+            if elapsed >= hub.alerts[i].escalation_window_ms {
+                hub.alerts[i].escalated = true;
+                hub.alerts[i].last_notified_ms = now_ms;
+                let aid = hub.alerts[i].alert_id;
+                let _ = deliver_notification(hub, aid, "escalate");
+                escalated_now += 1;
+            }
+        }
+        i += 1;
+    }
+    return escalated_now;
+}
+
+/// Returns `"Active"`, `"Acknowledged"`, `"Closed"`, or `"Missing"` for `alert_id`.
+#[req("REQ-CL24-ALERT")]
+export fn alert_status_name(hub: &AlertHub, alert_id: str) -> str {
+    let idx = find_alert_idx(hub, alert_id);
+    if idx < 0 {
+        return "Missing";
+    }
+    let c = hub.alerts[idx].state_val;
+    if c == 0 { return "Active"; }
+    if c == 1 { return "Acknowledged"; }
+    return "Closed";
+}

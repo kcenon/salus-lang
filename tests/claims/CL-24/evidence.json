@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-24",
+  "status": "tested",
+  "scope": "salus-clinical-alert: salus.clinical.alert verifies persist-until-acknowledged lifecycle, escalation when unacknowledged past configured window, re-notification on new occurrences after acknowledgment, grouped cause clearing, bounded suppression lease expiry, and AlertPathBroken fallback security event on notification sink outage across 3 engines",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_stdlib_medical_modules.py",
+    "tests/claims/test_claims.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

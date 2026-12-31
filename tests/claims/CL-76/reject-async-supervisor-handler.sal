@@ -1,0 +1,15 @@
+module cl76_reject_async_supervisor_handler;
+// claim: CL-76
+// rule: task::supervise의 실패 통지 콜백은 동기 함수 fn(i32)여야 하며 비동기 함수는 E_TYPE으로 거부해야 한다. 감독자 알림 경로의 잘못된 비동기 핸들러를 허용하는 결함을 가려낸다
+
+async fn bad_handler(attempt: i32) {
+    io::println(attempt);
+}
+
+async fn child() {
+    assert(false);
+}
+
+async fn main() {
+    let _ok = task::supervise(0, 10, child(), bad_handler).await; // reject: E_TYPE
+}

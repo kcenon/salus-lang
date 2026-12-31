@@ -145,6 +145,13 @@ class TestUnitsDisplayEntry(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout), (2, ""))
                 self.assertIn("--allow-alias", result.stderr)
 
+    def test_salus_clinical_units_module_three_engines(self) -> None:
+        fixture = ROOT / "tests/run/p0-units-display-entry.sal"
+        for engine in ("ast", "mir", "native"):
+            with self.subTest(engine=engine):
+                res = run_salus("run", "--engine", engine, str(fixture))
+                self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "", ""))
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

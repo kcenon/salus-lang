@@ -1,0 +1,275 @@
+#![safety_class(B)]
+module salus.clinical.stream;
+
+import salus.strings;
+
+/// Category of stream stage configuration or partition error (`CL-38`).
+export enum StreamErrorKind {
+    EmptyPartitionKey,
+    UnpartitionedParallelRejected,
+    InvalidConcurrency,
+}
+
+/// Structured non-PHI error returned by partitioned stream staging.
+export struct StreamError {
+    export kind: StreamErrorKind;
+    export message: str;
+}
+
+/// Input item entering a stream processing stage with an explicit partition key and simulated work duration.
+export struct StreamItem {
+    export seq: i32;
+    export partition_key: str;
+    export work_units: i32;
+    export payload: str;
+}
+
+/// Output item emitted by a stream stage with its executing worker lane.
+export struct ProcessedItem {
+    export seq: i32;
+    export partition_key: str;
+    export work_units: i32;
+    export result: str;
+    export lane: i32;
+}
+
+/// Execution policy for `stage_run`.
+export struct StageConfig {
+    export parallel: bool;
+    export workers: i32;
+    export partitioned: bool;
+}
+
+/// Default sequential stage configuration preserving global input FIFO order.
+#[req("REQ-CL38-STREAM")]
+export fn ordered_config() -> StageConfig {
+    StageConfig { parallel: false, workers: 1, partitioned: false }
+}
+
+/// Parallel stage configuration preserving strict FIFO order within each `partition_key`.
+#[req("REQ-CL38-STREAM")]
+export fn partitioned_parallel_config(workers: i32) -> StageConfig {
+    StageConfig { parallel: true, workers: workers, partitioned: true }
+}
+
+/// Unpartitioned parallel configuration (rejected by `stage_run` per `CL-38`).
+#[req("REQ-CL38-STREAM")]
+export fn unpartitioned_parallel_config(workers: i32) -> StageConfig {
+    StageConfig { parallel: true, workers: workers, partitioned: false }
+}
+
+fn positive_work(w: i32) -> i32 {
+    if w <= 0 { 1 } else { w }
+}
+
+fn partition_lane(key: str, workers: i32) -> i32 {
+    let n = text::byte_len(key);
+    var h: i32 = 17;
+    var i: i32 = 0;
+    while i < n {
+        h = (h * 31 + text::byte_at(key, i)) % 1000003;
+        i += 1;
+    }
+    if h < 0 {
+        h = -h;
+    }
+    return h % workers;
+}
+
+/// Processes items with varying per-item work durations while preserving exact global FIFO input order.
+#[req("REQ-CL38-STREAM")]
+export fn stage_ordered(items: &Vec<StreamItem>) -> Vec<ProcessedItem> {
+    let n = items.len();
+    var remaining: Vec<i32> = Vec::<i32>::new();
+    var completed: Vec<bool> = Vec::<bool>::new();
+    var i: i32 = 0;
+    while i < n {
+        remaining.push(positive_work(items[i].work_units));
+        completed.push(false);
+        i += 1;
+    }
+
+    var out: Vec<ProcessedItem> = Vec::<ProcessedItem>::new();
+    var next_emit: i32 = 0;
+    while next_emit < n {
+        var idx: i32 = next_emit;
+        while idx < n {
+            if !completed[idx] {
+                let r = remaining[idx] - 1;
+                remaining[idx] = r;
+                if r <= 0 {
+                    completed[idx] = true;
+                }
+            }
+            idx += 1;
+        }
+        // Release contiguous completed prefix strictly in input arrival order.
+        while next_emit < n && completed[next_emit] {
+            let it = &items[next_emit];
+            let res_str = f"done:{it.payload}";
+            out.push(ProcessedItem {
+                seq: it.seq,
+                partition_key: it.partition_key,
+                work_units: it.work_units,
+                result: res_str,
+                lane: 0,
+            });
+            next_emit += 1;
+        }
+    }
+    return out;
+}
+
+/// Processes items across parallel worker lanes partitioned by `partition_key`.
+/// Rejects empty partition keys and guarantees zero intra-partition order inversion even when
+/// distinct partitions have widely varying work durations and finish out of global arrival order.
+#[req("REQ-CL38-STREAM")]
+export fn stage_partitioned(items: &Vec<StreamItem>, workers: i32) -> Result<Vec<ProcessedItem>, StreamError> {
+    if workers <= 0 {
+        return Err(StreamError {
+            kind: StreamErrorKind::InvalidConcurrency,
+            message: "worker count must be positive",
+        });
+    }
+    let n = items.len();
+    var i: i32 = 0;
+    while i < n {
+        if strings::is_empty(strings::trim(items[i].partition_key)) {
+            return Err(StreamError {
+                kind: StreamErrorKind::EmptyPartitionKey,
+                message: "partition_by key must not be empty",
+            });
+        }
+        i += 1;
+    }
+
+    // Collect distinct partition keys in first-seen order.
+    var keys: Vec<str> = Vec::<str>::new();
+    var part_of: Vec<i32> = Vec::<i32>::new();
+    i = 0;
+    while i < n {
+        let k = items[i].partition_key;
+        var found: i32 = -1;
+        var p: i32 = 0;
+        while p < keys.len() {
+            if keys[p] == k {
+                found = p;
+                break;
+            }
+            p += 1;
+        }
+        if found < 0 {
+            found = keys.len();
+            keys.push(k);
+        }
+        part_of.push(found);
+        i += 1;
+    }
+
+    let pcount = keys.len();
+    var active_idx: Vec<i32> = Vec::<i32>::new();
+    var active_rem: Vec<i32> = Vec::<i32>::new();
+    var emitted: Vec<bool> = Vec::<bool>::new();
+    var p: i32 = 0;
+    while p < pcount {
+        active_idx.push(-1);
+        active_rem.push(0);
+        p += 1;
+    }
+    i = 0;
+    while i < n {
+        emitted.push(false);
+        i += 1;
+    }
+
+    var out: Vec<ProcessedItem> = Vec::<ProcessedItem>::new();
+    while out.len() < n {
+        // Ensure every partition that still has pending items holds its earliest pending item active.
+        p = 0;
+        while p < pcount {
+            if active_idx[p] < 0 {
+                var idx: i32 = 0;
+                while idx < n {
+                    if !emitted[idx] && part_of[idx] == p {
+                        active_idx[p] = idx;
+                        active_rem[p] = positive_work(items[idx].work_units);
+                        break;
+                    }
+                    idx += 1;
+                }
+            }
+            p += 1;
+        }
+        // Advance all active partitions in parallel by one work tick.
+        p = 0;
+        while p < pcount {
+            let idx = active_idx[p];
+            if idx >= 0 {
+                let rem = active_rem[p] - 1;
+                active_rem[p] = rem;
+                if rem <= 0 {
+                    emitted[idx] = true;
+                    active_idx[p] = -1;
+                    let it = &items[idx];
+                    let res_str = f"done:{it.payload}";
+                    out.push(ProcessedItem {
+                        seq: it.seq,
+                        partition_key: it.partition_key,
+                        work_units: it.work_units,
+                        result: res_str,
+                        lane: partition_lane(it.partition_key, workers),
+                    });
+                }
+            }
+            p += 1;
+        }
+    }
+    return Ok(out);
+}
+
+/// Runs a stream stage according to `cfg`, statically rejecting unpartitioned parallel execution.
+#[req("REQ-CL38-STREAM")]
+export fn stage_run(items: &Vec<StreamItem>, cfg: &StageConfig) -> Result<Vec<ProcessedItem>, StreamError> {
+    if cfg.parallel && !cfg.partitioned {
+        return Err(StreamError {
+            kind: StreamErrorKind::UnpartitionedParallelRejected,
+            message: "unpartitioned parallel stream stage is rejected; specify partition_by",
+        });
+    }
+    if cfg.parallel {
+        return stage_partitioned(items, cfg.workers);
+    }
+    return Ok(stage_ordered(items));
+}
+
+/// Returns `true` iff emitted sequence numbers are strictly increasing globally.
+#[req("REQ-CL38-STREAM")]
+export fn verify_total_order(out: &Vec<ProcessedItem>) -> bool {
+    let n = out.len();
+    var i: i32 = 1;
+    while i < n {
+        if out[i].seq <= out[i - 1].seq {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Returns `true` iff emitted sequence numbers are strictly increasing within every partition key.
+#[req("REQ-CL38-STREAM")]
+export fn verify_partition_order(out: &Vec<ProcessedItem>) -> bool {
+    let n = out.len();
+    var i: i32 = 0;
+    while i < n {
+        var j: i32 = i + 1;
+        while j < n {
+            if out[j].partition_key == out[i].partition_key && out[j].seq <= out[i].seq {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    return true;
+}

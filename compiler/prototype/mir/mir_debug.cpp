@@ -1534,6 +1534,12 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
     // 편집기는 소스 목록(판 1)을 받은 클라이언트가 시작하는 go를 보낸 뒤, 프로그램 효과 전에 판마다 알리고 명령을 받는다.
     const auto start = [&] { code.replay_due(nullptr, [&](unsigned revision) { session->replayed(revision, nullptr); }); };
     if (code.replaying() && !editor) start();
+    if (options.debug_show_strings) {
+        audit << "audit:debug.show_strings reason="
+              << (options.debug_show_strings_reason.empty() ? "unspecified" : options.debug_show_strings_reason)
+              << '\n';
+        audit.flush();
+    }
     // 첫 go 전에 끝난 중단 기록의 터미널 재생은 배너 뒤의 프롬프트에서 끝난 자리를 대조하므로 거기서 갈라질 수 있다.
     bool launched = false;
     try {

@@ -1,0 +1,6 @@
+#![safety_class(A)]
+module low;
+
+export fn raw_reading() -> i32 {
+    7
+}

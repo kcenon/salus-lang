@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-21",
+  "status": "tested",
+  "scope": "prototype-hl7-boundary: default AE response for missing mandatory identifier/order fields (MSH-10, PID-3, ORC-2, OBR-4) across 3 engines and acceptance scenarios; generated conformance profiles tracked under CL-51",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "prototype-quality.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_stdlib_medical_modules.py",
+    "tests/acceptance/test_acceptance.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

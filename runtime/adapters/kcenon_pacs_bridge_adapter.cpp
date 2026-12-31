@@ -1653,6 +1653,7 @@ struct DimseServerSlot {
     std::string store_dir;
     bool has_store = false;
     bool tls_enabled = false;
+    bool require_ae_cert_match = false;
     int listen_fd = -1;
     int wake_pipe[2]{-1, -1};
     int32_t port = 0;
@@ -1867,6 +1868,60 @@ bool validate_raw_assoc_rq(std::span<const uint8_t> raw_pdu) noexcept {
     return pos == raw_pdu.size() && app_ctx_count == 1u;
 }
 
+#ifdef PACS_WITH_TLS
+bool peer_cert_matches_ae(SSL* ssl, std::string_view calling_ae) noexcept {
+    if (!ssl || calling_ae.empty()) return false;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    X509* cert = SSL_get1_peer_certificate(ssl);
+#else
+    X509* cert = SSL_get_peer_certificate(ssl);
+#endif
+    if (!cert) return false;
+    bool matched = false;
+    if (GENERAL_NAMES* sans = static_cast<GENERAL_NAMES*>(
+            X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr))) {
+        const int n = sk_GENERAL_NAME_num(sans);
+        for (int i = 0; i < n && !matched; ++i) {
+            const GENERAL_NAME* gn = sk_GENERAL_NAME_value(sans, i);
+            if (!gn) continue;
+            const ASN1_STRING* astr = nullptr;
+            if (gn->type == GEN_DNS) astr = gn->d.dNSName;
+            else if (gn->type == GEN_URI) astr = gn->d.uniformResourceIdentifier;
+            if (astr) {
+                const unsigned char* data = ASN1_STRING_get0_data(astr);
+                const int len = ASN1_STRING_length(astr);
+                if (data && len == static_cast<int>(calling_ae.size()) &&
+                    std::memchr(data, 0, static_cast<std::size_t>(len)) == nullptr &&
+                    std::memcmp(data, calling_ae.data(), calling_ae.size()) == 0) {
+                    matched = true;
+                }
+            }
+        }
+        GENERAL_NAMES_free(sans);
+    }
+    if (!matched) {
+        if (const X509_NAME* subj = X509_get_subject_name(cert)) {
+            int pos = -1;
+            while (!matched && (pos = X509_NAME_get_index_by_NID(subj, NID_commonName, pos)) >= 0) {
+                const X509_NAME_ENTRY* entry = X509_NAME_get_entry(subj, pos);
+                const ASN1_STRING* astr = entry ? X509_NAME_ENTRY_get_data(entry) : nullptr;
+                if (astr) {
+                    const unsigned char* data = ASN1_STRING_get0_data(astr);
+                    const int len = ASN1_STRING_length(astr);
+                    if (data && len == static_cast<int>(calling_ae.size()) &&
+                        std::memchr(data, 0, static_cast<std::size_t>(len)) == nullptr &&
+                        std::memcmp(data, calling_ae.data(), calling_ae.size()) == 0) {
+                        matched = true;
+                    }
+                }
+            }
+        }
+    }
+    X509_free(cert);
+    return matched;
+}
+#endif
+
 void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd) {
     using namespace kcenon::pacs::network;
     using namespace kcenon::pacs::encoding;
@@ -1937,6 +1992,23 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
         const auto bytes = pdu_encoder::encode_associate_rj(rj);
         (void)scp_write_all(tr, bytes.data(), bytes.size(), assoc_deadline);
         return;
+    }
+
+    if (srv->require_ae_cert_match) {
+#ifdef PACS_WITH_TLS
+        const bool ok_ae = tr.ssl && peer_cert_matches_ae(tr.ssl, rq.calling_ae_title);
+#else
+        const bool ok_ae = false;
+#endif
+        if (!ok_ae) {
+            const associate_rj rj{
+                reject_result::rejected_permanent,
+                static_cast<uint8_t>(reject_source::service_user),
+                static_cast<uint8_t>(reject_reason_user::calling_ae_not_recognized)};
+            const auto bytes = pdu_encoder::encode_associate_rj(rj);
+            (void)scp_write_all(tr, bytes.data(), bytes.size(), assoc_deadline);
+            return;
+        }
     }
 
     struct AcceptedPc {
@@ -2361,7 +2433,8 @@ void scp_accept_loop(std::shared_ptr<DimseServerSlot> srv) {
 }
 
 int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t port, const char* store_dir,
-                         bool use_tls, const char* cert_pem, const char* key_pem, const char* ca_pem) {
+                         bool use_tls, bool require_ae_cert_match,
+                         const char* cert_pem, const char* key_pem, const char* ca_pem) {
     if (g_pacs_server_registry_destroyed.load(std::memory_order_acquire)) {
         return SALUS_PACS_ERR_IO;
     }
@@ -2376,6 +2449,9 @@ int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t po
         if (std::strlen(store_dir) >= 1024u || ::stat(store_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
             return SALUS_PACS_ERR_INVALID;
         }
+    }
+    if (require_ae_cert_match && (!use_tls || !ca_pem || !*ca_pem)) {
+        return SALUS_PACS_ERR_INVALID;
     }
     if (use_tls) {
 #ifndef PACS_WITH_TLS
@@ -2392,6 +2468,7 @@ int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t po
         if (has_store) srv->store_dir = store_dir;
         srv->has_store = has_store;
         srv->tls_enabled = use_tls;
+        srv->require_ae_cert_match = require_ae_cert_match;
 
 #ifdef PACS_WITH_TLS
         if (use_tls) {
@@ -3763,31 +3840,42 @@ int32_t salus_rt_bridge_hl7_orm_hex_to_mwl(const char* hl7_orm_hex, int32_t dst_
 }
 
 int32_t salus_rt_dimse_echo_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port) {
-    return start_scp_common(bind_host, ae_title, port, "", false, nullptr, nullptr, nullptr);
+    return start_scp_common(bind_host, ae_title, port, "", false, false, nullptr, nullptr, nullptr);
 }
 
 int32_t salus_rt_dimse_echo_scp_start(const char* ae_title, int32_t port) {
-    return start_scp_common("127.0.0.1", ae_title, port, "", false, nullptr, nullptr, nullptr);
+    return start_scp_common("127.0.0.1", ae_title, port, "", false, false, nullptr, nullptr, nullptr);
 }
 
 int32_t salus_rt_dimse_store_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port,
                                             const char* store_dir) {
-    return start_scp_common(bind_host, ae_title, port, store_dir, false, nullptr, nullptr, nullptr);
+    return start_scp_common(bind_host, ae_title, port, store_dir, false, false, nullptr, nullptr, nullptr);
 }
 
 int32_t salus_rt_dimse_store_scp_start(const char* ae_title, int32_t port, const char* store_dir) {
-    return start_scp_common("127.0.0.1", ae_title, port, store_dir, false, nullptr, nullptr, nullptr);
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, false, false, nullptr, nullptr, nullptr);
 }
 
 int32_t salus_rt_dimse_store_scp_start_tls_bind(const char* bind_host, const char* ae_title, int32_t port,
                                                 const char* store_dir,
                                                 const char* cert_pem, const char* key_pem, const char* ca_pem) {
-    return start_scp_common(bind_host, ae_title, port, store_dir, true, cert_pem, key_pem, ca_pem);
+    return start_scp_common(bind_host, ae_title, port, store_dir, true, false, cert_pem, key_pem, ca_pem);
 }
 
 int32_t salus_rt_dimse_store_scp_start_tls(const char* ae_title, int32_t port, const char* store_dir,
                                            const char* cert_pem, const char* key_pem, const char* ca_pem) {
-    return start_scp_common("127.0.0.1", ae_title, port, store_dir, true, cert_pem, key_pem, ca_pem);
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, true, false, cert_pem, key_pem, ca_pem);
+}
+
+int32_t salus_rt_dimse_store_scp_start_mtls_ae_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                                    const char* store_dir,
+                                                    const char* cert_pem, const char* key_pem, const char* ca_pem) {
+    return start_scp_common(bind_host, ae_title, port, store_dir, true, true, cert_pem, key_pem, ca_pem);
+}
+
+int32_t salus_rt_dimse_store_scp_start_mtls_ae(const char* ae_title, int32_t port, const char* store_dir,
+                                               const char* cert_pem, const char* key_pem, const char* ca_pem) {
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, true, true, cert_pem, key_pem, ca_pem);
 }
 
 int32_t salus_rt_dimse_scp_port(int32_t server_handle) {

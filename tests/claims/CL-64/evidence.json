@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-64",
+  "status": "tested",
+  "scope": "prototype-sbom-cli: salus sbom CycloneDX 1.5 and SPDX 2.3 emit Salus packages, linked C/C++ SOUP, compiler/runtime components, and support_status/eol_date metadata while excluding unlinked optional components",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_cli_sbom_provenance.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

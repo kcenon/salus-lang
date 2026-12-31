@@ -1,0 +1,25 @@
+module decl.ui.dicom_typed_tag_reject;
+
+import salus.dicom;
+
+fn bad_phi_tag_as_public(ds: &dicom::DicomDataset) {
+    let _ = ds.get_typed_str(dicom::typed_patient_name()); // expect-error: E_TYPE
+}
+
+fn bad_u16_tag_as_public_str(ds: &dicom::DicomDataset) {
+    let _ = ds.get_typed_str(dicom::typed_rows()); // expect-error: E_TYPE
+}
+
+fn bad_public_tag_as_u16(ds: &dicom::DicomDataset) {
+    let _ = ds.get_typed_u16(dicom::typed_modality()); // expect-error: E_TYPE
+}
+
+fn bad_patient_id_tag_as_phi_str(ds: &dicom::DicomDataset) {
+    let _ = ds.get_typed_phi(dicom::typed_patient_id()); // expect-error: E_TYPE
+}
+
+fn bad_print_phi_attr(v: Phi<str>) {
+    io::println(v); // expect-error: E_PHI
+}
+
+fn main() {}

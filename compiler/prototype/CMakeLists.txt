@@ -159,6 +159,7 @@ salus_add_compiler_layer(salus_runtime_support_obj
 
 salus_add_compiler_layer(salus_cli_obj
   cli/cli_recording.cpp
+  cli/cli_dap.cpp
   cli/cli_test.cpp
   cli/cli_trace.cpp
   cli/cli_impact.cpp

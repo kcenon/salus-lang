@@ -1,0 +1,9 @@
+#![safety_class(C)]
+module cl13_reject_class_c_heap_alloc;
+// claim: CL-13
+// rule: Class C 안전 등급 프로파일에서는 #[init] 밖의 동적 힙 할당(Vec::new)을 컴파일 타임에 E_PROFILE로 거부해야 한다. Class C 프로파일 정적 할당 차단을 누락하는 결함을 가려낸다
+
+fn main() {
+    var xs = Vec::<i32>::new(); // reject: E_PROFILE
+    xs.push(1);
+}

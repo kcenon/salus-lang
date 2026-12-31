@@ -2221,6 +2221,16 @@ async fn main() {
                     self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (b"winner", 0o640))
         self.assertEqual([p.name for p in root.glob(".salus-rec-*")], [])
 
+    def test_cl46_show_strings_audit_and_cl65_dap_loopback_gate(self):
+        self.write('module dbg_audit;\nfn main() {\n    let s: str = "PLAIN46";\n    let p: Phi<str> = Phi::new("PHI46");\n    io::println(s);\n    let _ = &p;\n}\n')
+        res = invoke("debug", "--show-strings", "--show-strings-reason", "TICKET-46", self.source, stdin="c\n")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("audit:debug.show_strings reason=TICKET-46\n", res.stderr)
+        self.assertNotIn("PHI46", res.stderr)
+        self.assertEqual(invoke("debug", "--show-strings", "--show-strings-reason", "   ", self.source).returncode, 2)
+        self.assertEqual(invoke("dap", "--listen", "0.0.0.0:0", "--session-token", "12345678").returncode, 2)
+        self.assertEqual(invoke("dap", "--stdio", "--production-endpoints", "https://prod.pacs").returncode, 2)
+
 
 if __name__ == "__main__":
     run_cli_unittest(globals())

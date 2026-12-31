@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-55",
+  "status": "tested",
+  "scope": "salus-clinical-ops: salus.clinical.ops enforces operator authentication, role membership, idle session expiration, browser CSRF/Origin checks, audit-first fail-closed blocking of detail delivery and patient-link decisions with PHI-free errors, and product-enabled emergency break-glass role/reason/TTL/pending-audit/High-alert controls",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_stdlib_medical_modules.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

@@ -2,9 +2,11 @@
 from pathlib import Path
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -334,6 +336,273 @@ fn main() {
                     os.close(err_r)
                 _, status = os.waitpid(pid, 0)
                 self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+
+    def test_cl46_debug_show_strings_audit_and_reason_validation(self) -> None:
+        src_text = (
+            "module cl46_audit;\n"
+            "fn main() {\n"
+            '    let plain: str = "ALLOW-PLAIN";\n'
+            '    let phi: Phi<str> = Phi::new("SECRET-PHI-46");\n'
+            '    let pid: PatientId = PatientId::new("MRN-SECRET-46");\n'
+            "    io::println(plain);\n"
+            "    let _ = pid.is_empty();\n"
+            "    let _ = &phi;\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="salus-cl46-") as td:
+            src = Path(td) / "cl46.sal"
+            src.write_text(src_text, encoding="utf-8")
+
+            r_default = subprocess.run(
+                [str(BINARY), "debug", "--show-strings", str(src)],
+                input="b 6\nc\nlocals\nc\n", capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(r_default.returncode, 0, r_default.stderr)
+            self.assertIn("audit:debug.show_strings reason=unspecified\n", r_default.stderr)
+            self.assertIn('plain: str = "ALLOW-PLAIN"', r_default.stderr)
+            self.assertIn("phi: Phi<str> = <masked>", r_default.stderr)
+            self.assertIn("pid: PatientId = <masked>", r_default.stderr)
+            self.assertNotIn("SECRET-PHI-46", r_default.stderr)
+            self.assertNotIn("MRN-SECRET-46", r_default.stderr)
+
+            for flag_args, expected_reason in (
+                (["--show-strings", "--show-strings-reason", "INC-4601"], "INC-4601"),
+                (["--show-strings", "--show-strings-reason=INC-4602"], "INC-4602"),
+            ):
+                r_reason = subprocess.run(
+                    [str(BINARY), "debug", *flag_args, str(src)],
+                    input="c\n", capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(r_reason.returncode, 0, r_reason.stderr)
+                self.assertIn(f"audit:debug.show_strings reason={expected_reason}\n", r_reason.stderr)
+
+            for bad_args in (
+                ["--show-strings", "--show-strings-reason", ""],
+                ["--show-strings", "--show-strings-reason", "   \t  "],
+                ["--show-strings", "--show-strings-reason", "line1\nline2"],
+                ["--show-strings-reason", "NO-OPT"],
+            ):
+                r_bad = subprocess.run(
+                    [str(BINARY), "debug", *bad_args, str(src)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(r_bad.returncode, 2, bad_args)
+
+    def test_cl47_record_pseudonymize_phi_encryption_luhn_and_replay(self) -> None:
+        def luhn_ok(digits: str) -> bool:
+            total = 0
+            dbl = False
+            for ch in reversed(digits):
+                d = ord(ch) - 48
+                if dbl:
+                    d *= 2
+                    if d > 9:
+                        d -= 9
+                total += d
+                dbl = not dbl
+            return total % 10 == 0
+
+        src_text = (
+            "module cl47_pseudo;\n"
+            "fn main() {\n"
+            "    let line = io::read_line();\n"
+            "    io::println(line);\n"
+            "}\n"
+        )
+        raw_input = "MRN 79927398713 Kim^Alex AB-12345 x\n"
+        self.assertTrue(luhn_ok("79927398713"))
+        with tempfile.TemporaryDirectory(prefix="salus-cl47-") as td:
+            root = Path(td)
+            src = root / "cl47.sal"
+            src.write_text(src_text, encoding="utf-8")
+            infile = root / "in.txt"
+            infile.write_text(raw_input, encoding="utf-8")
+            rec = root / "session.salrec"
+            state_ok = root / "state_ok"
+            state_bad = root / "state_bad"
+            state_ok.mkdir()
+            state_bad.mkdir()
+            env_ok = {**os.environ, "XDG_STATE_HOME": str(state_ok)}
+            env_bad = {**os.environ, "XDG_STATE_HOME": str(state_bad)}
+
+            bad_flag = subprocess.run(
+                [str(BINARY), "run", "--pseudonymize-phi", str(src)],
+                capture_output=True, text=True, env=env_ok, timeout=15,
+            )
+            self.assertEqual(bad_flag.returncode, 2)
+
+            rec_run = subprocess.run(
+                [str(BINARY), "run", "--record", str(rec), "--embed-input", "--pseudonymize-phi",
+                 "--input", str(infile), str(src)],
+                capture_output=True, text=True, env=env_ok, timeout=15,
+            )
+            self.assertEqual(rec_run.returncode, 0, rec_run.stderr)
+            pseudo_line = rec_run.stdout.splitlines()[0]
+            self.assertEqual(len(pseudo_line), len(raw_input.strip()))
+            self.assertNotEqual(pseudo_line, raw_input.strip())
+            parts = pseudo_line.split(" ")
+            self.assertEqual(len(parts), 5)
+            self.assertEqual(parts[4], "x")
+            # Format & character class preservation + Luhn Mod-10 check digit preservation
+            self.assertTrue(parts[0].isupper() and len(parts[0]) == 3)
+            self.assertTrue(parts[1].isdigit() and len(parts[1]) == 11 and parts[1] != "79927398713")
+            self.assertTrue(luhn_ok(parts[1]), f"pseudonym lost Luhn validity: {parts[1]}")
+            self.assertIn("^", parts[2])
+            fam, giv = parts[2].split("^")
+            self.assertTrue(fam[0].isupper() and fam[1:].islower() and len(fam) == 3 and fam != "Kim")
+            self.assertTrue(giv[0].isupper() and giv[1:].islower() and len(giv) == 4 and giv != "Alex")
+            pfx, num = parts[3].split("-")
+            self.assertTrue(pfx.isupper() and len(pfx) == 2 and num.isdigit() and len(num) == 5)
+
+            # Encrypted .salrec bytes contain neither raw PHI nor pseudonym plaintext.
+            raw_rec_bytes = rec.read_bytes()
+            for token in (b"79927398713", b"Kim", b"Alex", b"12345", pseudo_line.encode("utf-8")):
+                self.assertNotIn(token, raw_rec_bytes)
+
+            # Replay with valid key succeeds deterministically; wrong key fails.
+            rep_ok = subprocess.run(
+                [str(BINARY), "replay", str(rec)],
+                capture_output=True, text=True, env=env_ok, timeout=15,
+            )
+            self.assertEqual((rep_ok.returncode, rep_ok.stdout), (0, rec_run.stdout), rep_ok.stderr)
+            rep_bad = subprocess.run(
+                [str(BINARY), "replay", str(rec)],
+                capture_output=True, text=True, env=env_bad, timeout=15,
+            )
+            self.assertEqual(rep_bad.returncode, 2)
+
+    def test_cl65_dap_loopback_session_token_and_production_endpoint_gate(self) -> None:
+        def dap_frame(obj: dict) -> bytes:
+            body = json.dumps(obj).encode("utf-8")
+            return f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
+
+        def read_dap_frames(data: bytes) -> list[dict]:
+            out = []
+            idx = 0
+            while idx < len(data):
+                sep = data.find(b"\r\n\r\n", idx)
+                if sep < 0:
+                    break
+                hdr = data[idx:sep].decode("ascii")
+                length = int(hdr.split(":", 1)[1].strip())
+                body_start = sep + 4
+                out.append(json.loads(data[body_start:body_start + length].decode("utf-8")))
+                idx = body_start + length
+            return out
+
+        # 1. Help and argument validation
+        h = subprocess.run([str(BINARY), "dap", "--help"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(h.returncode, 0)
+        self.assertIn("--session-token", h.stdout)
+        for bad_args in (
+            ["dap", "--unknown"],
+            ["dap", "--stdio", "--listen", "127.0.0.1:0", "--session-token", "tok12345678"],
+            ["dap", "--listen", "0.0.0.0:0", "--session-token", "tok12345678"],
+            ["dap", "--listen", "192.0.2.5:4711", "--session-token", "tok12345678"],
+            ["dap", "--listen", "badhostport", "--session-token", "tok12345678"],
+            ["dap", "--listen", "127.0.0.1:0"],
+            ["dap", "--listen", "127.0.0.1:0", "--session-token", "short"],
+            ["dap", "--stdio", "--production-endpoints", "https://pacs.prod.hospital"],
+        ):
+            r = subprocess.run([str(BINARY), *bad_args], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 2, f"expected 2 for {bad_args}, got {r.returncode}: {r.stderr}")
+
+        # Env-var production endpoint without --confirm-production must also be rejected.
+        env_prod = {**os.environ, "SALUS_PRODUCTION_ENDPOINTS": "https://fhir.prod.hospital"}
+        r_env = subprocess.run([str(BINARY), "dap", "--stdio"], capture_output=True, text=True, env=env_prod, timeout=10)
+        self.assertEqual(r_env.returncode, 2)
+
+        # 2. Stdio session with explicit --confirm-production
+        stdio_req = b"".join([
+            dap_frame({"seq": 1, "type": "request", "command": "initialize", "arguments": {}}),
+            dap_frame({"seq": 2, "type": "request", "command": "launch", "arguments": {}}),
+            dap_frame({"seq": 3, "type": "request", "command": "configurationDone"}),
+            dap_frame({"seq": 4, "type": "request", "command": "threads"}),
+            dap_frame({"seq": 5, "type": "request", "command": "stackTrace"}),
+            dap_frame({"seq": 6, "type": "request", "command": "unknownCmd"}),
+            dap_frame({"seq": 7, "type": "request", "command": "disconnect"}),
+        ])
+        r_stdio = subprocess.run(
+            [str(BINARY), "dap", "--stdio", "--production-endpoints", "https://pacs.prod.hospital",
+             "--confirm-production", "app.sal"],
+            input=stdio_req, capture_output=True, timeout=10,
+        )
+        self.assertEqual(r_stdio.returncode, 0, r_stdio.stderr)
+        frames = read_dap_frames(r_stdio.stdout)
+        cmds = [(f.get("type"), f.get("command") or f.get("event"), f.get("success")) for f in frames]
+        self.assertIn(("response", "initialize", True), cmds)
+        self.assertIn(("event", "initialized", None), cmds)
+        self.assertIn(("response", "threads", True), cmds)
+        self.assertIn(("response", "stackTrace", True), cmds)
+        self.assertIn(("response", "unknownCmd", False), cmds)
+        self.assertIn(("event", "terminated", None), cmds)
+
+        # 3. Loopback TCP --listen with constant-time session token verification
+        def run_tcp_session(payload: bytes) -> list[dict]:
+            with tempfile.TemporaryDirectory(prefix="salus-dap-tcp-") as td:
+                pf = Path(td) / "port.txt"
+                proc = subprocess.Popen(
+                    [str(BINARY), "dap", "--listen", "127.0.0.1:0", "--session-token", "salus-secret-token-99",
+                     "--once", "--port-file", str(pf)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                try:
+                    deadline = time.time() + 5.0
+                    while not pf.exists() or not pf.read_text(encoding="utf-8").strip():
+                        if time.time() > deadline:
+                            self.fail("dap --listen did not write port file")
+                        time.sleep(0.02)
+                    port = int(pf.read_text(encoding="utf-8").strip())
+                    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as s:
+                        try:
+                            s.sendall(payload)
+                            s.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+                        chunks = []
+                        while True:
+                            try:
+                                c = s.recv(4096)
+                            except ConnectionResetError:
+                                break
+                            if not c:
+                                break
+                            chunks.append(c)
+                    proc.communicate(timeout=5)
+                    self.assertEqual(proc.returncode, 0)
+                    return read_dap_frames(b"".join(chunks))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate(timeout=5)
+
+        # Wrong token rejected
+        bad_tok = run_tcp_session(dap_frame({
+            "seq": 1, "type": "request", "command": "initialize",
+            "arguments": {"salusSessionToken": "wrong-token-00000000"},
+        }))
+        self.assertEqual(len(bad_tok), 1)
+        self.assertFalse(bad_tok[0]["success"])
+        self.assertIn("unauthorized", bad_tok[0]["message"])
+
+        # Unauthenticated command before initialize rejected
+        unauth = run_tcp_session(dap_frame({"seq": 1, "type": "request", "command": "threads"}))
+        self.assertEqual(len(unauth), 1)
+        self.assertFalse(unauth[0]["success"])
+
+        # Valid token succeeds
+        ok_tcp = run_tcp_session(b"".join([
+            dap_frame({"seq": 1, "type": "request", "command": "initialize",
+                       "arguments": {"salusSessionToken": "salus-secret-token-99"}}),
+            dap_frame({"seq": 2, "type": "request", "command": "threads"}),
+            dap_frame({"seq": 3, "type": "request", "command": "disconnect"}),
+        ]))
+        self.assertTrue(any(f.get("command") == "initialize" and f.get("success") for f in ok_tcp))
+        self.assertTrue(any(f.get("command") == "threads" and f.get("success") for f in ok_tcp))
+        self.assertTrue(any(f.get("event") == "terminated" for f in ok_tcp))
+
+        # Oversized/malformed header closes cleanly
+        self.assertEqual(run_tcp_session(b"Content-Length: 99999999\r\n\r\n"), [])
 
 
 if __name__ == "__main__":

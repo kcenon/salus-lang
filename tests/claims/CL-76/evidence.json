@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-76",
+  "status": "tested",
+  "scope": "prototype-task-supervise-order: task::supervise notifies the synchronous failure handler before running the panicking task's ~T() unwind destructors across AST, MIR, and Native (--release), with zero notifications on normal completion",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-76",
+    "tests/prototype/test_supervisor_and_dev.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

@@ -1,0 +1,23 @@
+module cl37_accept_rational_and_affine;
+// claim: CL-37
+// rule: 단위 환산은 컴파일 타임 유리수 계수를 쓰고, 아핀 온도 환산은 곱셈과 덧셈을 따로 반올림해 FMA 축약과 다른 경계값에서도 독립 유리수 기대값과 일치해야 한다. 단위 환산 계수 오차나 FMA 축약 허용 결함을 가려낸다
+// release
+// out: true
+// out: true
+// out: true
+
+fn main() {
+    // 100.0[degF] -> K: (100.0 + 459.67) * (5/9) or exact affine (c*x + d) without FMA contraction
+    // 37.0[Cel] -> K: offset-only addition (37.0 + 273.15 == 310.15)
+    let body_k: f64[K] = 37.0[Cel] as f64[K];
+    let exact_body = body_k == 310.15[K];
+    // 1.5[g] -> mg: exact rational factor 1000.0
+    let dose_mg: f64[mg] = 1.5[g] as f64[mg];
+    let exact_dose = dose_mg == 1500.0[mg];
+    // 0.0[degF] -> Cel: separate mul/add rounds identically across AST, MIR, Native Debug, and Native Release (-ffp-contract=off)
+    let freeze_c: f64[Cel] = 32.0[[degF]] as f64[Cel];
+    let exact_freeze = freeze_c == 0.0[Cel];
+    io::println(exact_body);
+    io::println(exact_dose);
+    io::println(exact_freeze);
+}

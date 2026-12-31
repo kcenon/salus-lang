@@ -195,6 +195,49 @@ class StdlibCoreModulesTests(unittest.TestCase):
         )
         self.assert_three_engines(src, expected)
 
+    def test_clinical_stream_ordered_and_partitioned_three_engines(self) -> None:
+        src = (
+            "module demo.test_clinical_stream;\n"
+            "import salus.clinical.stream;\n"
+            "fn main() {\n"
+            "    var items: Vec<stream::StreamItem> = Vec::<stream::StreamItem>::new();\n"
+            "    items.push(stream::StreamItem { seq: 1, partition_key: \"P1\", work_units: 5, payload: \"p1-a\" });\n"
+            "    items.push(stream::StreamItem { seq: 2, partition_key: \"P2\", work_units: 1, payload: \"p2-a\" });\n"
+            "    items.push(stream::StreamItem { seq: 3, partition_key: \"P1\", work_units: 1, payload: \"p1-b\" });\n"
+            "    items.push(stream::StreamItem { seq: 4, partition_key: \"P2\", work_units: 1, payload: \"p2-b\" });\n"
+            "    items.push(stream::StreamItem { seq: 5, partition_key: \"P1\", work_units: 2, payload: \"p1-c\" });\n"
+            "    // Default ordered stage preserves global FIFO order despite varying work times.\n"
+            "    let ordered = stream::stage_ordered(&items);\n"
+            "    io::println(ordered.len());\n"
+            "    io::println(stream::verify_total_order(&ordered));\n"
+            "    io::println(ordered[0].result);\n"
+            "    io::println(ordered[4].result);\n"
+            "    // Unpartitioned parallel stage must be rejected.\n"
+            "    let bad_cfg = stream::unpartitioned_parallel_config(4);\n"
+            "    io::println(stream::stage_run(&items, &bad_cfg).is_err());\n"
+            "    // Partitioned parallel stage allows cross-patient concurrency while keeping strict per-patient order.\n"
+            "    let par_cfg = stream::partitioned_parallel_config(4);\n"
+            "    match stream::stage_run(&items, &par_cfg) {\n"
+            "        Ok(out) => {\n"
+            "            io::println(out.len());\n"
+            "            io::println(stream::verify_partition_order(&out));\n"
+            "            // P2 completes faster than P1's first 5-tick item, proving parallel progress across partitions.\n"
+            "            io::println(out[0].partition_key);\n"
+            "            io::println(out[0].seq);\n"
+            "            io::println(out[1].partition_key);\n"
+            "            io::println(out[1].seq);\n"
+            "        },\n"
+            "        Err(_) => io::println(\"ERR\"),\n"
+            "    }\n"
+            "    // Empty partition key is rejected.\n"
+            "    var bad_items: Vec<stream::StreamItem> = Vec::<stream::StreamItem>::new();\n"
+            "    bad_items.push(stream::StreamItem { seq: 1, partition_key: \"  \", work_units: 1, payload: \"x\" });\n"
+            "    io::println(stream::stage_partitioned(&bad_items, 2).is_err());\n"
+            "}\n"
+        )
+        expected = "5\ntrue\ndone:p1-a\ndone:p1-c\ntrue\n5\ntrue\nP2\n2\nP2\n4\ntrue\n"
+        self.assert_three_engines(src, expected)
+
 
 if __name__ == "__main__":
     unittest.main()

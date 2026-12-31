@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-48",
+  "status": "tested",
+  "scope": "prototype-p1b-deterministic-replay: .salrec replay reproduces recorded dispatch/clock/input/outcome without re-executing live effects and halts cleanly at recorded end boundaries; P6 precision-mode time-travel rewind remains out of scope",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_cli_record_interrupted.py",
+    "tests/prototype/test_cli_record_resume.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

@@ -1,0 +1,281 @@
+#![safety_class(B)]
+module salus.clinical.ops;
+
+import salus.audit;
+import salus.clinical.alert;
+import salus.log as slog;
+import salus.strings;
+import salus.workflow;
+
+/// Operational health state of the clinical gateway (`CL-55`).
+export enum OperationalHealth {
+    Healthy,
+    DegradedQuarantineOnly,
+    Halted,
+}
+
+/// Operator session metadata verified on every detail delivery or patient-link action (`CL-55`).
+export struct OperatorSession {
+    export authenticated: bool;
+    export actor: str;
+    export role: str;
+    export last_active_ms: i64;
+    export csrf_token: str;
+}
+
+/// Product-configured operational and emergency policy (`CL-55`).
+export struct OpsPolicy {
+    export idle_timeout_ms: i64;
+    export allowed_origin: str;
+    export emergency_enabled: bool;
+    export max_emergency_ttl_ms: i64;
+}
+
+/// Strictly PHI-free operational rejection returned on session, CSRF, role, or audit failures (`CL-55`).
+export struct OpsError {
+    export http_status: i32;
+    export code: str;
+    export message: str;
+}
+
+/// Result of an authorized emergency break-glass decision during an audit outage (`CL-55`).
+export struct EmergencyOutcome {
+    export updated_job: workflow::GatewayJob;
+    export expires_ms: i64;
+    export alert_id: str;
+}
+
+fn is_normal_ops_role(role: str) -> bool {
+    role == "radiology_ops" || role == "clinician" || role == "admin"
+}
+
+fn is_emergency_role(role: str) -> bool {
+    role == "emergency_clinician" || role == "break_glass_admin"
+}
+
+/// Validates authentication, role membership, and idle expiration without leaking PHI (`CL-55`).
+#[req("REQ-CL55-OPS")]
+export fn check_operator_session(
+    sess: &OperatorSession,
+    policy: &OpsPolicy,
+    now_ms: i64,
+    require_emergency_role: bool,
+) -> Result<bool, OpsError> {
+    if !sess.authenticated || strings::is_empty(strings::trim(sess.actor)) {
+        return Err(OpsError { http_status: 401, code: "E_UNAUTHENTICATED", message: "operator session required" });
+    }
+    if policy.idle_timeout_ms <= 0 || now_ms - sess.last_active_ms >= policy.idle_timeout_ms {
+        return Err(OpsError { http_status: 401, code: "E_SESSION_EXPIRED", message: "operator session expired" });
+    }
+    if require_emergency_role {
+        if !is_emergency_role(sess.role) {
+            return Err(OpsError { http_status: 403, code: "E_ROLE_EMERGENCY", message: "separate emergency role required" });
+        }
+    } else if !is_normal_ops_role(sess.role) {
+        return Err(OpsError { http_status: 403, code: "E_ROLE_FORBIDDEN", message: "operator role not authorized" });
+    }
+    return Ok(true);
+}
+
+/// Enforces browser CSRF token equality and strict Origin allowlist match (`CL-55`).
+#[req("REQ-CL55-OPS")]
+export fn verify_csrf_and_origin(
+    sess: &OperatorSession,
+    policy: &OpsPolicy,
+    request_origin: str,
+    request_csrf: str,
+) -> Result<bool, OpsError> {
+    if strings::is_empty(policy.allowed_origin) || request_origin != policy.allowed_origin {
+        return Err(OpsError { http_status: 403, code: "E_ORIGIN_MISMATCH", message: "disallowed browser origin" });
+    }
+    if strings::is_empty(sess.csrf_token) || request_csrf != sess.csrf_token {
+        return Err(OpsError { http_status: 403, code: "E_CSRF_INVALID", message: "missing or invalid CSRF token" });
+    }
+    return Ok(true);
+}
+
+/// Delivers protected patient detail only after session, CSRF/Origin, and durable audit succeed (`CL-55`, `CL-10`).
+/// On audit outage, blocks delivery, records a technical alert, and returns a PHI-free error.
+#[req("REQ-CL55-OPS")]
+export fn deliver_patient_detail(
+    sess: &OperatorSession,
+    policy: &OpsPolicy,
+    request_origin: str,
+    request_csrf: str,
+    audit_log: &mut audit::AuditLog,
+    audit_available: bool,
+    hub: &mut alert::AlertHub,
+    surrogate_study_key: str,
+    detail: &Phi<str>,
+    now_ms: i64,
+) -> Result<str, OpsError> {
+    match check_operator_session(sess, policy, now_ms, false) {
+        Err(e) => return Err(e),
+        Ok(_) => {},
+    }
+    match verify_csrf_and_origin(sess, policy, request_origin, request_csrf) {
+        Err(e) => return Err(e),
+        Ok(_) => {},
+    }
+    if !audit_available {
+        let _ = alert::raise_alert(
+            hub,
+            f"audit-outage:{surrogate_study_key}",
+            surrogate_study_key,
+            "audit-outage",
+            "detail_blocked",
+            alert::AlertPriority::High,
+            "audit unavailable: normal detail view blocked",
+            60000,
+            now_ms,
+        );
+        let _m = slog::counter_inc("ops_detail_blocked_audit_outage", 1);
+        return Err(OpsError { http_status: 503, code: "E_AUDIT_UNAVAILABLE", message: "audit sink unavailable; access blocked" });
+    }
+    match audit_log.append(sess.actor, "detail.view", surrogate_study_key, now_ms) {
+        Err(_) => {
+            let _ = alert::raise_alert(
+                hub,
+                f"audit-write-fail:{surrogate_study_key}",
+                surrogate_study_key,
+                "audit-outage",
+                "audit_append_failed",
+                alert::AlertPriority::High,
+                "audit write failed: normal detail view blocked",
+                60000,
+                now_ms,
+            );
+            let _m = slog::counter_inc("ops_detail_blocked_audit_write", 1);
+            return Err(OpsError { http_status: 503, code: "E_AUDIT_FAILED", message: "audit write failed; access blocked" });
+        },
+        Ok(_) => {},
+    }
+    let _m = slog::counter_inc("ops_detail_delivered", 1);
+    return Ok(detail.clone().reveal("ops.authorized_detail_view"));
+}
+
+/// Executes an authorized normal-path patient-link decision, blocking fail-closed when audit fails (`CL-55`, `CL-10`, `CL-28`).
+#[req("REQ-CL55-OPS")]
+export fn apply_authorized_decision(
+    sess: &OperatorSession,
+    policy: &OpsPolicy,
+    request_origin: str,
+    request_csrf: str,
+    audit_log: &mut audit::AuditLog,
+    audit_available: bool,
+    hub: &mut alert::AlertHub,
+    job: workflow::GatewayJob,
+    decision_id: str,
+    target_patient: PatientId,
+    next_state: workflow::GatewayState,
+    now_ms: i64,
+) -> Result<workflow::GatewayJob, OpsError> {
+    match check_operator_session(sess, policy, now_ms, false) {
+        Err(e) => return Err(e),
+        Ok(_) => {},
+    }
+    match verify_csrf_and_origin(sess, policy, request_origin, request_csrf) {
+        Err(e) => return Err(e),
+        Ok(_) => {},
+    }
+    if !audit_available {
+        let _ = alert::raise_alert(
+            hub,
+            f"audit-outage:{job.study_uid}",
+            job.study_uid,
+            "audit-outage",
+            "decision_blocked",
+            alert::AlertPriority::High,
+            "audit unavailable: patient-link decision blocked",
+            60000,
+            now_ms,
+        );
+        return Err(OpsError { http_status: 503, code: "E_AUDIT_UNAVAILABLE", message: "audit sink unavailable; decision blocked" });
+    }
+    let dref = match audit::decide(
+        audit_log, sess.actor, decision_id, job.job_id, job.job_version, target_patient, job.order_version, now_ms
+    ) {
+        Ok(r) => r,
+        Err(_) => return Err(OpsError { http_status: 503, code: "E_AUDIT_FAILED", message: "decision audit failed" }),
+    };
+    match audit::apply_decision(job, dref, next_state) {
+        Ok(updated) => Ok(updated),
+        Err(_) => Err(OpsError { http_status: 409, code: "E_TRANSITION_REJECTED", message: "invalid gateway state transition" }),
+    }
+}
+
+/// Executes a product-enabled emergency break-glass decision during an audit outage with separate role,
+/// non-empty reason, bounded TTL, pending decision audit, and High-priority alert (`CL-55`, `HZ-P0-15`).
+#[req("REQ-CL55-OPS")]
+export fn apply_emergency_break_glass(
+    sess: &OperatorSession,
+    policy: &OpsPolicy,
+    request_origin: str,
+    request_csrf: str,
+    hub: &mut alert::AlertHub,
+    job: workflow::GatewayJob,
+    decision_id: str,
+    target_patient: PatientId,
+    next_state: workflow::GatewayState,
+    reason: str,
+    requested_ttl_ms: i64,
+    now_ms: i64,
+) -> Result<EmergencyOutcome, OpsError> {
+    if !policy.emergency_enabled {
+        return Err(OpsError { http_status: 403, code: "E_EMERGENCY_DISABLED", message: "emergency path disabled by product policy" });
+    }
+    match check_operator_session(sess, policy, now_ms, true) {
+        Err(e) => return Err(e),
+        Ok(_) => {},
+    }
+    match verify_csrf_and_origin(sess, policy, request_origin, request_csrf) {
+        Err(e) => return Err(e),
+        Ok(_) => {},
+    }
+    if strings::is_empty(strings::trim(reason)) {
+        return Err(OpsError { http_status: 400, code: "E_REASON_REQUIRED", message: "emergency break-glass requires reason" });
+    }
+    if requested_ttl_ms <= 0 || policy.max_emergency_ttl_ms <= 0 || requested_ttl_ms > policy.max_emergency_ttl_ms {
+        return Err(OpsError { http_status: 400, code: "E_EMERGENCY_TTL", message: "emergency duration exceeds policy time limit" });
+    }
+    let pref = match audit::decide_emergency(
+        sess.actor, decision_id, job.job_id, job.job_version, target_patient, job.order_version, reason, now_ms
+    ) {
+        Ok(p) => p,
+        Err(_) => return Err(OpsError { http_status: 400, code: "E_PENDING_AUDIT_INVALID", message: "invalid emergency decision parameters" }),
+    };
+    let aid = f"emergency:{job.study_uid}:{decision_id}";
+    let _ = alert::raise_alert(
+        hub,
+        aid,
+        job.study_uid,
+        "emergency-break-glass",
+        decision_id,
+        alert::AlertPriority::High,
+        "emergency break-glass action recorded with pending audit",
+        30000,
+        now_ms,
+    );
+    match audit::apply_emergency_decision(job, pref, next_state) {
+        Ok(updated) => Ok(EmergencyOutcome {
+            updated_job: updated,
+            expires_ms: now_ms + requested_ttl_ms,
+            alert_id: aid,
+        }),
+        Err(_) => Err(OpsError { http_status: 409, code: "E_EMERGENCY_TRANSITION", message: "emergency transition rejected" }),
+    }
+}
+
+/// Computes `OperationalHealth` from audit availability and queue depth thresholds (`CL-55`).
+#[req("REQ-CL55-OPS")]
+export fn evaluate_health(audit_available: bool, storage_available: bool, queue_depth: i64) -> OperationalHealth {
+    let _m = slog::counter_inc("ops_health_checks", 1);
+    let _h = slog::hist_observe_ms("ops_queue_depth_sample", queue_depth);
+    if !storage_available {
+        return OperationalHealth::Halted;
+    }
+    if !audit_available {
+        return OperationalHealth::DegradedQuarantineOnly;
+    }
+    return OperationalHealth::Healthy;
+}

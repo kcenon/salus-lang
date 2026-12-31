@@ -442,6 +442,54 @@ class OptimizationSafetyTests(unittest.TestCase):
                     self.assertIn("audit:audit-before\naudit:audit-drop:7\n", runs[4].stderr)
                     self.assertIn("i32 overflow", runs[4].stderr)
 
+    def test_o0_and_o3_release_preserve_extern_c_and_audit_across_panic(self) -> None:
+        """CL-73: -O0/-O3/--release must not reorder extern C or audit calls across a panic."""
+        src = (
+            "module cl73_extern;\n"
+            "extern \"C\" {\n"
+            "    fn puts(s: str) -> i32;\n"
+            "}\n"
+            "struct UnwindAudit {\n"
+            "    ~UnwindAudit() { trace::audit(\"unwind-dtor\"); }\n"
+            "}\n"
+            "fn call_c(msg: str) {\n"
+            "    #[safety(\"puts accepts valid NUL-terminated static str\")]\n"
+            "    unsafe { let _ = puts(msg); }\n"
+            "}\n"
+            "fn run_case(x: i32) -> i32 {\n"
+            "    let _g = UnwindAudit {};\n"
+            "    call_c(\"ext-before\");\n"
+            "    trace::audit(\"pre-panic\");\n"
+            "    let y = x + 1;\n"
+            "    call_c(\"ext-after\");\n"
+            "    trace::audit(\"post-panic\");\n"
+            "    y\n"
+            "}\n"
+            "fn main() { let _ = run_case(__INPUT__); }\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            for label, val, expect_ok in (("panic", "2147483647", False), ("ok", "5", True)):
+                sal_path = td_path / f"ext_{label}.sal"
+                sal_path.write_text(src.replace("__INPUT__", val), encoding="utf-8")
+                emitted = run_salus("emit-llvm", str(sal_path))
+                self.assertEqual(emitted.returncode, 0, emitted.stderr)
+                exe_o0 = build_with_opt(emitted.stdout, td_path, f"ext_{label}", "-O0")
+                exe_o3 = build_with_opt(emitted.stdout, td_path, f"ext_{label}", "-O3")
+                exe_rel = td_path / f"ext_{label}_rel"
+                rb = run_salus("build", "--release", "-o", str(exe_rel), str(sal_path))
+                self.assertEqual(rb.returncode, 0, rb.stderr)
+                expected_out = ["ext-before", "ext-after"] if expect_ok else ["ext-before"]
+                for exe in (exe_o0, exe_o3, exe_rel):
+                    proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15.0)
+                    self.assertEqual(proc.returncode, 0 if expect_ok else 1)
+                    self.assertEqual(proc.stdout.splitlines(), expected_out)
+                    if expect_ok:
+                        self.assertEqual(proc.stderr, "audit:pre-panic\naudit:post-panic\naudit:unwind-dtor\n")
+                    else:
+                        self.assertIn("audit:pre-panic\naudit:unwind-dtor\n", proc.stderr)
+                        self.assertNotIn("audit:post-panic", proc.stderr)
+
 
 class CompilerScalingTests(unittest.TestCase):
     def test_function_count_ir_scales_linearly(self) -> None:

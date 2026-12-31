@@ -1,0 +1,395 @@
+#![safety_class(B)]
+module salus.clinical.gateway;
+
+import salus.audit;
+import salus.clinical.alert;
+import salus.clinical.fhir_client;
+import salus.clinical.hazard_models;
+import salus.clinical.ops;
+import salus.crypto;
+import salus.db;
+import salus.dicom;
+import salus.fhir;
+import salus.fs;
+import salus.http;
+import salus.strings;
+import salus.workflow;
+
+/// Structured gateway operation error (`CL-10`, `CL-29`, `CL-30`, `CL-78`).
+export struct GatewayError {
+    export code: str;
+}
+
+/// First-write DICOM attribute coercion policy (`CL-78`, `HZ-P0-23`).
+export struct CoercionPolicy {
+    export enabled: bool;
+    export modifying_system: str;
+}
+
+/// Outcome of attempting first-write main archive storage with optional attribute coercion (`CL-78`).
+export struct CoercionArchiveOutcome {
+    export status: str;
+    export post_coercion_hash: str;
+    export archive_path: str;
+    export review_copy_remaining: bool;
+}
+
+/// Outcome of inbound DICOM/FHIR workflow processing (`CL-10`, `CL-29`, `CL-30`).
+export struct GatewayStepOutcome {
+    export final_state: str;
+    export fhir_writes: i32;
+    export original_preserved: bool;
+    export audit_recorded: bool;
+    export decision_version: i32;
+}
+
+/// Opens the gateway workflow SQLite WAL DB with an exclusive non-blocking POSIX lock (`CL-29`).
+/// A second concurrent gateway instance on the same DB fails immediately with `db::err_locked()` (`-9`).
+#[req("REQ-CL29-GATEWAY")]
+export fn open_gateway_db(db_path: str) -> Result<db::DbHandle, db::DbError> {
+    db::open_wal_exclusive_raii(db_path)
+}
+
+/// Persists an acknowledged inbound imaging instance into durable SQLite WAL + pending journal (`CL-10`, `CL-29`).
+/// During an audit outage (`!audit_available`), the image is NOT dropped: it is preserved in quarantine
+/// with `PENDING_AUDIT` status, a durable pending-audit record, and a `High` technical alert.
+#[req("REQ-CL29-GATEWAY")]
+export fn enqueue_inbound(
+    dbh: &mut db::DbHandle,
+    alog: &mut audit::AuditLog,
+    hub: &mut alert::AlertHub,
+    sop_uid: str,
+    study_uid: str,
+    patient_id: str,
+    quarantine_path: str,
+    payload_hash: str,
+    audit_available: bool,
+    now_ms: i64,
+) -> Result<str, GatewayError> {
+    let state = if audit_available { "RECEIVED" } else { "PENDING_AUDIT" };
+    if dbh.begin().is_err() { return Err(GatewayError { code: "E_DB_BEGIN" }); }
+    if dbh.put(f"job:{sop_uid}:state", state, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if dbh.put(f"job:{sop_uid}:study", study_uid, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if dbh.put(f"job:{sop_uid}:patient", patient_id, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if dbh.put(f"job:{sop_uid}:qpath", quarantine_path, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if dbh.put(f"job:{sop_uid}:hash", payload_hash, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if dbh.put(f"job:{sop_uid}:ver", "1", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if dbh.put(f"job:{sop_uid}:order_ver", "1", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if dbh.put(f"job:{sop_uid}:fhir_writes", "0", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if !audit_available {
+        if dbh.put(f"pending_audit:{sop_uid}", f"inbound:{study_uid}", now_ms).is_err() {
+            let _ = dbh.rollback();
+            return Err(GatewayError { code: "E_DB_PUT" });
+        }
+    }
+    if dbh.journal_append(f"ingest:{sop_uid}", f"{study_uid}|{payload_hash}", now_ms).is_err() {
+        let _ = dbh.rollback();
+        return Err(GatewayError { code: "E_DB_JOURNAL" });
+    }
+    if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+
+    if audit_available {
+        if alog.append("gateway", "inbound.received", sop_uid, now_ms).is_err() {
+            return Err(GatewayError { code: "E_AUDIT_APPEND" });
+        }
+    } else {
+        let _ = alert::raise_alert(
+            hub,
+            f"audit-outage:{sop_uid}",
+            study_uid,
+            "audit-outage",
+            "inbound_quarantined",
+            alert::AlertPriority::High,
+            "audit outage: inbound study preserved in quarantine with pending audit",
+            60000,
+            now_ms,
+        );
+    }
+    return Ok(state);
+}
+
+/// Checks whether a job's depended order and patient versions match current store state before initiating
+/// external archive or FHIR registration (`CL-30`).
+#[req("REQ-CL30-GATEWAY")]
+export fn check_initiation_versions(
+    dbh: &db::DbHandle,
+    sop_uid: str,
+    depended_order_ver: str,
+    depended_patient_ver: str,
+) -> bool {
+    let cur_ov = dbh.get(f"job:{sop_uid}:order_ver").unwrap_or("1");
+    let cur_pv = dbh.get(f"job:{sop_uid}:patient_ver").unwrap_or("1");
+    return cur_ov == depended_order_ver && cur_pv == depended_patient_ver;
+}
+
+/// Commits an HL7 `ORC-1` order change (`XO`/`CA`/`DC`) or `ADT^A08`/`ADT^A40` patient update (`CL-30`).
+/// Increments depended version so any stale decision fails pre-initiation version checks.
+/// Only `ADT^A40` (confirmed merge) auto-rematches quarantined studies to the survivor MRN.
+#[req("REQ-CL30-GATEWAY")]
+export fn apply_hl7_order_or_patient_change(
+    dbh: &mut db::DbHandle,
+    alog: &mut audit::AuditLog,
+    sop_uid: str,
+    event_kind: str,
+    old_mrn: str,
+    new_mrn: str,
+    order_id: str,
+    now_ms: i64,
+) -> Result<str, GatewayError> {
+    if dbh.begin().is_err() { return Err(GatewayError { code: "E_DB_BEGIN" }); }
+    if event_kind == "ORC_XO" || event_kind == "ORC_CA" || event_kind == "ORC_DC" {
+        let cur = dbh.get(f"job:{sop_uid}:order_ver").unwrap_or("1");
+        let next_v = strings::parse_i32(cur).unwrap_or(1) + 1;
+        if dbh.put(f"job:{sop_uid}:order_ver", f"{next_v}", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.put(f"job:{sop_uid}:redecide", "1", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+        let _ = alog.append("hl7", f"order.{event_kind}", sop_uid, now_ms);
+        return Ok("ORDER_CHANGED_REDECIDE");
+    }
+    if event_kind == "ADT_A08" {
+        let cur = dbh.get(f"job:{sop_uid}:patient_ver").unwrap_or("1");
+        let next_v = strings::parse_i32(cur).unwrap_or(1) + 1;
+        if dbh.put(f"job:{sop_uid}:patient_ver", f"{next_v}", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.put(f"job:{sop_uid}:state", "NEEDS_CORRECTION", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+        let _ = alog.append("hl7", "patient.a08_hold", sop_uid, now_ms);
+        return Ok("A08_NEEDS_CORRECTION");
+    }
+    if event_kind == "ADT_A40" {
+        let cur_p = dbh.get(f"job:{sop_uid}:patient").unwrap_or("");
+        if cur_p != old_mrn {
+            let _ = dbh.rollback();
+            return Err(GatewayError { code: "E_A40_MRN_MISMATCH" });
+        }
+        let cur_ver = strings::parse_i32(dbh.get(f"job:{sop_uid}:ver").unwrap_or("1")).unwrap_or(1) + 1;
+        if dbh.put(f"job:{sop_uid}:patient", new_mrn, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.put(f"job:{sop_uid}:order", order_id, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.put(f"job:{sop_uid}:state", "LINKED", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.put(f"job:{sop_uid}:ver", f"{cur_ver}", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+        let _ = alog.append("hl7", "patient.a40_auto_rematch", sop_uid, now_ms);
+        return Ok("LINKED");
+    }
+    let _ = dbh.rollback();
+    return Err(GatewayError { code: "E_UNKNOWN_HL7_EVENT" });
+}
+
+/// Initiates FHIR conditional create (`POST` with `If-None-Exist`) with initiation and result audits (`CL-28`, `CL-29`).
+/// Classifies response into `DONE` (`Committed`), `QUARANTINED` (`Rejected`), or `UNCERTAIN` (`Uncertain`).
+/// When `stop_after_fhir` is true, returns `"STOP_BEFORE_COMMIT"` right after external write so callers can
+/// simulate a real process crash (`SIGKILL`/`_exit`) between external commit and local DB commit (`E1->CRASH->E6`).
+#[req("REQ-CL29-GATEWAY")]
+export fn execute_fhir_registration(
+    dbh: &mut db::DbHandle,
+    alog: &mut audit::AuditLog,
+    sop_uid: str,
+    depended_order_ver: str,
+    depended_patient_ver: str,
+    host: str,
+    port: i32,
+    path: str,
+    body_json: str,
+    timeout_ms: i32,
+    stop_after_fhir: bool,
+    now_ms: i64,
+) -> Result<str, GatewayError> {
+    if !check_initiation_versions(dbh, sop_uid, depended_order_ver, depended_patient_ver) {
+        return Err(GatewayError { code: "E_STALE_VERSION_BLOCKED" });
+    }
+    // Pre-initiation transaction + initiation audit (CL-28)
+    if dbh.begin().is_err() { return Err(GatewayError { code: "E_DB_BEGIN" }); }
+    if dbh.put(f"job:{sop_uid}:state", "IN_FLIGHT", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if dbh.put(f"job:{sop_uid}:init_marker", "1", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+    if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+    if alog.append("gateway", "fhir.initiate", sop_uid, now_ms).is_err() {
+        return Err(GatewayError { code: "E_AUDIT_INIT" });
+    }
+
+    let out = fhir_client::conditional_create_fhir_resource(
+        host, port, path, f"identifier={sop_uid}", body_json, timeout_ms
+    );
+    let kind = fhir_client::outcome_kind(&out);
+
+    if kind == "Committed" {
+        let _ = alog.append("gateway", "fhir.result.success", sop_uid, now_ms);
+        if stop_after_fhir {
+            return Ok("STOP_BEFORE_COMMIT");
+        }
+        if dbh.begin().is_err() { return Err(GatewayError { code: "E_DB_BEGIN" }); }
+        let _ = dbh.put(f"job:{sop_uid}:state", "DONE", now_ms);
+        let _ = dbh.put(f"job:{sop_uid}:fhir_writes", "1", now_ms);
+        let _ = dbh.journal_mark_done(f"ingest:{sop_uid}");
+        if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+        return Ok("DONE");
+    }
+    if kind == "Rejected" {
+        let _ = alog.append("gateway", "fhir.result.failure", sop_uid, now_ms);
+        if dbh.begin().is_err() { return Err(GatewayError { code: "E_DB_BEGIN" }); }
+        let _ = dbh.put(f"job:{sop_uid}:state", "QUARANTINED", now_ms);
+        let _ = dbh.put(f"job:{sop_uid}:fhir_writes", "0", now_ms);
+        if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+        return Ok("QUARANTINED");
+    }
+    // Uncertain (response loss, timeout after send, 5xx) — NEVER recorded as Failure (CL-28, CL-30)
+    let _ = alog.append("gateway", "fhir.result.uncertain", sop_uid, now_ms);
+    if dbh.begin().is_err() { return Err(GatewayError { code: "E_DB_BEGIN" }); }
+    let _ = dbh.put(f"job:{sop_uid}:state", "UNCERTAIN", now_ms);
+    if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+    return Ok("UNCERTAIN");
+}
+
+/// Startup recovery (`E6`) after process crash or lost FHIR response (`CL-29`, `HZ-P0-18`).
+/// Reconciles `IN_FLIGHT` or `UNCERTAIN` entries via read-only FHIR `GET` probe so already-committed
+/// external resources transition cleanly to `DONE` with ZERO duplicate FHIR writes.
+#[req("REQ-CL29-GATEWAY")]
+export fn recover_pending_after_restart(
+    dbh: &mut db::DbHandle,
+    alog: &mut audit::AuditLog,
+    sop_uid: str,
+    fhir_host: str,
+    fhir_port: i32,
+    fhir_probe_path: str,
+    timeout_ms: i32,
+    now_ms: i64,
+) -> Result<str, GatewayError> {
+    let state = dbh.get(f"job:{sop_uid}:state").unwrap_or("MISSING");
+    if state == "RECEIVED" || state == "DONE" || state == "QUARANTINED" {
+        return Ok(state);
+    }
+    if state == "IN_FLIGHT" || state == "UNCERTAIN" {
+        #[allow(plaintext, risk = "RC-CL29-LOOPBACK", phi = "no-phi", reason = "loopback/test HTTP FHIR reconciliation probe")]
+        let h = http::request("GET", fhir_host, fhir_port, fhir_probe_path, "application/fhir+json", "", timeout_ms);
+        if h >= 1 {
+            let st = http::response_status(h);
+            let _ = http::response_close(h);
+            if st == 200 {
+                if dbh.begin().is_err() { return Err(GatewayError { code: "E_DB_BEGIN" }); }
+                let _ = dbh.put(f"job:{sop_uid}:state", "DONE", now_ms);
+                let _ = dbh.put(f"job:{sop_uid}:fhir_writes", "1", now_ms);
+                let _ = dbh.journal_mark_done(f"ingest:{sop_uid}");
+                if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+                let _ = alog.append("gateway", "recovery.e6.reconciled_done", sop_uid, now_ms);
+                return Ok("DONE");
+            }
+        }
+        return Ok("UNCERTAIN");
+    }
+    return Ok(state);
+}
+
+/// Performs first-write main archive storage of a real DICOM Part 10 dataset with cross-patient attribute coercion
+/// (`CL-78`, `HZ-P0-23`):
+/// - Coerces `(0010,0020)` PatientID, `(0010,0010)` PatientName, and `(0008,0050)` AccessionNumber on first archive write.
+/// - Records original values inside `(0400,0561)` Original Attributes Sequence.
+/// - Judges idempotency by post-coercion SHA-256 content hash.
+/// - Preserves existing archive bytes on hash mismatch (`HashConflictPreserved`) and never re-coerces already-archived objects.
+/// - Routes to review export + wipe when coercion policy is undefined (`ReviewExportWiped`).
+#[req("REQ-CL78-COERCION")]
+export fn archive_dicom_with_coercion(
+    dbh: &mut db::DbHandle,
+    alog: &mut audit::AuditLog,
+    src_dcm_path: str,
+    archive_path: str,
+    review_export_path: str,
+    sop_uid: str,
+    target_patient_id: str,
+    target_patient_name: str,
+    target_accession: str,
+    policy: &CoercionPolicy,
+    now_ms: i64,
+) -> Result<CoercionArchiveOutcome, GatewayError> {
+    let existing_hash = dbh.get(f"archive_hash:{sop_uid}").unwrap_or("");
+    let existing_target = dbh.get(f"archive_target:{sop_uid}").unwrap_or("");
+    if !strings::is_empty(existing_hash) && !strings::is_empty(existing_target) && existing_target != target_patient_id {
+        let _ = alog.append("gateway", "archive.no_recoerce_existing", sop_uid, now_ms);
+        return Ok(CoercionArchiveOutcome {
+            status: "AlreadyArchivedNoRecoerce",
+            post_coercion_hash: existing_hash,
+            archive_path: archive_path,
+            review_copy_remaining: false,
+        });
+    }
+
+    var ds = match dicom::open_part10(src_dcm_path) {
+        Ok(d) => d,
+        Err(_) => return Err(GatewayError { code: "E_DICOM_OPEN" }),
+    };
+    let h = ds.raw_handle();
+    let orig_pid = dicom::get_tag(h, "00100020");
+    let orig_name = dicom::get_tag(h, "00100010");
+    let orig_acc = dicom::get_tag(h, "00080050");
+    let px_hash = dicom::get_tag_sha256(h, "7FE00010").unwrap_or("no-pixels");
+    let differs = orig_pid != target_patient_id || orig_acc != target_accession;
+
+    if differs && !policy.enabled {
+        // Policy undefined -> route to temporary review export, record audit, wipe copy, do NOT archive
+        if ds.write(review_export_path).is_err() {
+            return Err(GatewayError { code: "E_REVIEW_EXPORT_WRITE" });
+        }
+        let _ = alog.append("gateway", "archive.review_export_undefined_policy", sop_uid, now_ms);
+        let _ = fs::remove(review_export_path);
+        let rem = fs::exists(review_export_path);
+        return Ok(CoercionArchiveOutcome {
+            status: "ReviewExportWiped",
+            post_coercion_hash: "",
+            archive_path: "",
+            review_copy_remaining: rem,
+        });
+    }
+
+    if differs {
+        let item_idx = match ds.seq_add_item("04000561") {
+            Ok(idx) => idx,
+            Err(_) => return Err(GatewayError { code: "E_ORIG_ATTR_SEQ" }),
+        };
+        let _ = ds.seq_set("04000561", item_idx, "00100020", "LO", orig_pid);
+        let _ = ds.seq_set("04000561", item_idx, "00100010", "PN", orig_name);
+        let _ = ds.seq_set("04000561", item_idx, "00080050", "SH", orig_acc);
+        let _ = ds.seq_set("04000561", item_idx, "04000563", "LO", policy.modifying_system);
+        let _ = ds.seq_set("04000561", item_idx, "04000565", "CS", "COERCE");
+
+        if ds.set("00100020", "LO", target_patient_id).is_err() { return Err(GatewayError { code: "E_COERCE_PID" }); }
+        if ds.set("00100010", "PN", target_patient_name).is_err() { return Err(GatewayError { code: "E_COERCE_NAME" }); }
+        if ds.set("00080050", "SH", target_accession).is_err() { return Err(GatewayError { code: "E_COERCE_ACC" }); }
+    }
+
+    let final_pid = dicom::get_tag(h, "00100020");
+    let final_name = dicom::get_tag(h, "00100010");
+    let final_acc = dicom::get_tag(h, "00080050");
+    let post_canon = f"sop={sop_uid}|pid={final_pid}|pn={final_name}|acc={final_acc}|orig_pid={orig_pid}|orig_acc={orig_acc}|px={px_hash}";
+    let post_hash = crypto::sha256_hex(post_canon);
+
+    if !strings::is_empty(existing_hash) {
+        if existing_hash == post_hash {
+            return Ok(CoercionArchiveOutcome {
+                status: "IdempotentMatch",
+                post_coercion_hash: post_hash,
+                archive_path: archive_path,
+                review_copy_remaining: false,
+            });
+        }
+        let _ = alog.append("gateway", "archive.hash_conflict_preserved", sop_uid, now_ms);
+        return Ok(CoercionArchiveOutcome {
+            status: "HashConflictPreserved",
+            post_coercion_hash: existing_hash,
+            archive_path: archive_path,
+            review_copy_remaining: false,
+        });
+    }
+
+    if ds.write(archive_path).is_err() {
+        return Err(GatewayError { code: "E_ARCHIVE_WRITE" });
+    }
+    if dbh.begin().is_err() { return Err(GatewayError { code: "E_DB_BEGIN" }); }
+    let _ = dbh.put(f"archive_hash:{sop_uid}", post_hash, now_ms);
+    let _ = dbh.put(f"archive_target:{sop_uid}", target_patient_id, now_ms);
+    if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
+    let _ = alog.append("gateway", if differs { "archive.coerced_first_write" } else { "archive.stored_first_write" }, sop_uid, now_ms);
+
+    return Ok(CoercionArchiveOutcome {
+        status: if differs { "CoercedArchivedNew" } else { "ArchivedNew" },
+        post_coercion_hash: post_hash,
+        archive_path: archive_path,
+        review_copy_remaining: false,
+    });
+}

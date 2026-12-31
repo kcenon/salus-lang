@@ -483,3 +483,145 @@ export fn gateway_step_withdrawal_success(
         has_initiation_marker: true,
     });
 }
+
+/// Inbound quarantine slot retaining each distinct `(sop_uid, content_hash)` separately (`HZ-P0-21`).
+export struct QuarantineSlot {
+    export slot_id: str;
+    export sop_uid: str;
+    export content_hash: str;
+    export retained: bool;
+}
+
+/// Immutable main-archive entry keyed by SOP Instance UID and post-coercion content hash (`HZ-P0-21`).
+export struct ArchiveEntry {
+    export sop_uid: str;
+    export content_hash: str;
+    export source_slot_id: str;
+}
+
+/// Result of writing an inbound instance to the main archive (`HZ-P0-21`).
+export enum ArchiveWriteOutcome {
+    StoredNew,
+    IdempotentMatch,
+    HashMismatchConflict,
+}
+
+/// Paired inbound quarantine and main archive state used to verify idempotent archiving (`HZ-P0-21`).
+export struct ArchiveRegistry {
+    export quarantine: Vec<QuarantineSlot>;
+    export archive: Vec<ArchiveEntry>;
+}
+
+#[req("REQ-STD-WORKFLOW")]
+export fn archive_registry_new() -> ArchiveRegistry {
+    ArchiveRegistry {
+        quarantine: Vec::<QuarantineSlot>::new(),
+        archive: Vec::<ArchiveEntry>::new(),
+    }
+}
+
+/// Quarantines an inbound instance; same SOP UID with differing content hash always allocates a distinct slot.
+#[req("REQ-STD-WORKFLOW")]
+export fn ingest_to_quarantine(reg: &mut ArchiveRegistry, sop_uid: str, content_hash: str) -> str {
+    var i: i32 = 0;
+    while i < reg.quarantine.len() {
+        if reg.quarantine[i].sop_uid == sop_uid && reg.quarantine[i].content_hash == content_hash {
+            return reg.quarantine[i].slot_id;
+        }
+        i += 1;
+    }
+    let next_num = reg.quarantine.len() + 1;
+    let sid = f"q-{next_num}";
+    reg.quarantine.push(QuarantineSlot {
+        slot_id: sid,
+        sop_uid: sop_uid,
+        content_hash: content_hash,
+        retained: true,
+    });
+    return sid;
+}
+
+/// Writes to the main archive idempotently: succeeds on new UID or same UID + same hash, and preserves existing object on hash mismatch.
+#[req("REQ-STD-WORKFLOW")]
+export fn archive_write_idempotent(
+    reg: &mut ArchiveRegistry,
+    slot_id: str,
+    sop_uid: str,
+    content_hash: str,
+) -> ArchiveWriteOutcome {
+    var i: i32 = 0;
+    while i < reg.archive.len() {
+        if reg.archive[i].sop_uid == sop_uid {
+            if reg.archive[i].content_hash == content_hash {
+                return ArchiveWriteOutcome::IdempotentMatch;
+            }
+            return ArchiveWriteOutcome::HashMismatchConflict;
+        }
+        i += 1;
+    }
+    reg.archive.push(ArchiveEntry {
+        sop_uid: sop_uid,
+        content_hash: content_hash,
+        source_slot_id: slot_id,
+    });
+    return ArchiveWriteOutcome::StoredNew;
+}
+
+fn slot_matches_archive(reg: &ArchiveRegistry, slot_id: str) -> bool {
+    var i: i32 = 0;
+    while i < reg.quarantine.len() {
+        if reg.quarantine[i].slot_id == slot_id {
+            let uid = reg.quarantine[i].sop_uid;
+            let h = reg.quarantine[i].content_hash;
+            var j: i32 = 0;
+            while j < reg.archive.len() {
+                if reg.archive[j].sop_uid == uid && reg.archive[j].content_hash == h {
+                    return true;
+                }
+                j += 1;
+            }
+            return false;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Returns `true` only when the main archive holds the exact content hash of `slot_id`.
+#[req("REQ-STD-WORKFLOW")]
+export fn can_delete_quarantine_original(
+    reg: &ArchiveRegistry,
+    slot_id: str,
+    outcome: &ArchiveWriteOutcome,
+) -> bool {
+    match *outcome {
+        ArchiveWriteOutcome::HashMismatchConflict => false,
+        ArchiveWriteOutcome::StoredNew | ArchiveWriteOutcome::IdempotentMatch => slot_matches_archive(reg, slot_id),
+    }
+}
+
+/// Returns `true` only when the archived copy matches `slot_id` and is eligible for FHIR registration.
+#[req("REQ-STD-WORKFLOW")]
+export fn can_register_fhir_for_slot(
+    reg: &ArchiveRegistry,
+    slot_id: str,
+    outcome: &ArchiveWriteOutcome,
+) -> bool {
+    match *outcome {
+        ArchiveWriteOutcome::HashMismatchConflict => false,
+        ArchiveWriteOutcome::StoredNew | ArchiveWriteOutcome::IdempotentMatch => slot_matches_archive(reg, slot_id),
+    }
+}
+
+/// Looks up the archived content hash for `sop_uid`, or `""` if not archived.
+#[req("REQ-STD-WORKFLOW")]
+export fn archived_hash_for_uid(reg: &ArchiveRegistry, sop_uid: str) -> str {
+    var i: i32 = 0;
+    while i < reg.archive.len() {
+        if reg.archive[i].sop_uid == sop_uid {
+            return reg.archive[i].content_hash;
+        }
+        i += 1;
+    }
+    return "";
+}

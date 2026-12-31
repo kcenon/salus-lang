@@ -1,0 +1,125 @@
+#![safety_class(B)]
+module salus.clinical.net_deadline;
+
+/// Maximum network timeout allowed by the Salus `CL-09` / `HZ-P0-16` contract (`SALUS_NET_MAX_TIMEOUT_MS`).
+export const MAX_TIMEOUT_MS: i32 = 300000;
+
+/// Bounded per-phase timeout policy covering connect, write, mid-message partial read, and idle connections (`HZ-P0-16`).
+export struct NetTimeoutPolicy {
+    export connect_ms: i32;
+    export write_ms: i32;
+    export partial_read_ms: i32;
+    export idle_ms: i32;
+}
+
+/// Structured rejection when a timeout configuration violates `HZ-P0-16` upper/lower bounds.
+export struct TimeoutPolicyError {
+    export phase: str;
+    export reason: str;
+}
+
+/// Result of advancing a phase against its monotonic deadline.
+export enum DeadlineOutcome {
+    Completed,
+    TimedOut(str),
+}
+
+fn check_bound(phase: str, ms: i32) -> Result<i32, TimeoutPolicyError> {
+    if ms < 1 {
+        return Err(TimeoutPolicyError { phase: phase, reason: "timeout_must_be_positive" });
+    }
+    if ms > MAX_TIMEOUT_MS {
+        return Err(TimeoutPolicyError { phase: phase, reason: "timeout_exceeds_upper_bound" });
+    }
+    return Ok(ms);
+}
+
+/// Validates connect, write, mid-message read, and idle timeouts against `[1, 300000]` ms (`HZ-P0-16`).
+#[req("REQ-CL09-DEADLINE")]
+export fn validate_policy(
+    connect_ms: i32,
+    write_ms: i32,
+    partial_read_ms: i32,
+    idle_ms: i32,
+) -> Result<NetTimeoutPolicy, TimeoutPolicyError> {
+    let c = match check_bound("connect", connect_ms) { Ok(v) => v, Err(e) => return Err(e) };
+    let w = match check_bound("write", write_ms) { Ok(v) => v, Err(e) => return Err(e) };
+    let r = match check_bound("partial_read", partial_read_ms) { Ok(v) => v, Err(e) => return Err(e) };
+    let i = match check_bound("idle", idle_ms) { Ok(v) => v, Err(e) => return Err(e) };
+    return Ok(NetTimeoutPolicy {
+        connect_ms: c,
+        write_ms: w,
+        partial_read_ms: r,
+        idle_ms: i,
+    });
+}
+
+/// Checks whether a single monotonic phase completed within `limit_ms`.
+#[req("REQ-CL09-DEADLINE")]
+export fn check_phase_deadline(phase: str, elapsed_ms: i32, limit_ms: i32, finished: bool) -> DeadlineOutcome {
+    if elapsed_ms < 0 || limit_ms < 1 || limit_ms > MAX_TIMEOUT_MS {
+        return DeadlineOutcome::TimedOut(phase);
+    }
+    if elapsed_ms > limit_ms || (!finished && elapsed_ms >= limit_ms) {
+        return DeadlineOutcome::TimedOut(phase);
+    }
+    if finished {
+        return DeadlineOutcome::Completed;
+    }
+    return DeadlineOutcome::TimedOut(phase);
+}
+
+/// Enforces a total monotonic deadline across slow-drip mid-message chunks so drip-feeding bytes cannot reset the timer (`HZ-P0-16`).
+#[req("REQ-CL09-DEADLINE")]
+export fn check_mid_message_read(
+    chunk_delays_ms: &Vec<i32>,
+    message_complete: bool,
+    limit_ms: i32,
+) -> DeadlineOutcome {
+    if limit_ms < 1 || limit_ms > MAX_TIMEOUT_MS {
+        return DeadlineOutcome::TimedOut("partial_read");
+    }
+    var elapsed: i32 = 0;
+    var i: i32 = 0;
+    while i < chunk_delays_ms.len() {
+        let d = chunk_delays_ms[i];
+        if d < 0 {
+            return DeadlineOutcome::TimedOut("partial_read");
+        }
+        elapsed += d;
+        if elapsed >= limit_ms {
+            if i + 1 == chunk_delays_ms.len() && message_complete && elapsed == limit_ms {
+                return DeadlineOutcome::Completed;
+            }
+            return DeadlineOutcome::TimedOut("partial_read");
+        }
+        i += 1;
+    }
+    if message_complete {
+        return DeadlineOutcome::Completed;
+    }
+    return DeadlineOutcome::TimedOut("partial_read");
+}
+
+/// Enforces the idle-connection deadline when no bytes arrive over `idle_elapsed_ms` (`HZ-P0-16`).
+#[req("REQ-CL09-DEADLINE")]
+export fn check_idle_connection(idle_elapsed_ms: i32, has_activity: bool, limit_ms: i32) -> DeadlineOutcome {
+    if limit_ms < 1 || limit_ms > MAX_TIMEOUT_MS {
+        return DeadlineOutcome::TimedOut("idle");
+    }
+    if !has_activity && idle_elapsed_ms >= limit_ms {
+        return DeadlineOutcome::TimedOut("idle");
+    }
+    if idle_elapsed_ms > limit_ms {
+        return DeadlineOutcome::TimedOut("idle");
+    }
+    return DeadlineOutcome::Completed;
+}
+
+#[req("REQ-CL09-DEADLINE")]
+export fn outcome_label(o: DeadlineOutcome) -> str {
+    match o {
+        DeadlineOutcome::Completed => "COMPLETED",
+        DeadlineOutcome::TimedOut(phase) => f"TIMEOUT:{phase}",
+    }
+}
