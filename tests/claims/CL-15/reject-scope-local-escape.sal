@@ -1,0 +1,18 @@
+// claim: CL-15
+// rule: A child task spawned in task::scope cannot borrow a binding declared inside task::scope (E_BORROW).
+module cl15.reject_scope_local;
+
+struct Config {
+    port: i32;
+}
+
+async fn read_port(cfg: &Config) {
+    io::println(f"{cfg.port}");
+}
+
+async fn main() {
+    task::scope(async |s| {
+        let local_cfg = Config { port: 104 };
+        s.spawn(read_port(&local_cfg)); // reject: E_BORROW
+    }).await;
+}

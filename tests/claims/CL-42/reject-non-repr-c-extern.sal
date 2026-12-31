@@ -1,0 +1,13 @@
+// claim: CL-42
+// rule: Non-#[repr(C)] structs cannot cross an extern "C" FFI boundary; compiler rejects statically with E_TYPE.
+module cl42.reject_non_repr_c;
+
+struct InternalPacket {
+    tag: i32;
+}
+
+extern "C" {
+    fn c_accept_packet(p: InternalPacket) -> i32; // reject: E_TYPE
+}
+
+fn main() {}

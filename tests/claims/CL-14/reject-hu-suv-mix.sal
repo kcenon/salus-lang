@@ -1,0 +1,9 @@
+// claim: CL-14
+// rule: Same-dimension dimensionless clinical semantic units HU and SUV carry distinct kind tags and cannot be added or compared without explicit conversion (E_UNIT).
+module cl14.reject_hu_suv;
+
+fn main() {
+    let atten: f64[HU] = 45.0[HU];
+    let uptake: f64[SUV] = 3.2[SUV];
+    let _bad = atten + uptake; // reject: E_UNIT
+}

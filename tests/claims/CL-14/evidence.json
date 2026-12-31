@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-14",
+  "status": "tested",
+  "scope": "prototype-clinical-semantic-units: compiler enforces distinct semantic dimension tags across Gy/Sv, Bq/Hz, HU/SUV/Z_EFF (33 curated UCUM atoms in units.cpp), rejects bare ISMP IU abbreviations (E_UNIT), and salus.clinical.units provides substance-parameterized Iu<Insulin>/Iu<Heparin>/Iu<PenicillinG> rejecting cross-substance mixing with E_TYPE across all 3 engines",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/test_claims.py",
+    "tests/unit/test_frontend.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

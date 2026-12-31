@@ -1364,7 +1364,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
         if (!t.text_loans.empty()) {
             if (closure && fn.local)
                 fail(e.args[i].pos, "E_BORROW", "a borrowed string cannot be passed to a closure");
-            if (fn.is_async || closure || fn.params[param].type.name != "&str")
+            if ((fn.is_async && scoped_spawn_call_ != &e) || closure || fn.params[param].type.name != "&str")
                 fail(e.args[i].pos, "E_BORROW", "a borrowed string can only be passed to a synchronous &str parameter");
             borrowed_text.emplace_back(param, t.text_loans);
         }

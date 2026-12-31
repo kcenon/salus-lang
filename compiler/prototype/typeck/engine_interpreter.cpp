@@ -4609,6 +4609,17 @@ struct AstFreezeChecker {
             if (info.method == detail::Method::CodeAsStr) {
                 reject(e.pos, "terminology `Code::as_str()`");
             }
+            if (info.method == detail::Method::Spawn && e.args.size() >= 2) {
+                if (const auto cit = analysis.exprs.find(&e.args[1]);
+                    cit != analysis.exprs.end() && cit->second.callee != nullptr) {
+                    const auto& sig = analysis.signatures.at(cit->second.callee);
+                    for (const auto& pt : sig.params) {
+                        if (pt.is_borrowed_value() || pt.is_str_ref()) {
+                            reject(e.pos, "scoped child-task outer shared borrows (`CL-15`)");
+                        }
+                    }
+                }
+            }
             check_type(info.type, e.pos);
             enqueue_fn(info.callee);
             enqueue_fn(info.secondary_callee);

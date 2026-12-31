@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-18",
+  "status": "tested",
+  "scope": "prototype-class-c-static-profile: compiler enforces Class C rules across AST, MIR, LLVM, and REPL including #![hal_approved] HAL-only unsafe gate (non-HAL Class C unsafe rejected with E_TYPE), unchecked runtime indexing ban (allowing statically in-bounds [T; N] literal/RangeValue indices), bare f64/f32 export ban, explicit panic/unwrap/async/recursion bans, post-#[init] allocation and heap-clone bans, #[bounded(N)] loop limits, warn-stack-size=8192, and @llvm.assume range hints (qualified allocation-free stdlib and SMT termination proofs remain long-term)",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/test_claims.py",
+    "tests/prototype/test_safety_class_and_phi_map.py",
+    "tests/prototype/test_cli_lint_and_safety_class.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

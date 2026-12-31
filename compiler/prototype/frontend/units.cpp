@@ -80,6 +80,8 @@ struct Dimension {
     int activity = 0;        // Bq, kBq, MBq (1/s)
     int frequency = 0;       // Hz, kHz (1/s)
     int hounsfield = 0;      // HU (무차원 1과 구별되는 임상 감쇠 척도)
+    int suv = 0;             // SUV (PET 표준화 섭취 계수, 무차원 1·HU와 구별, CL-14)
+    int z_eff = 0;           // Z_EFF (이중에너지 CT 유효 원자번호, 무차원 1·HU·SUV와 구별, CL-14)
     bool operator==(const Dimension&) const = default;
 };
 
@@ -137,10 +139,10 @@ struct Atom {
     std::string_view constructor{};
 };
 
-// unit_text 출력 순서대로 나열한다: %, 질량, 길이/부피, 압력, 온도, 시간, 방사선량·방사능·주파수·HU.
-// Dimension은 {mass, time, length, temperature, absorbed_dose, equivalent_dose, activity, frequency, hounsfield}이다.
+// unit_text 출력 순서대로 나열한다: %, 질량, 길이/부피, 압력, 온도, 시간, 방사선량·방사능·주파수·HU·SUV·Z_EFF.
+// Dimension은 {mass, time, length, temperature, absorbed_dose, equivalent_dose, activity, frequency, hounsfield, suv, z_eff}이다.
 // 100 = 2^2 5^2, 1000 = 2^3 5^3, 60 = 2^2 3 5, 3600 = 2^4 3^2 5^2, 5/9 = 3^-2 5.
-constexpr std::array<Atom, 31> kAtoms{{
+constexpr std::array<Atom, 33> kAtoms{{
     {"%", {0, 0, 0, 0, 0, 0, 0, 0, 0}, {-2, 0, -2}},
     {"ug", {1, 0, 0, 0, 0, 0, 0, 0, 0}, {-6, 0, -6}},
     {"mg", {1, 0, 0, 0, 0, 0, 0, 0, 0}, {-3, 0, -3}},
@@ -174,13 +176,15 @@ constexpr std::array<Atom, 31> kAtoms{{
     {"MBq", {0, -1, 0, 0, 0, 0, 1, 0, 0}, {6, 0, 6}},
     {"Hz", {0, -1, 0, 0, 0, 0, 0, 1, 0}, {0, 0, 0}},
     {"kHz", {0, -1, 0, 0, 0, 0, 0, 1, 0}, {3, 0, 3}},
-    // 무차원 임상 감쇠 척도(HU)를 일반 무차원(1, %)과 구별한다.
-    {"HU", {0, 0, 0, 0, 0, 0, 0, 0, 1}, {0, 0, 0}},
+    // 무차원 임상 척도(HU, SUV, Z_EFF)를 일반 무차원(1, %) 및 상호 간에 구별한다 (CL-14).
+    {"HU", {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0}, {0, 0, 0}},
+    {"SUV", {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0}, {0, 0, 0}},
+    {"Z_EFF", {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, {0, 0, 0}},
 }};
 
 constexpr const char* kSupportedList =
     "1, %, ug, mg, g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg], "
-    "mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU";
+    "mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU, SUV, Z_EFF";
 
 const Atom* find_atom(std::string_view symbol) {
     for (const Atom& atom : kAtoms) {
@@ -529,6 +533,8 @@ std::string dimension_text(const Analysis& a) {
     part("activity", d.activity);
     part("frequency", d.frequency);
     part("hounsfield", d.hounsfield);
+    part("suv", d.suv);
+    part("z_eff", d.z_eff);
     for (const auto& [sym, exp] : a.opaque) part(sym.c_str(), exp);
     return out.empty() ? "dimensionless" : out;
 }
@@ -551,6 +557,8 @@ Analysis analyse(const Unit& unit) {
         r.dim.activity += atom.dim.activity * exponent;
         r.dim.frequency += atom.dim.frequency * exponent;
         r.dim.hounsfield += atom.dim.hounsfield * exponent;
+        r.dim.suv += atom.dim.suv * exponent;
+        r.dim.z_eff += atom.dim.z_eff * exponent;
         for (std::size_t i = 0; i < r.scale.size(); ++i)
             r.scale[i] += atom.scale[i] * exponent;
     }

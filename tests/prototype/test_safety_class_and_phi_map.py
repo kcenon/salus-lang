@@ -1154,7 +1154,12 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "    let l = make_res(ok)?;\n"
                 "    Ok(l.id)\n"
                 "}\n"
-                "fn sum_buf(buf: &[i32]) -> i32 { buf[0] + buf[99] }\n"
+                "fn sum_buf(buf: &[i32]) -> i32 {\n"
+                "    if let Some(a) = buf.get(0) {\n"
+                "        if let Some(b) = buf.get(99) { return a + b; }\n"
+                "    }\n"
+                "    0\n"
+                "}\n"
                 "fn main() {\n"
                 "    let arr: [i32; 100] = [5; 100];\n"
                 "    let arr128: [i32; 128] = [7; 128];\n"
@@ -1710,6 +1715,64 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
             bad_rtfree = self.run_salus("emit-llvm", "--release", "--no-salus-runtime", str(rel_src))
             self.assertEqual(bad_rtfree.returncode, 2, bad_rtfree.stderr)
             self.assertIn("--no-salus-runtime", bad_rtfree.stderr)
+
+    def test_cl18_hal_approved_and_unchecked_indexing(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # 1. #![hal_approved] on Class C allows justified #[safety] unsafe blocks across all 3 engines.
+            hal_ok = self.write_case(
+                tmp,
+                "hal_ok.sal",
+                "#![safety_class(C)]\n"
+                "#![hal_approved]\n"
+                "module hal.ok;\n"
+                "type Idx4 = i32 in 0..=3;\n"
+                "fn read_slot(a: &[i32; 4], idx: Idx4) -> i32 { a[idx] }\n"
+                "fn main() {\n"
+                "    let v: i32 = #[safety(\"HAL MMIO read\")] unsafe { 77 };\n"
+                "    let arr: [i32; 4] = [1, 2, 3, 4];\n"
+                "    if let Ok(i) = Idx4::new(3) {\n"
+                "        io::println(v + arr[0] + read_slot(&arr, i));\n"
+                "    }\n"
+                "}\n",
+            )
+            self.assert_three_engines(hal_ok, "82\n")
+
+            # 2. #![hal_approved] without #![safety_class(C)] is rejected with E_PROFILE.
+            hal_bad_cls = self.write_case(
+                tmp,
+                "hal_bad_cls.sal",
+                "#![safety_class(B)]\n"
+                "#![hal_approved]\n"
+                "module hal.bad_cls;\n"
+                "fn main() {}\n",
+            )
+            r_b = self.run_salus("check", str(hal_bad_cls))
+            self.assertNotEqual(r_b.returncode, 0)
+            self.assertIn("[E_PROFILE]", r_b.stderr)
+
+            # 3. Unchecked dynamic array indexing a[i] and out-of-range RangeValue indexing rejected in Class C.
+            for name, code in (
+                (
+                    "dyn_idx.sal",
+                    "#![safety_class(C)]\nmodule c.dyn_idx;\n"
+                    "fn f(a: &[i32; 4], i: i32) -> i32 { a[i] }\n"
+                    "fn main() { let a = [1, 2, 3, 4]; io::println(f(&a, 1)); }\n",
+                ),
+                (
+                    "wide_range_idx.sal",
+                    "#![safety_class(C)]\nmodule c.wide_idx;\n"
+                    "type Idx8 = i32 in 0..=7;\n"
+                    "fn f(a: &[i32; 4], i: Idx8) -> i32 { a[i] }\n"
+                    "fn main() {}\n",
+                ),
+            ):
+                with self.subTest(case=name):
+                    src = self.write_case(tmp, name, code)
+                    r = self.run_salus("check", str(src))
+                    self.assertNotEqual(r.returncode, 0, f"{name} unexpectedly passed")
+                    self.assertIn("[E_PROFILE]", r.stderr, r.stderr)
+                    self.assertIn("CL-18", r.stderr, r.stderr)
 
 
 if __name__ == "__main__":

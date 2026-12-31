@@ -65,6 +65,7 @@ struct MoveFacts {
     bool slice_from_raw_parts = false;
     bool is_box = false;
     bool box_deref_move = false;
+    bool scope_spawn = false;
 
     bool is_borrowed() const noexcept { return borrow_kind != BorrowKind::None; }
     bool is_exclusive_borrow() const noexcept { return borrow_kind == BorrowKind::Mutable; }

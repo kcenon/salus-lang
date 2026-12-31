@@ -49,7 +49,7 @@
   {
     "path": "docs/02-syntax.md",
     "line": 281,
-    "snippet_sha256": "1a64b32b791eae017bb4213e04f17b383ef187d442ff994393d941710b2a927d",
+    "snippet_sha256": "10db86dd96ad69d243c7dbf39fd596163d4390c37ded28167cf884cd59d044f5",
     "parameters": "pacs: PacsClient, pid: PatientId, ris: RisClient, mllp_stream: MllpStream",
     "doc_modules": [
       {"module": "med.doc_priors", "source": "tests/doc/prelude/med/doc_priors.sal"}

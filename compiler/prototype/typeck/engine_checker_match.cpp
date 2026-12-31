@@ -1634,8 +1634,14 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
         fail(e.pos, "E_TYPE",
              "cannot index " + display_type(receiver) + "; only arrays `[T;N]`, `Vec<T>`, and slices can be indexed");
     }
-    require_assignable(simple_type(Kind::Int32), index, e.args[1].pos,
-                       vector ? "Vec index" : (slice ? "slice index" : "array index"));
+    const bool i32_range_index =
+        index.kind == Kind::RangeValue && index.structure && index.structure->bounded_range() &&
+        index.structure->bounded_range()->base.kind == Kind::Int32 &&
+        !index.structure->bounded_range()->base.quantity;
+    if (!i32_range_index) {
+        require_assignable(simple_type(Kind::Int32), index, e.args[1].pos,
+                           vector ? "Vec index" : (slice ? "slice index" : "array index"));
+    }
     if (receiver.kind == Kind::Never || index.kind == Kind::Never) {
         return record(e, simple_type(Kind::Never));
     }

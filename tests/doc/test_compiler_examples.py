@@ -427,15 +427,13 @@ async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
         both = check(scope)
         self.assertEqual((both.returncode, both.stdout), (1, ""))
         self.assertIn(f"{path}:288:13: [E_TYPE] a spawned task must return void", both.stderr)
-        reports = check([scope[0], "", scope[2], scope[3]])
-        self.assertEqual((reports.returncode, reports.stdout), (1, ""))
-        self.assertIn(f"{path}:289:{scope[2].index('&ris') + 1}: [E_BORROW] a child task cannot capture", reports.stderr)
+        reports = check([scope[0], "", scope[2], scope[3].replace("?;", ";")])
+        self.assertEqual((reports.returncode, reports.stdout, reports.stderr), (0, "", ""))
 
         # 등록 문맥 없이 검사하면 원래의 미선언 PacsClient로 돌아간다(등록 문맥의 결과는 아래 시험).
         snippet = next(s for s in scan(ROOT)[1] if (s.path, s.line) == (path, 281))
         marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "requires",
-                  "detail": "requires borrowck-2", "expectations": [
-                      {"line": 288, "code": "E_BORROW"}, {"line": 289, "code": "E_BORROW"}]}
+                  "detail": "requires borrowck-2", "expectations": []}
         item = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(item["status"], "blocked", item)
         self.assertEqual([(d["line"], d["column"], d["code"]) for d in item["diagnostics"]],
@@ -523,30 +521,34 @@ async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
             return {marker["line"]: marker["status"] for marker in item["expectations"]}
 
         # 전체 원문: 282–283행은 통과하고 284행 반복자 연쇄에서 지역 함수가, 288행 값 반환 spawn에서 스코프 본문이 멈춘다.
-        # 288행 표지는 다른 코드, 289행은 같은 본문의 앞 진단에 가려 미관측이다. 블록은 진단 불일치다.
+        # 288–289행의 바깥 공유 대여(&pacs, &ris, &pid)는 CL-15 2차 대여 검사기에서 허용된다.
         full = self.registered_block(path, 281)
         self.assertEqual((full["status"], self.observed(full), markers_of(full)),
-                         ("diagnostic-mismatch", [(284, 16, "E_NAME", "source"), (288, 13, "E_TYPE", "source")],
-                          {288: "wrong-code", 289: "missing"}), full)
+                         ("blocked", [(284, 16, "E_NAME", "source"), (288, 13, "E_TYPE", "source")],
+                          {}), full)
         self.assertIn("a spawned task must return void, but `fetch_priors` returns", full["diagnostics"][1]["message"])
         # 283행은 등록 선언과 대조된다(인자 타입을 바꾸면 같은 행에서 거부된다).
         pid = self.registered_block(path, 281, declarations=changed("find_studies(&self, pid: &PatientId)",
                                                                     "find_studies(&self, pid: &RisClient)"))
         self.assertEqual(self.observed(pid)[0][:2], (283, 37), pid)
 
-        # 288행의 다른 코드는 원문 fetch_priors의 값 반환에서 온다. 반환을 지운 사본에서는 &pacs가 표지대로 E_BORROW다.
-        void_fetch = self.registered_block(path, 281, replace={282: (" -> Result<Vec<Study>>", "")})
-        self.assertIn((288, 26, "E_BORROW", "source"), self.observed(void_fetch), void_fetch)
-        self.assertEqual(markers_of(void_fetch)[288], "matched")
+        # 288행은 반환을 지운 사본에서 &pacs·&pid 바깥 공유 대여를 통과한다(CL-15).
+        void_fetch = self.registered_block(
+            path, 281, replace={282: (" -> Result<Vec<Study>>", ""), 290: ("?;", ";")}, blank=(283, 284, 289)
+        )
+        self.assertEqual(self.observed(void_fetch), [], void_fetch)
 
         # 289행의 결과는 원문에 없는 load_reports의 선언에 달려 있다(288행을 비운 사본).
         valued = self.registered_block(path, 281, blank=(288,))
-        self.assertEqual((self.observed(valued)[1], markers_of(valued)[289]),
-                         ((289, 13, "E_TYPE", "source"), "wrong-code"), valued)
-        unit = self.registered_block(path, 281, blank=(288,), declarations=changed(
-            "pid: &PatientId) -> Result<Vec<Report>> { ... }", "pid: &PatientId) { ... }"))
-        self.assertEqual((self.observed(unit)[1], markers_of(unit)[289]),
-                         ((289, 26, "E_BORROW", "source"), "matched"), unit)
+        self.assertEqual(self.observed(valued)[1], (289, 13, "E_TYPE", "source"), valued)
+        unit = self.registered_block(
+            path, 281,
+            replace={284: ("studies.into_iter().filter(|s| s.modality == Modality::CT).collect()", "studies"),
+                     290: ("?;", ";")},
+            blank=(288,),
+            declarations=changed(
+                "pid: &PatientId) -> Result<Vec<Report>> { ... }", "pid: &PatientId) { ... }"))
+        self.assertEqual(self.observed(unit), [], unit)
 
         # 스코프를 비운 사본에서 292행 for await가 등록한 생산자로 통과한다. next가 Option을 돌려주지 않으면 거부된다.
         scope = (287, 288, 289, 290)
@@ -3142,8 +3144,8 @@ async fn main() {
         self.assertEqual(statuses["tool-error"], 0, statuses)
         self.assertEqual(statuses["design-invalid"], 0, statuses)
         self.assertEqual(statuses["body-only"], 0, statuses)
-        self.assertLessEqual(statuses["diagnostic-mismatch"], 1, statuses)
-        self.assertLessEqual(statuses["blocked"], 15, statuses)
+        self.assertEqual(statuses["diagnostic-mismatch"], 0, statuses)
+        self.assertLessEqual(statuses["blocked"], 16, statuses)
         self.assertGreaterEqual(statuses["accepted"], 236, statuses)
         self.assertGreaterEqual(statuses["expected-errors"], 17, statuses)
 

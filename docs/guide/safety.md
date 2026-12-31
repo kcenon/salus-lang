@@ -52,7 +52,7 @@ fn main() {
 }
 ```
 
-Supported units (in UCUM notation — **31 curated unit atoms** plus unitless `1` and clinical aliases `mcg`, `mmHg`, `[hnsf'U]`):
+Supported units (in UCUM notation — **33 curated unit atoms** plus unitless `1` and clinical aliases `mcg`, `mmHg`, `[hnsf'U]`):
 
 | Category | Units |
 |---|---|

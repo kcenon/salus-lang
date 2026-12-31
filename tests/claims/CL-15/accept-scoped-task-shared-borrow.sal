@@ -1,0 +1,50 @@
+// claim: CL-15
+// rule: Same-thread scoped child tasks (s.spawn) may immutably borrow outer Sync values (Copy struct, owned RAII struct, &str) without dangling references; outer bindings drop after task::scope joins.
+// engines: mir, native
+// release
+// out: text=DICOM-OK
+// out: copy=104
+// out: owned=77
+// out: post_mut=208
+// audit:drop-owned-77
+module cl15.accept;
+
+struct CopyCfg {
+    port: i32;
+}
+
+struct OwnedCfg {
+    id: i32;
+    ~OwnedCfg() { trace::audit(f"drop-owned-{self.id}"); }
+}
+
+async fn read_copy(c: &CopyCfg, ch: Channel<i32>) {
+    ch.send(c.port).await;
+}
+
+async fn read_owned(o: &OwnedCfg, ch: Channel<i32>) {
+    ch.send(o.id).await;
+}
+
+async fn read_text(label: &str) {
+    io::println(f"text={label}");
+}
+
+async fn main() {
+    var c = CopyCfg { port: 104 };
+    let o = OwnedCfg { id: 77 };
+    let lbl = String::from("DICOM-OK");
+    let ch1 = channel::bounded(2);
+    let ch2 = channel::bounded(2);
+    task::scope(async |s| {
+        s.spawn(read_copy(&c, ch1.clone()));
+        s.spawn(read_owned(&o, ch2.clone()));
+        s.spawn(read_text(&lbl));
+        let v1 = ch1.recv().await;
+        let v2 = ch2.recv().await;
+        io::println(f"copy={v1}");
+        io::println(f"owned={v2}");
+    }).await;
+    c = CopyCfg { port: 208 };
+    io::println(f"post_mut={c.port}");
+}

@@ -79,7 +79,7 @@
 | borrow | `fn f(series: &Series)` → `f(&series)` |
 | 공유 소유권 | `Arc::new(v)` · `handle.clone()` |
 
-지원 단위(31종 + 무차원 `1`): `ug`(`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `mGy`, `Gy`, `uSv`, `mSv`, `Sv`, `Bq`, `kBq`, `MBq`, `Hz`, `kHz`, `HU`, `%`(`1`). [안전을 위한 타입](safety.ko.md)
+지원 단위(33종 + 무차원 `1`): `ug`(`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `mGy`, `Gy`, `uSv`, `mSv`, `Sv`, `Bq`, `kBq`, `MBq`, `Hz`, `kHz`, `HU`, `SUV`, `Z_EFF`, `%`(`1`). [안전을 위한 타입](safety.ko.md)
 
 ## 동시성
 

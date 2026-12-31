@@ -163,6 +163,7 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
         info.builtin == Builtin::SliceFromRawParts || info.builtin == Builtin::SliceFromRawPartsMut;
     facts.is_box = is_box(t);
     facts.box_deref_move = box_deref_move;
+    facts.scope_spawn = info.method == Method::Spawn;
     return facts;
 }
 

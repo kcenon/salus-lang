@@ -204,8 +204,18 @@ void Parser::check_program(Program& program) {
 void Parser::parse_module_attribute(Program& program) {
     const Position attr_pos = cur_.pos;
     advance(); // '#!['
+    if (is_word("hal_approved")) {
+        advance();
+        expect_punct("]", "to close module attribute");
+        if (program.hal_approved) {
+            syntax_error(attr_pos, "duplicate #![hal_approved] attribute");
+        }
+        program.hal_approved = true;
+        program.hal_approved_pos = attr_pos;
+        return;
+    }
     if (!is_word("safety_class")) {
-        syntax_error(cur_.pos, "unknown module attribute; supported: #![safety_class(A|B|C)]");
+        syntax_error(cur_.pos, "unknown module attribute; supported: #![safety_class(A|B|C)], #![hal_approved]");
     }
     advance();
     expect_punct("(", "after safety_class");
