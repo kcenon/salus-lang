@@ -1389,7 +1389,7 @@ class StageInputsCoverReads(unittest.TestCase):
         ("verify-tests", "runtime/adapters/kcenon_ecosystem.json"): "위와 같다",
         **{("verify-tests", path): "가져온 tools/doccheck/parity.py 또는 anchors.py가 받은 root 아래에서 확인하는 문서/경로다(가짜 체크아웃)"
            for path in (
-               "CLAUDE.md",
+               "AGENTS.md",
                "SECURITY.md",
                "SECURITY.ko.md",
                "docs/04-dual-execution.md",

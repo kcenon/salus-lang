@@ -95,8 +95,7 @@ python3 -IB tools/audit_action_pins.py --check-sha
 
 ## References
 
-- [AGENTS.md](AGENTS.md) -- Authoritative project and merge rules
-- [CLAUDE.md](CLAUDE.md) -- Repository overview and constraints
+- [AGENTS.md](AGENTS.md) -- Authoritative project rules, repository overview, and merge policy
 - [README.md](README.md) -- Project introduction and architecture tour
 - [docs/08-roadmap.md](docs/08-roadmap.md) -- Track L/M phases and gate criteria
 - [SECURITY.md](SECURITY.md) -- Security support policy and Coordinated Vulnerability Disclosure

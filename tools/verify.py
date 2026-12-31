@@ -133,7 +133,7 @@ _KO_TERMINOLOGY_SCAN = (
     "tools/doccheck/README.ko.md",
 )
 _PARITY_INPUTS = (
-    "CLAUDE.md",
+    "AGENTS.md",
     "compiler/prototype/Makefile",
     "compiler/prototype/frontend/units.cpp",
     "runtime/adapters/kcenon_ecosystem.json",
@@ -377,7 +377,6 @@ STAGE_INPUTS = {
         "docs/adr/adr-017-execution-engine-consolidation.ko.md",
         "CONTRIBUTING.md",
         "AGENTS.md",
-        "CLAUDE.md",
         "tests/ui/declarative/README.md",
         "tests/prototype/test_ast_freeze.py",
     ),

@@ -303,7 +303,7 @@ class TestAstFreeze611(unittest.TestCase):
         self.assertIn("제한적 선택지 B2", adr_ko)
         self.assertIn("#593", adr_ko)
 
-        for rel in ("CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md", "tests/ui/declarative/README.md"):
+        for rel in ("CONTRIBUTING.md", "AGENTS.md", "tests/ui/declarative/README.md"):
             text = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("mir, native", text, f"{rel} must document `// engines: mir, native`")
             self.assertIn("hand-derived expected output", text, f"{rel} must state expected-output requirement")

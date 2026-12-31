@@ -561,7 +561,7 @@ class ParityChecks(unittest.TestCase):
         self.put("runtime/abi/salus_rt_a.h", "#pragma once\n")
         self.put("runtime/abi/salus_rt_b.h", "#pragma once\n")
         self.put(
-            "CLAUDE.md",
+            "AGENTS.md",
             "- `libsalus_rt.a`: 2 C++20 runtime core sources + Monocypher\n"
             "- `stdlib/salus/`: 3 standard library modules\n",
         )
@@ -571,14 +571,14 @@ class ParityChecks(unittest.TestCase):
         stale = [(i["path"], i["message"]) for i in issues if i["code"] == "stale-doc-fact"]
         self.assertEqual(
             {p for p, _ in stale},
-            {"CLAUDE.md", "docs/guide/status.md", "docs/guide/status.ko.md"},
+            {"AGENTS.md", "docs/guide/status.md", "docs/guide/status.ko.md"},
         )
         self.assertTrue(any("RT_SOURCES .cpp count is 3" in m for _, m in stale))
         self.assertTrue(any("stdlib/salus/*.sal count is 4" in m for _, m in stale))
         self.assertTrue(any("salus_rt_*.h count is 2" in m for _, m in stale))
 
         self.put(
-            "CLAUDE.md",
+            "AGENTS.md",
             "- `libsalus_rt.a`: 3 C++20 runtime core sources + Monocypher\n"
             "- `stdlib/salus/`: 4 standard library modules\n",
         )
