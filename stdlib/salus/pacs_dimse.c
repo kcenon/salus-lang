@@ -784,12 +784,12 @@ static int peer_cert_matches_ae(SSL* ssl, const char* calling_ae) {
         GENERAL_NAMES_free(sans);
     }
     if (!matched) {
-        X509_NAME* subj = X509_get_subject_name(cert);
+        const X509_NAME* subj = X509_get_subject_name(cert);
         if (subj) {
             int pos = -1;
             while (!matched && (pos = X509_NAME_get_index_by_NID(subj, NID_commonName, pos)) >= 0) {
-                X509_NAME_ENTRY* entry = X509_NAME_get_entry(subj, pos);
-                ASN1_STRING* astr = entry ? X509_NAME_ENTRY_get_data(entry) : NULL;
+                const X509_NAME_ENTRY* entry = X509_NAME_get_entry(subj, pos);
+                const ASN1_STRING* astr = entry ? X509_NAME_ENTRY_get_data(entry) : NULL;
                 if (astr) {
                     const unsigned char* data = ASN1_STRING_get0_data(astr);
                     int len = ASN1_STRING_length(astr);
