@@ -748,12 +748,8 @@ static const char* cmd_get_str(const DicomDataset* cmd, uint16_t elem) {
     return t->value;
 }
 
+#if !defined(SALUS_PACS_NO_TLS)
 static int peer_cert_matches_ae(SSL* ssl, const char* calling_ae) {
-#if defined(SALUS_PACS_NO_TLS)
-    (void)ssl;
-    (void)calling_ae;
-    return 0;
-#else
     if (!ssl || !calling_ae || !*calling_ae) return 0;
     size_t ae_len = strlen(calling_ae);
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
@@ -803,8 +799,8 @@ static int peer_cert_matches_ae(SSL* ssl, const char* calling_ae) {
     }
     X509_free(cert);
     return matched;
-#endif
 }
+#endif
 
 typedef struct {
     uint8_t pc_id;
