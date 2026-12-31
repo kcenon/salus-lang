@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-73",
+  "status": "tested",
+  "scope": "prototype-precise-panic-opt: MIR, -O0, -O2, -O3, and --release preserve pre-panic stdout/audit/extern C effect order without hoisting post-panic effects across panic sites while executing unwind ~T() audit",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/perf/test_perf_guarantees.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

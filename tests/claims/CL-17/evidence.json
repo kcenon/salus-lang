@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-17",
+  "status": "tested",
+  "scope": "prototype-llvm-ir-erasure: unit arithmetic LLVM IR matches raw scalar IR, unit conversions emit minimal scalar ops without heap allocation, and Quantity monomorphization erases units",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/perf/test_perf_guarantees.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

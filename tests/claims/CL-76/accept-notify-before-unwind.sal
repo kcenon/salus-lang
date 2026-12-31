@@ -1,0 +1,34 @@
+module cl76_accept_notify_before_unwind;
+// claim: CL-76
+// rule: 처리 가능한 태스크 패닉 시 감독자 알림이 해당 태스크의 첫 소멸자 실행보다 먼저 기록되고, 정상 종료 태스크에는 패닉 알림이 없어야 한다. 언와인드가 끝난 뒤에 감독자에게 알리거나 정상 종료에 오알림을 내는 결함을 가려낸다
+// release
+// out: ok-normal=true
+// out: ok-panic=false
+// audit: normal-drop
+// audit: notify-1
+// audit: panic-drop
+
+struct Resource {
+    label: str;
+    ~Resource() { trace::audit(self.label); }
+}
+
+fn on_fail(attempt: i32) {
+    trace::audit(f"notify-{attempt}");
+}
+
+async fn healthy_child() {
+    let _r = Resource { label: "normal-drop" };
+}
+
+async fn panicking_child() {
+    let _r = Resource { label: "panic-drop" };
+    assert(false);
+}
+
+async fn main() {
+    let ok1 = task::supervise(0, 10, healthy_child(), on_fail).await;
+    io::println(f"ok-normal={ok1}");
+    let ok2 = task::supervise(0, 10, panicking_child(), on_fail).await;
+    io::println(f"ok-panic={ok2}");
+}

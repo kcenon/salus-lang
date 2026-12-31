@@ -1417,6 +1417,46 @@ class StdlibMedicalModulesTests(unittest.TestCase):
         )
         self.assert_mir_and_native(src, expected)
 
+    def test_cl21_hl7_required_id_and_order_fields_ae_matrix(self) -> None:
+        """CL-21: missing MSH-10, PID-3, ORM ORC-2, or OBR-4 yields AE by default across 3 engines."""
+        src = (
+            "module demo.cl21_ae;\n"
+            "import salus.hl7;\n\n"
+            "fn classify(raw: str) -> str {\n"
+            "    match hl7::parse(raw) {\n"
+            "        Err(_) => \"AE:PARSE\",\n"
+            "        Ok(msg) => {\n"
+            "            if msg.patient_id_phi().is_none() {\n"
+            "                let ack = hl7::build_ack(&msg, \"AE\", \"MISSING_PID3\", \"GW\", \"HOSP\").unwrap_or(\"\");\n"
+            "                return if text::contains(ack, \"MSA|AE|\") { \"AE:PID3\" } else { \"ERR\" };\n"
+            "            }\n"
+            "            if msg.message_type() == \"ORM^O01\" {\n"
+            "                let orc2 = msg.field(\"ORC\", 2).unwrap_or(\"\");\n"
+            "                let obr4 = msg.field(\"OBR\", 4).unwrap_or(\"\");\n"
+            "                if text::byte_len(orc2) == 0 {\n"
+            "                    let ack = hl7::build_ack(&msg, \"AE\", \"MISSING_ORC2\", \"GW\", \"HOSP\").unwrap_or(\"\");\n"
+            "                    return if text::contains(ack, \"MSA|AE|\") { \"AE:ORC2\" } else { \"ERR\" };\n"
+            "                }\n"
+            "                if text::byte_len(obr4) == 0 {\n"
+            "                    let ack = hl7::build_ack(&msg, \"AE\", \"MISSING_OBR4\", \"GW\", \"HOSP\").unwrap_or(\"\");\n"
+            "                    return if text::contains(ack, \"MSA|AE|\") { \"AE:OBR4\" } else { \"ERR\" };\n"
+            "                }\n"
+            "            }\n"
+            "            let ack = hl7::build_ack(&msg, \"AA\", \"OK\", \"GW\", \"HOSP\").unwrap_or(\"\");\n"
+            "            if text::contains(ack, \"MSA|AA|\") { \"AA\" } else { \"ERR\" }\n"
+            "        },\n"
+            "    }\n"
+            "}\n\n"
+            "fn main() {\n"
+            "    io::println(classify(\"MSH|^~\\\\&|HIS|H|GW|H|20260101||ADT^A01||P|2.5.1\\rPID|1||MRN-1\\r\"));\n"
+            "    io::println(classify(\"MSH|^~\\\\&|HIS|H|GW|H|20260101||ADT^A01|C1|P|2.5.1\\rPID|1||\\r\"));\n"
+            "    io::println(classify(\"MSH|^~\\\\&|HIS|H|GW|H|20260101||ORM^O01|C2|P|2.5.1\\rPID|1||MRN-2\\rORC|NW|\\rOBR|1|||CT-CHEST\\r\"));\n"
+            "    io::println(classify(\"MSH|^~\\\\&|HIS|H|GW|H|20260101||ORM^O01|C3|P|2.5.1\\rPID|1||MRN-3\\rORC|NW|ORD-3\\rOBR|1|||\\r\"));\n"
+            "    io::println(classify(\"MSH|^~\\\\&|HIS|H|GW|H|20260101||ORM^O01|C4|P|2.5.1\\rPID|1||MRN-4\\rORC|NW|ORD-4\\rOBR|1|||CT-CHEST\\r\"));\n"
+            "}\n"
+        )
+        self.assert_three_engines(src, "AE:PARSE\nAE:PID3\nAE:ORC2\nAE:OBR4\nAA\n")
+
 
 if __name__ == "__main__":
     unittest.main()

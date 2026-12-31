@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-66",
+  "status": "tested",
+  "scope": "prototype-p1b-raw-dump-policy: raw diagnostic dumps are disabled by default, rejected without explicit --consent, and encrypted with bounded TTL when approved; long-term 3D GPU frame capture remains out of scope",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_cli_seal_diagnostics.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

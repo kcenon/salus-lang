@@ -1,0 +1,11 @@
+#![safety_class(B)]
+module main;
+// claim: CL-13
+// rule: 같은 안전 등급(Class B -> Class B) 모듈 가져오기는 허용되어 정상 실행되어야 한다. 모든 모듈 가져오기를 등급 위반으로 과잉 거부하는 결함을 가려낸다
+// release
+// out: 42
+import peer;
+
+fn main() {
+    io::println(peer::calibrated_dose());
+}

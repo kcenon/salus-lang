@@ -1,0 +1,14 @@
+module cl37_fails_int_unit_overflow;
+// claim: CL-37
+// rule: 정수 단위 배율 환산에서 곱셈이 대상 정수 범위를 넘기면 E_RUNTIME으로 패닉해야 한다. 단위 환산 배율 곱셈에서 오버플로 검사를 생략하는 결함을 가려낸다
+// release
+// out: 1000 ms
+
+fn to_ms(v: i32[s]) -> i32[ms] {
+    v as i32[ms] // fails: E_RUNTIME
+}
+
+fn main() {
+    io::println(to_ms(1[s]));
+    io::println(to_ms(2147484[s]));
+}

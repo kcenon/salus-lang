@@ -1,0 +1,18 @@
+module cl39_reject_parallel_borrow;
+// claim: CL-39
+// rule: 다른 스레드에서 실행하는 병렬 태스크(spawn_parallel)에는 외부 참조를 넘길 수 없으며 E_BORROW로 거부해야 한다. 병렬 워커로의 대여 탈출을 허용하는 결함을 가려낸다
+
+struct Frame {
+    width: i32;
+}
+
+fn measure(f: &Frame) -> i32 {
+    f.width
+}
+
+async fn main() {
+    let frame = Frame { width: 512 };
+    task::scope(async |s| {
+        s.spawn_parallel(measure(&frame)); // reject: E_BORROW
+    }).await;
+}

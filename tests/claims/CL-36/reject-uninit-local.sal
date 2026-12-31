@@ -1,0 +1,8 @@
+module cl36_reject_uninit_local;
+// claim: CL-36
+// rule: 초기화하지 않은 지역 변수 선언 및 읽기는 컴파일 타임에 거부해야 한다. 미초기화 지역 바인딩을 허용하는 결함을 가려낸다
+
+fn main() {
+    let x: i32; // reject: E_SYNTAX
+    io::println(x);
+}

@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-45",
+  "status": "tested",
+  "scope": "prototype-mir-hot-reload: debugger hot reload applies compatible function body revisions for subsequent calls while preserving active frames and layouts, rejecting signature/layout changes and pending/suspended async futures",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_cli_debug_reload.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

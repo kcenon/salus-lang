@@ -1,0 +1,15 @@
+module cl34_reject_fallible_dtor;
+// claim: CL-34
+// rule: 소멸자는 실패(Result)나 반환 타입을 선언할 수 없으며 E_SYNTAX로 거부해야 한다. 반환 타입이 있는 소멸자를 허용하는 파서 결함을 가려낸다
+
+struct Guard {
+    id: i32;
+    ~Guard() -> Result<void> { // reject: E_SYNTAX
+        Ok(())
+    }
+}
+
+fn main() {
+    let g = Guard { id: 1 };
+    io::println(g.id);
+}
