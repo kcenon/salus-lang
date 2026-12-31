@@ -782,13 +782,61 @@ bool hal_approved_of_pos(const Program& program, const Position& pos) {
     return program.hal_approved && program.safety_class == 'C';
 }
 
-bool is_statically_bounded_class_c_index(const Expr& e, const detail::Analysis& analysis) {
+bool pattern_binds_name(const Pattern& pat, std::string_view a, std::string_view b) {
+    if (pat.kind == Pattern::Kind::Binding && (pat.path == a || pat.path == b)) return true;
+    for (const auto& f : pat.fields) {
+        if (pattern_binds_name(f.pattern, a, b)) return true;
+    }
+    return false;
+}
+
+bool body_preserves_seq_and_idx(const Expr& body, std::string_view idx_var, std::string_view seq_var);
+
+bool stmt_preserves_seq_and_idx(const Statement& st, std::string_view idx_var, std::string_view seq_var) {
+    if (st.kind == Statement::Kind::Let && (st.name == idx_var || st.name == seq_var)) return false;
+    for (const auto& p : st.patterns) {
+        if (pattern_binds_name(p, idx_var, seq_var)) return false;
+    }
+    for (const auto& v : st.values) {
+        if (!body_preserves_seq_and_idx(v, idx_var, seq_var)) return false;
+    }
+    return true;
+}
+
+bool body_preserves_seq_and_idx(const Expr& e, std::string_view idx_var, std::string_view seq_var) {
+    if (e.kind == Expr::Kind::Assign && !e.args.empty() && e.args[0].kind == Expr::Kind::Name &&
+        (e.args[0].text == idx_var || e.args[0].text == seq_var)) {
+        return false;
+    }
+    for (const auto& arm : e.arms) {
+        for (const auto& p : arm.patterns) {
+            if (pattern_binds_name(p, idx_var, seq_var)) return false;
+        }
+    }
+    for (const auto& arg : e.args) {
+        if (!body_preserves_seq_and_idx(arg, idx_var, seq_var)) return false;
+    }
+    for (const auto& st : e.body) {
+        if (!stmt_preserves_seq_and_idx(st, idx_var, seq_var)) return false;
+    }
+    return true;
+}
+
+bool is_statically_bounded_class_c_index(
+    const Expr& e, const detail::Analysis& analysis,
+    const std::vector<std::pair<std::string, std::string>>& bounded_seq_loops) {
     if (e.args.size() != 2) return false;
     const auto ait = analysis.exprs.find(&e.args[0]);
     if (ait == analysis.exprs.end()) return false;
     const detail::Type& arr_ref = ait->second.type.referent();
-    if (arr_ref.kind != Kind::Array || arr_ref.length <= 0) return false;
     const Expr& idx_expr = e.args[1];
+    if ((arr_ref.kind == Kind::Array || arr_ref.kind == Kind::Slice) &&
+        e.args[0].kind == Expr::Kind::Name && idx_expr.kind == Expr::Kind::Name) {
+        for (const auto& [loop_idx, loop_seq] : bounded_seq_loops) {
+            if (loop_idx == idx_expr.text && loop_seq == e.args[0].text) return true;
+        }
+    }
+    if (arr_ref.kind != Kind::Array || arr_ref.length <= 0) return false;
     if (idx_expr.kind == Expr::Kind::Number && idx_expr.unit.empty() && !idx_expr.text.empty()) {
         bool all_digits = true;
         std::int64_t val = 0;
@@ -1113,6 +1161,7 @@ void enforce_expr_and_stmt_safety_class(
         return it == method_origins.end() ? f : it->second;
     };
 
+    std::vector<std::pair<std::string, std::string>> bounded_seq_loops;
     std::function<void(const Expr&, bool, bool, bool, bool)> walk_expr;
     std::function<void(const Statement&, bool, bool, bool, bool)> walk_stmt;
     std::function<void(const std::vector<Statement>&, bool, bool, bool, bool)> walk_stmts;
@@ -1148,7 +1197,7 @@ void enforce_expr_and_stmt_safety_class(
             if (cls == 'C') {
                 if (analysis && e.kind == Expr::Kind::Index && e.args.size() == 2 &&
                     e.args[1].kind != Expr::Kind::Range &&
-                    !is_statically_bounded_class_c_index(e, *analysis)) {
+                    !is_statically_bounded_class_c_index(e, *analysis, bounded_seq_loops)) {
                     throw Diagnostic{
                         e.pos, "E_PROFILE",
                         "unchecked runtime indexing is forbidden in IEC 62304 Class C; use `.get(i)` or a statically bounded `[T; N]` index [CL-18]"};
@@ -1269,13 +1318,47 @@ void enforce_expr_and_stmt_safety_class(
         const bool is_closure_body = is_closure || e.closure_invocation;
         const bool is_loop = e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
                              e.kind == Expr::Kind::For || e.kind == Expr::Kind::Loop;
+        std::optional<std::pair<std::string, std::string>> pushed_seq_loop;
+        if (cls == 'C' && analysis && e.kind == Expr::Kind::For && !e.for_await &&
+            e.args.size() >= 2 && e.arms.size() == 1 && e.arms[0].patterns.size() == 1 &&
+            e.arms[0].patterns[0].kind == Pattern::Kind::Binding) {
+            const Expr& iter = e.args[0];
+            if (iter.kind == Expr::Kind::Range && iter.text == ".." && !iter.range_open_start &&
+                iter.args.size() == 2) {
+                const auto lo_it = analysis->exprs.find(&iter.args[0]);
+                const bool zero_lo =
+                    (lo_it != analysis->exprs.end() && lo_it->second.i32_literal == 0) ||
+                    (iter.args[0].kind == Expr::Kind::Number && iter.args[0].text == "0");
+                const Expr& hi = iter.args[1];
+                if (zero_lo && hi.kind == Expr::Kind::Method && hi.text == "len" &&
+                    hi.args.size() == 1 && hi.args[0].kind == Expr::Kind::Name) {
+                    const auto seq_it = analysis->exprs.find(&hi.args[0]);
+                    if (seq_it != analysis->exprs.end()) {
+                        const Kind sk = seq_it->second.type.referent().kind;
+                        const std::string& iv = e.arms[0].patterns[0].path;
+                        const std::string& sv = hi.args[0].text;
+                        if ((sk == Kind::Slice || sk == Kind::Array) &&
+                            body_preserves_seq_and_idx(e.args[1], iv, sv)) {
+                            pushed_seq_loop = std::pair<std::string, std::string>{iv, sv};
+                        }
+                    }
+                }
+            }
+        }
+        std::vector<std::pair<std::string, std::string>> saved_seq_loops;
+        if (is_closure) {
+            saved_seq_loops.swap(bounded_seq_loops);
+        }
         for (std::size_t ai = 0; ai < e.args.size(); ++ai) {
             bool arg_in_loop = in_loop;
             if (e.kind == Expr::Kind::For) arg_in_loop = (ai == 1) ? true : in_loop;
             else if (is_loop) arg_in_loop = true;
             else if (is_closure) arg_in_loop = false;
+            const bool active_push = (ai == 1 && pushed_seq_loop.has_value());
+            if (active_push) bounded_seq_loops.push_back(*pushed_seq_loop);
             walk_expr(e.args[ai], has_plaintext_allow, arg_in_loop,
                       is_closure ? false : expr_init, is_closure ? false : expr_main);
+            if (active_push) bounded_seq_loops.pop_back();
         }
         const std::vector<Statement>* body_stmts = &e.body;
         if (is_closure_body && analysis) {
@@ -1283,8 +1366,18 @@ void enforce_expr_and_stmt_safety_class(
                 body_stmts = &it->second.closure->body.body;
             }
         }
+        std::vector<std::pair<std::string, std::string>> saved_body_loops;
+        if (is_closure_body && !is_closure) {
+            saved_body_loops.swap(bounded_seq_loops);
+        }
         walk_stmts(*body_stmts, has_plaintext_allow, is_closure_body ? false : (is_loop ? true : in_loop),
                    is_closure_body ? false : expr_init, is_closure_body ? false : expr_main);
+        if (is_closure_body && !is_closure) {
+            bounded_seq_loops.swap(saved_body_loops);
+        }
+        if (is_closure) {
+            bounded_seq_loops.swap(saved_seq_loops);
+        }
     };
 
     walk_stmt = [&](const Statement& st, bool parent_plaintext_allow, bool in_loop, bool st_init, bool st_main) {

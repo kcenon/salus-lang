@@ -958,6 +958,55 @@ int32_t salus_rt_pacs_det_roi_mean_hu(const char* le16_hex, int32_t signed_rep,
     return SALUS_PACS_OK;
 }
 
+static double det_sqrt_f64(double x) {
+    uint64_t bits = 0ULL;
+    memcpy(&bits, &x, sizeof(bits));
+    if ((bits & 0x7fffffffffffffffULL) == 0ULL) return x;
+    if ((bits >> 63) != 0ULL || ((bits >> 52) & 0x7ffULL) == 0x7ffULL) return x;
+    int exp = (int)((bits >> 52) & 0x7ffULL);
+    uint64_t sig = bits & 0x000fffffffffffffULL;
+    if (exp == 0) {
+        exp = 1;
+        while ((sig & (1ULL << 52)) == 0ULL) {
+            sig <<= 1;
+            --exp;
+        }
+    } else {
+        sig |= (1ULL << 52);
+    }
+    exp -= 1023;
+    if (exp & 1) {
+        sig <<= 1;
+        --exp;
+    }
+    uint64_t q = 0ULL;
+    uint64_t rem = 0ULL;
+    for (int i = 53; i >= 0; --i) {
+        uint64_t two = (2 * i >= 54) ? ((sig >> (2 * i - 54)) & 3ULL) : 0ULL;
+        rem = (rem << 2) | two;
+        uint64_t cand = (q << 2) | 1ULL;
+        if (rem >= cand) {
+            rem -= cand;
+            q = (q << 1) | 1ULL;
+        } else {
+            q <<= 1;
+        }
+    }
+    uint64_t mant = q >> 1;
+    if ((q & 1ULL) != 0ULL && (rem != 0ULL || (mant & 1ULL) != 0ULL)) {
+        ++mant;
+    }
+    int out_exp = (exp / 2) + 1023;
+    if (mant == (1ULL << 53)) {
+        mant >>= 1;
+        ++out_exp;
+    }
+    uint64_t out_bits = ((uint64_t)out_exp << 52) | (mant & 0x000fffffffffffffULL);
+    double out = 0.0;
+    memcpy(&out, &out_bits, sizeof(out));
+    return out;
+}
+
 int32_t salus_rt_pacs_det_distance3_mm(double ax, double ay, double az,
                                        double bx, double by, double bz) {
     if (!isfinite(ax) || !isfinite(ay) || !isfinite(az) ||
@@ -972,7 +1021,7 @@ int32_t salus_rt_pacs_det_distance3_mm(double ax, double ay, double az,
     volatile double sz = dz * dz;
     volatile double sxy = sx + sy;
     volatile double sum = sxy + sz;
-    double dist = sqrt((double)sum);
+    double dist = det_sqrt_f64((double)sum);
     if (!isfinite(dist)) return SALUS_PACS_ERR_INVALID;
     SalusPacsTlsState* st = get_pacs_tls_state(1);
     if (!st) return SALUS_PACS_ERR_IO;
