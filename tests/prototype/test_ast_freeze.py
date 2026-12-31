@@ -183,6 +183,7 @@ class TestAstFreeze611(unittest.TestCase):
         commands = "\n".join([
             "let p: Option<*const u8> = make_ptr_opt()",
             "p.is_none()",
+            "Box::new(10)",
             "let b = Box::new(Guard { id: 7 })",
             ":own b",
             'let s = Secret::new("top-secret-token")',
@@ -210,6 +211,7 @@ class TestAstFreeze611(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, (extra, res.stderr))
                 self.assertEqual(res.stderr, "", (extra, res.stderr))
                 self.assertIn("true\n", res.stdout)
+                self.assertIn("<Box<i32>>\n", res.stdout)
                 self.assertIn("b : Box<Guard> (owned)\n", res.stdout)
                 self.assertIn("<secret>\n", res.stdout)
                 self.assertIn("16\n", res.stdout)

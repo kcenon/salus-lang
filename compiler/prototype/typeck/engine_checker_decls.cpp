@@ -198,13 +198,13 @@ Type Checker::check_cell(const Statement& st, Bindings<BindingType>& scope, cons
     supervised_children_.clear();
     if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
     InferScope infer_scope(*this);
-    const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
-                        st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
-                        st.kind == Statement::Kind::Expression ? check_effect_statement(single_value(st), scope) :
-                        check_expr(single_value(st), scope);
-    finalize_inference(&scope);
+    Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
+                  st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
+                  st.kind == Statement::Kind::Expression ? check_effect_statement(single_value(st), scope) :
+                  check_expr(single_value(st), scope);
+    finalize_inference(&scope, &result, st.pos);
     check_effects(loaded_effects);
-    return st.kind == Statement::Kind::Let ? resolve_type_vars(scope.locals.at(st.name)) : resolve_type_vars(result);
+    return st.kind == Statement::Kind::Let ? resolve_type_vars(scope.locals.at(st.name)) : result;
 }
 
 std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -1882,10 +1882,10 @@ void Checker::check_default(const Function& value, const Function& owner, std::s
     const FunctionBodyContext boundary(*this, value, false, owner.local);
     InferScope infer_scope(*this);
     const Expr& expression = value.default_expression();
-    const Type raw_actual = check_expected(expression, Scope{}, expected);
+    Type raw_actual = check_expected(expression, Scope{}, expected);
     require_signature_type(expected, raw_actual, expression.pos, value.name);
-    finalize_inference();
-    const Type actual = resolve_type_vars(raw_actual);
+    finalize_inference(nullptr, &raw_actual, expression.pos);
+    const Type actual = raw_actual;
     if (actual.kind == Kind::Number) {
         using K = Expr::Kind;
         const Expr& magnitude = expression.kind == K::Unary && expression.text == "-" ? expression.args.front() : expression;
