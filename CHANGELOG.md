@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Claim Verification, Precision Mode & Clinical Sub-Scopes (`#632`-`#636`)
+- **Full 78-Claim Ledger Verification & 23/23 P0 Hazards (`#632`, `#633`)**: Verified all remaining `Design only` Guarantee and clinical safety claims (`CL-10`, `CL-14`, `CL-15`, `CL-18`, `CL-23`, `CL-24`, `CL-26`, `CL-28`-`CL-30`, `CL-33`, `CL-38`, `CL-40`, `CL-46`, `CL-47`, `CL-49`, `CL-51`, `CL-53`, `CL-55`-`CL-58`, `CL-65`, `CL-67`-`CL-69`, `CL-71`, `CL-74`, `CL-75`, `CL-77`, `CL-78`), added `stdlib/salus/clinical/*.sal` domain modules, and completed `23/23` P0 hazard controls (`240/240` acceptance scenarios, `0` controls without scenarios).
+- **MIR Precision Mode (`--precise`) for `CL-16`, `CL-25`, and `CL-48` (`#634`)**: Implemented `salus run --precise` and `salus debug --precise` covering provenance/Stacked-Borrows UB detection (`[precision-ub]`), post-reveal dynamic PHI taint tracking (`[W_PHI_PRECISE]`), and effect-suppressed time-travel step-back/rewind with irreversible native I/O barriers, moving `spec/claims.md` to `19 Evidenced / 59 Tested / 0 Design only` (`8/8` PHI/Secret claims `Tested`).
+- **Wave 2 Claim Sub-Scope Closures (`#635`)**: Closed prototype sub-scopes across `CL-09` (monotonic bounded synchronous DNS deadlines across C99/`kcenon`/`live_io` and bounded TLS idle-connection timeouts), `CL-11` (`Vec3<Lps/Ras>`, `DicomOrientation<Lps/Ras>`, typed DICOM IPP/IOP/PixelSpacing with exact decimal fraction parsing), `CL-39` (`CL-15` outer shared-borrow child cancellation cleanup across `task::timeout_at`), `CL-66` (default-disabled consent-approved XChaCha20-Poly1305 AEAD-encrypted audited `DisplayedFrame` capture), and `03 3.3` (`.checked_div()` and `--release` float fail-stop parity).
+- **Verification Depth Expansion (`#636`)**: Expanded declarative mutation-tested `.sal` claim suites from `36` to `63` `PROMOTED` claims (`267` `.sal` cases, parallelized execution, PID-safe mutation harness `20/20`), unblocked 3 doc examples via `tests/doc/prelude/` (`239` accepted, `13` blocked, `0` diagnostic-mismatch), and extended `review/p1a-semantics/` to `31/31` compiler-compared shared terms plus `seed 8504` combinatorial suite.
+
+### Execution Consolidation, Protected PACS v2 & Quality Snapshots (`#580`, `#628`-`#631`)
+- **Protected PACS v2 Client & Combined Provenance CI (`#580`, `#629`, `#630`)**: Added `stdlib/salus/pacs/{v2,client}.sal` with pre-allocation bounded HTTP/1.1 framing, `Secret<str>` zeroized bearer token transport, RAII handles, audit reveal gating, pinned `kcenon` build-stamp verification, and sanitized `review/phi-w13` / `review/phi-w14` evidence.
+- **Default Persistent MIR REPL, `AGENTS.md` Consolidation & Coverage Remediation (`#631`)**: Completed ADR-017 Gate 2 switching default `salus repl` to persistent `MirReplInterpreter`, consolidated root agent guidance into `AGENTS.md`, raised C99 shim coverage (`46.6% / 29.1%` -> `77.9% / 61.1%`) and full-TCB CI gates (`>= 78%` line / `>= 62%` branch + 19 per-file floors).
+- **Clean-Tree Full-TCB Quality Snapshots (`#628`, `quality-760534c`)**: Published clean-tree snapshots `review/quality/quality-8390517.{md,ko.md,json}` (`75.38% / 59.81%`, `126` files) and `review/quality/quality-760534c.{md,ko.md,json}` (`83.30% / 66.97%`, `130` files across 36 suites + C99 shims).
+
 ## [0.3.0-alpha.1] - 2026-12-28
 
 ### Phase 1–2 P0 Hardening & Stack RAII (`#586`, `#587`, `#588`, `#589`)
