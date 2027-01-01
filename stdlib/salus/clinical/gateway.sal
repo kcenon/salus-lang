@@ -4,7 +4,6 @@ module salus.clinical.gateway;
 import salus.audit;
 import salus.clinical.alert;
 import salus.clinical.fhir_client;
-import salus.clinical.hazard_models;
 import salus.clinical.ops;
 import salus.crypto;
 import salus.db;
@@ -162,10 +161,12 @@ export fn apply_hl7_order_or_patient_change(
             return Err(GatewayError { code: "E_A40_MRN_MISMATCH" });
         }
         let cur_ver = strings::parse_i32(dbh.get(f"job:{sop_uid}:ver").unwrap_or("1")).unwrap_or(1) + 1;
+        let next_pv = strings::parse_i32(dbh.get(f"job:{sop_uid}:patient_ver").unwrap_or("1")).unwrap_or(1) + 1;
         if dbh.put(f"job:{sop_uid}:patient", new_mrn, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
         if dbh.put(f"job:{sop_uid}:order", order_id, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
         if dbh.put(f"job:{sop_uid}:state", "LINKED", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
         if dbh.put(f"job:{sop_uid}:ver", f"{cur_ver}", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.put(f"job:{sop_uid}:patient_ver", f"{next_pv}", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
         if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
         let _ = alog.append("hl7", "patient.a40_auto_rematch", sop_uid, now_ms);
         return Ok("LINKED");

@@ -613,6 +613,24 @@ class GatewayProductClaimsTests(unittest.TestCase):
             ch3 = self.run_driver("hl7-change", db_path, audit_path, "sop-30", "ADT_A40", "MRN-30", "MRN-30-SURV", "ORD-30")
             self.assertEqual(ch3, "res=LINKED|ver=2|pat=MRN-30-SURV")
 
+    def test_cl30_a40_merge_invalidates_decision_taken_before_merge(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = str(Path(td) / "gw30a40.db")
+            audit_path = str(Path(td) / "gw30a40.audit")
+            sop = "sop-30-a40"
+            self.run_driver("enqueue", db_path, audit_path, sop, "study-30", "MRN-30", str(Path(td) / "q.dcm"))
+            merged = self.run_driver("hl7-change", db_path, audit_path, sop, "ADT_A40", "MRN-30", "MRN-30-SURV", "ORD-30")
+            self.assertEqual(merged, "res=LINKED|ver=2|pat=MRN-30-SURV")
+            target = ("fhir-register", db_path, audit_path, sop, "127.0.0.1", str(self._fhir.port), f"/ImagingStudy/{sop}")
+            # The pre-merge decision (patient_ver=1) is refused before the initiation audit and the FHIR write.
+            self.assertEqual(self.run_driver(*target, "1", "1", "0"), "result=E_STALE_VERSION_BLOCKED")
+            self.assertEqual(self._fhir.write_counts.get(sop, 0), 0)
+            self.assertNotIn("fhir.initiate", Path(audit_path).read_text(encoding="utf-8"))
+            # Control: a decision on the post-merge patient version proceeds and writes once.
+            self.assertEqual(self.run_driver(*target, "1", "2", "0"), "result=DONE")
+            self.assertEqual(self._fhir.write_counts.get(sop, 0), 1)
+            self.assertIn("fhir.initiate", Path(audit_path).read_text(encoding="utf-8"))
+
     def test_cl78_dicom_first_write_coercion_and_post_coercion_hash(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             db_path = str(Path(td) / "gw78.db")
