@@ -67,44 +67,44 @@
    "date": "2026-12-19"
   },
   {
-   "id": "units.cpp:121:32:ge-gt",
+   "id": "units.cpp:123:32:ge-gt",
    "file": "units.cpp",
-   "source_sha256": "552067ab32a67d363aedef0b64f4d90eeb97c79c7f5563c0f1015b17656b81ac",
-   "reason": "scale[i]가 0일 때만 결과가 달라지는데(분자 대신 분모를 고른다), 바로 뒤 반복(122행)이 abs(scale[i]) = 0번 돌아 고른 값을 쓰지 않는다. 0이 아니면 >=와 >가 같은 쪽을 고른다",
-   "judged_by": "자동화 세션(묶음 4 구현 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
-   "date": "2026-12-19"
+   "source_sha256": "48d4b117f34280b23a2beb1001d330d1a332bdbc52197093b32998043584ee3a",
+   "reason": "scale[i]가 0일 때만 결과가 달라지는데(분자 대신 분모를 고른다), 바로 뒤 반복(124행)이 abs(scale[i]) = 0번 돌아 고른 값을 쓰지 않는다. 0이 아니면 >=와 >가 같은 쪽을 고른다",
+   "judged_by": "자동화 세션(묶음 4 구현 담당, 2027-01-01 현행 소스 재검증 완료). kcenon의 확인 전이다",
+   "date": "2027-01-01"
   },
   {
-   "id": "units.cpp:128:25:lt-le",
+   "id": "units.cpp:130:25:lt-le",
    "file": "units.cpp",
-   "source_sha256": "552067ab32a67d363aedef0b64f4d90eeb97c79c7f5563c0f1015b17656b81ac",
-   "reason": "residual.num이 0이면 함수 첫 줄(110행)에서 0.0을 돌려주므로 128행에는 0이 아닌 분자만 온다. 0이 아닌 정수에서 < 0과 <= 0은 같다",
-   "judged_by": "자동화 세션(묶음 4 구현 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
-   "date": "2026-12-19"
+   "source_sha256": "48d4b117f34280b23a2beb1001d330d1a332bdbc52197093b32998043584ee3a",
+   "reason": "residual.num이 0이면 함수 첫 줄(112행)에서 0.0을 돌려주므로 130행에는 0이 아닌 분자만 온다. 0이 아닌 정수에서 < 0과 <= 0은 같다",
+   "judged_by": "자동화 세션(묶음 4 구현 담당, 2027-01-01 현행 소스 재검증 완료). kcenon의 확인 전이다",
+   "date": "2027-01-01"
   },
   {
-   "id": "units.cpp:356:20:lt-le",
+   "id": "units.cpp:360:20:lt-le",
    "file": "units.cpp",
-   "source_sha256": "552067ab32a67d363aedef0b64f4d90eeb97c79c7f5563c0f1015b17656b81ac",
+   "source_sha256": "48d4b117f34280b23a2beb1001d330d1a332bdbc52197093b32998043584ee3a",
    "reason": "suffix == index_이면 본문이 index_ = suffix로 값을 바꾸지 않는다. 조건의 find_atom은 부작용이 없다",
-   "judged_by": "자동화 세션(측정 1 처리 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
-   "date": "2026-12-19"
+   "judged_by": "자동화 세션(측정 1 처리 담당, 2027-01-01 현행 소스 재검증 완료). kcenon의 확인 전이다",
+   "date": "2027-01-01"
   },
   {
-   "id": "units.cpp:726:40:gt-ge",
+   "id": "units.cpp:767:37:gt-ge",
    "file": "units.cpp",
-   "source_sha256": "552067ab32a67d363aedef0b64f4d90eeb97c79c7f5563c0f1015b17656b81ac",
+   "source_sha256": "48d4b117f34280b23a2beb1001d330d1a332bdbc52197093b32998043584ee3a",
    "reason": "지수가 0인 항목에서만 결과가 달라진다. 처리계가 만드는 Unit은 parse_unit·combine_units(둘 다 add_exponent로 지수를 더하고 0이 되면 항목을 지운다), difference_unit(지수 1), engine_checker_decls.cpp의 Quantity 탐침(지수 1), 빈 Unit{}뿐이어서 unit_text가 받는 Unit에는 지수 0 항목이 없다. 지수가 0이 아니라는 불변식은 units.cpp 머리 주석에 적혀 있다",
-   "judged_by": "자동화 세션(측정 1 처리 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
-   "date": "2026-12-19"
+   "judged_by": "자동화 세션(측정 1 처리 담당, 2027-01-01 현행 소스 재검증 완료). kcenon의 확인 전이다",
+   "date": "2027-01-01"
   },
   {
-   "id": "units.cpp:728:28:lt-le",
+   "id": "units.cpp:769:25:lt-le",
    "file": "units.cpp",
-   "source_sha256": "552067ab32a67d363aedef0b64f4d90eeb97c79c7f5563c0f1015b17656b81ac",
-   "reason": "726:40:gt-ge와 같다. 지수가 0인 항목에서만 '/'를 붙이는지가 달라지고, 처리계가 만드는 Unit(Quantity 탐침 지수 1 포함)에는 지수 0 항목이 없다. 지수가 0이 아니라는 불변식은 units.cpp 머리 주석에 적혀 있다",
-   "judged_by": "자동화 세션(측정 1 처리 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
-   "date": "2026-12-19"
+   "source_sha256": "48d4b117f34280b23a2beb1001d330d1a332bdbc52197093b32998043584ee3a",
+   "reason": "767:37:gt-ge와 같다. 지수가 0인 항목에서만 '/'를 붙이는지가 달라지고, 처리계가 만드는 Unit(Quantity 탐침 지수 1 포함)에는 지수 0 항목이 없다. 지수가 0이 아니라는 불변식은 units.cpp 머리 주석에 적혀 있다",
+   "judged_by": "자동화 세션(측정 1 처리 담당, 2027-01-01 현행 소스 재검증 완료). kcenon의 확인 전이다",
+   "date": "2027-01-01"
   }
  ]
 }

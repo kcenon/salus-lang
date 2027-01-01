@@ -60,6 +60,7 @@ jobs:
           SALUS_BIN: ${{ github.workspace }}/compiler/prototype/build/salus
         run: |
           python3 -B -m unittest tests/fuzz/differential/test_differential_parity.py -v
+          python3 -B -m unittest tests/fuzz/differential/test_independent_oracle.py -v
           python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
 
       - name: Run 3-engine hazard acceptance scenarios (test_acceptance.py)

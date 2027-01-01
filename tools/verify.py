@@ -169,6 +169,8 @@ REGRESSION_SUITES = {
         "tests/prototype/test_rt_pacs_bridge_abi.py"),
     "differential-parity": ("tests/fuzz/differential/test_differential_parity.py",
         PROCESSOR, "runtime/", "stdlib/", "tests/fuzz/"),
+    "independent-oracle": ("tests/fuzz/differential/test_independent_oracle.py",
+        PROCESSOR, "runtime/", "stdlib/", "tests/fuzz/"),
     "array-assign-and-float-range": ("tests/prototype/test_array_assign_and_float_range.py", PROCESSOR),
     "boundary-guardrails": (
         "tests/prototype/test_boundary_guardrails.py",
@@ -598,7 +600,7 @@ CI_PROFILES = {
         "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
         "opus55-runtime-systems", "opus55-stdlib-pure", "pacs-v2-decoder", "pacs-v2-client", "ref-returns-and-concept-check",
         "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules", "stdlib-tui", "sync-collections",
-        "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref", "g1-comparison", "suite-registry",
+        "three-engine-fuzz", "independent-oracle", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref", "g1-comparison", "suite-registry",
         "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
     ),
     "dicom-interop": (

@@ -429,7 +429,10 @@ def mutation_metrics(root, git, head, mutate):
         if data.get("sample"):
             continue  # 진단용 표본(--suites)은 판정 묶음이 달라 점수에 넣지 않는다(사전 등록의 "판정 묶음 대응")
         target = data["file"]
-        source_path = Path(root) / "compiler/prototype" / target
+        try:
+            source_path = Path(root) / "compiler/prototype" / mutate.resolve_proto_rel(Path(root), target)
+        except mutate.Infra:
+            source_path = Path(root) / "compiler/prototype" / target
         try:
             equivalents, stale_equivalents = mutate.load_equivalents(Path(root) / EQUIVALENT, target, data["source_sha256"])
         except (mutate.Infra, ValueError) as exc:
