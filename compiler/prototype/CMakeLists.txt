@@ -121,6 +121,7 @@ salus_add_compiler_layer(salus_typeck_obj
 salus_add_compiler_layer(salus_mir_obj
   mir/mir_lower.cpp
   mir/mir_lower_expr.cpp
+  mir/mir_precision.cpp
   mir/mir_vm.cpp
   mir/mir_vm_ops.cpp
   mir/mir_repl.cpp
