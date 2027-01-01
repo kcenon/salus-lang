@@ -295,7 +295,7 @@ STAGE_INPUTS = {
     "g2-prototype": (PROCESSOR, "tests/g2/", "review/g2-coverage/", _EXAMPLES),
     "g2-engines": _ENGINES,
     "g2-parity": (PROCESSOR, "tests/g2/", "review/p1a-semantics/"),
-    "claims": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
+    "claims": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf", "spec/claims.md"),
     "claims-evidence": ("tests/claims/", "spec/claims.md", "spec/claims.ko.md", Broad(".github/workflows/")),
     "perf-guarantees": (PROCESSOR, "tests/perf/", "tools/bench.py", "tests/bench/"),
     "p1b-acceptance": (PROCESSOR, "tests/prototype/test_p1b_acceptance.py"),
@@ -517,7 +517,7 @@ STAGE_INPUTS = {
     "cli-record-resume": _CLI,
     **REGRESSION_SUITES,
     "acceptance": (PROCESSOR, "stdlib/", "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
-    "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
+    "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf", "spec/claims.md"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
     # review/g1-ownership의 후보를 읽고 compiler/prototype의 Git 상태를 기록한다.
     "g1-comparison": (PROCESSOR, _PROTO_TESTS, "review/g1-comparison/", "review/g1-ownership/",

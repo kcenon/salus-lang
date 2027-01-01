@@ -19,10 +19,16 @@
 주장마다 갖춰야 할 사례 종류(정적 거부, 실행 중 실패, 허용)는 REQUIRED에 적는다. 허용 사례는 `reject`도 `fails`도
 없는 사례만 센다.
 네이티브 확인은 `clang++`가 없으면 건너뛴다.
+
+대장에서 "시험함"이나 "증거 확보"인 주장은 PROMOTED와 EXTERNAL 가운데 정확히 한 곳에 있어야 한다.
+OBSERVED는 아직 올리지 않은 주장의 목록이므로 그런 주장이 있으면 안 된다.
+사례가 없는 주장은 EXTERNAL에 적고, `evidence.json`의 `verification_tests`가 실제 시험 파일을 가리켜야 한다.
 """
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import json
 import os
 import re
 import shutil
@@ -51,6 +57,11 @@ PROMOTED = (
 # 좁은 재확인 없이 올렸고, 같은 날 커밋 전에 별도 세션이 재확인했다(변이 22건이 모두 해당 사례에서 실패, 차단 지적 없음).
 # CL-07과 CL-12는 각 evidence.json의 시제품 범위에서 승격했다.
 OBSERVED = ()
+# 선언형 사례 없이 `evidence.json`의 `verification_tests`가 가리키는 시험으로 검증하는 주장이다.
+EXTERNAL = (
+    "CL-01", "CL-09", "CL-16", "CL-25", "CL-45", "CL-46", "CL-47", "CL-48",
+    "CL-59", "CL-60", "CL-63", "CL-64", "CL-65", "CL-74", "CL-75",
+)
 # 주장마다 갖춰야 할 사례의 종류다. reject는 정적 거부 사례, fails는 검사를 통과한 뒤 실행 중에 멈추는 사례,
 # accept는 `reject`도 `fails`도 없는 허용 사례다. 기본은 거부와 허용이고, 실행 중 실패를 주장하거나 근거로 쓰는
 # 주장에는 fails를 더한다. CL-35(거짓 계약의 패닉과 부작용 계약식의 거부)와 CL-62(정적 거부와 실행 중 오류의
@@ -131,6 +142,45 @@ def diagnostics(stderr, base=ROOT):
 
 def native_compiler():
     return os.environ.get("SALUS_CLANGXX") or shutil.which("clang++")
+
+
+def ledger_statuses():
+    """주장 대장의 표에서 (주장, 상태 칸) 목록을 읽는다."""
+    rows = []
+    for row in (ROOT / "spec/claims.md").read_text().splitlines():
+        if re.match(r"\|\s*CL-\d+\s*\|", row):
+            cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", row)[1:-1]]
+            if len(cells) != 8:
+                raise ValueError(f"{cells[0]}: 대장의 행은 8칸이어야 한다({len(cells)}칸)")
+            rows.append((cells[0], cells[6]))
+    return rows
+
+
+class ClaimLedger(unittest.TestCase):
+    """대장의 주장이 하네스에서 말없이 빠지지 않는지 본다. 처리계가 없어도 실행한다."""
+
+    def test_every_verified_claim_is_accounted_for_once(self):
+        rows = ledger_statuses()
+        self.assertTrue(rows, "대장에서 주장을 읽지 못했다")
+        self.assertEqual(len({claim for claim, _ in rows}), len(rows), "대장에 같은 주장이 두 번 있다")
+        verified = {claim for claim, status in rows if status.startswith(("Tested", "Evidenced"))}
+        listed = Counter(PROMOTED + EXTERNAL)
+        for claim in sorted(verified):
+            with self.subTest(claim=claim):
+                self.assertNotIn(claim, OBSERVED, f"{claim}: 대장에서 올린 주장이므로 OBSERVED에서 PROMOTED로 옮긴다")
+                self.assertEqual(listed[claim], 1, f"{claim}: PROMOTED와 EXTERNAL 가운데 한 곳에만 적는다")
+        self.assertEqual(sorted(set(PROMOTED + EXTERNAL) - verified), [], "대장에서 올리지 않은 주장이 목록에 있다")
+
+    def test_external_claims_name_existing_tests(self):
+        for claim in EXTERNAL:
+            with self.subTest(claim=claim):
+                evidence = CASES / claim / "evidence.json"
+                self.assertTrue(evidence.is_file(), f"{claim}: evidence.json이 없다")
+                tests = json.loads(evidence.read_text()).get("verification_tests")
+                self.assertTrue(tests, f"{claim}: verification_tests가 비어 있다")
+                # 폴더는 사례가 없어도 존재하므로 근거로 치지 않는다.
+                self.assertEqual([test for test in tests if not (ROOT / test).is_file()], [],
+                                 f"{claim}: 없는 시험 파일을 가리킨다")
 
 
 @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")

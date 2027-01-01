@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-38",
   "status": "tested",
-  "scope": "salus-clinical-stream: salus.clinical.stream stage_ordered, stage_partitioned, and stage_run verify default global FIFO preservation under varying work durations, strict per-partition ordering across interleaved patients, and rejection of unpartitioned parallel or empty-key configurations across 3 engines",
+  "scope": "salus-clinical-stream: salus.clinical.stream stage_ordered, stage_partitioned, and stage_run, a deterministic sequential simulation that models processing time as work_units ticks, verify default global FIFO preservation under varying work durations, strict per-partition ordering across interleaved patients, and runtime Err rejection of unpartitioned parallel or empty-key configurations across 3 engines; concurrent task or thread execution is not exercised",
   "ci_workflows": [
     "prototype-regression.yml"
   ],

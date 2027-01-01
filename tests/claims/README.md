@@ -43,16 +43,17 @@ Each `.sal` file directly under a `CL-NN/` directory is a single test case. Case
 
 ## Claim Lists and Case Kinds
 
-`test_claims.py` divides claims into two lists and declares per-claim case-kind requirements separately.
+`test_claims.py` divides claims into three lists and declares per-claim case-kind requirements separately. Every claim marked "tested" or "evidenced" in the registry must appear in exactly one of `PROMOTED` and `EXTERNAL`, and must not appear in `OBSERVED`; otherwise the suite fails.
 
 | Name | Meaning |
 |---|---|
-| `PROMOTED` | Claims marked as "tested" in the registry |
+| `PROMOTED` | Claims marked as "tested" or "evidenced" in the registry that have cases in this suite |
 | `OBSERVED` | Claims whose cases pass but have not been promoted. Currently empty. CL-08 was here until a counterexample where a bound but unused `Result` slipped through was fixed in the implementation, after which it moved to `PROMOTED`. CL-11 (coordinate frames), CL-35 (contracts), and CL-70 (panics on indexing and division by zero) were held here because their test phases extended beyond P1a; on 2026-11-30, the owner directed proceeding per review guidance, updating the judgment criteria to promote them to scoped "tested" status and moving them to `PROMOTED`. They were promoted without a narrow re-verification and independently re-verified in a separate session before committing the same day (all 22 mutations failed on their respective cases with no blocking findings) |
-| `REQUIRED` | Required case kinds for each claim in either list (see the last two bullets of "Case Structure" above) |
+| `EXTERNAL` | Claims marked as "tested" or "evidenced" in the registry that have no cases here and are verified by other test files. Each claim's `evidence.json` must list at least one test in `verification_tests`, and every listed path must be an existing file |
+| `REQUIRED` | Required case kinds for each claim in `PROMOTED` or `OBSERVED` (see the last two bullets of "Case Structure" above) |
 
 ## Adding New Cases
 
 1. Derive expected outcomes from the claim statement and design document rules. Do not copy diagnostics or outputs produced by running the prototype.
 2. Write the case and expected outcomes first, then run it. If they disagree, determine whether the rule or the implementation is wrong before adjusting expectations, and file any implementation discrepancy in the [Anomaly List](../../docs/anomalies.md).
-3. When promoting a new claim, add its ID to `PROMOTED` and update the registry status and record document in the same commit. If it requires case kinds other than the default (rejection and acceptance), also record it in `REQUIRED`.
+3. When promoting a new claim, add its ID to `PROMOTED` (or to `EXTERNAL` if other test files verify it without cases here) and update the registry status and record document in the same commit. If it requires case kinds other than the default (rejection and acceptance), also record it in `REQUIRED`.

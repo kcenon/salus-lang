@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-25",
   "status": "tested",
-  "scope": "prototype-mir-precision-memory-model: salus run --precise verifies executed paths of safe Salus programs incur zero Salus-specific memory-model UB (provenance, Stacked-Borrows aliasing, and dynamic type invariants) while catching targeted unsafe counterexamples deterministically with [precision-ub] diagnostics (executed paths only; formal soundness proof remains out of scope)",
+  "scope": "prototype-mir-precision-memory-model: salus run --precise reports no memory-model UB on the executed paths of one safe-code corpus program and stops eight targeted unsafe counterexamples with [precision-ub] diagnostics (dangling raw pointers after scope exit, release, Vec removal, or Vec reallocation; Stacked-Borrows aliasing violations; type mismatch on raw pointer dereference); only accesses tracked by the detector are diagnosed, and stale references bound by match or if let patterns are not, so a run without diagnostics does not show absence of UB (executed paths only; formal soundness proof remains out of scope)",
   "ci_workflows": [
     "prototype-regression.yml"
   ],

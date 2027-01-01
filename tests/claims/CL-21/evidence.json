@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-21",
   "status": "tested",
-  "scope": "prototype-hl7-boundary: default AE response for missing mandatory identifier/order fields (MSH-10, PID-3, ORC-2, OBR-4) across 3 engines and acceptance scenarios; generated conformance profiles tracked under CL-51",
+  "scope": "prototype-hl7-boundary: salus.clinical.hl7_schema classify_original_ack returns AE by default for a missing MSH-10 across 3 engines; for PID-3, ORC-2, and OBR-4 the tests detect the missing field in test-program code and check only that salus.hl7 build_ack emits the requested AE, so a library default for those fields is not verified (classify_original_ack does not check OBR-4); generated conformance profiles tracked under CL-51",
   "ci_workflows": [
     "prototype-regression.yml",
     "prototype-quality.yml"
