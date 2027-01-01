@@ -2133,6 +2133,16 @@ MIR_CASES = (
          mir=(("type.kind", "Secret"),
               ("meta.builtin", "SecretNew PatientIdNew PatientIdFromPhi PhiAggregateCount PhiAggregateSumI32"),
               ("meta.method", "SecretCtEq SecretByteLen SecretIsEmpty SecretTryMlock PatientIdMatches PatientIdIsEmpty CodeAsStr"))),
+    Case("OK-mir-checked-div", "실수·단위 수량·정수의 .checked_div()를 MIR·네이티브 두 엔진이 실행한다",
+         f"{MIR_BASIS}; tests/prototype/test_wave2_claim_subscopes.py",
+         "module m;\nfn main() {\n"
+         "    let a = 7.5.checked_div(2.5).unwrap_or(-1.0);\n"
+         "    let b = 1.0.checked_div(0.0).is_none();\n"
+         "    let c = 10.checked_div(3).unwrap_or(-1);\n"
+         "    io::println(f\"{a}:{b}:{c}\");\n"
+         "}\n",
+         (0, "3:true:3\n", ""), RUNTIME,
+         mir=(("meta.method", "CheckedDiv"),)),
 )
 
 DOCUMENTATION_CASES = (
