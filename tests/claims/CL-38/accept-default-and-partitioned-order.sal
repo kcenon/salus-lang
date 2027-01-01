@@ -1,0 +1,40 @@
+#![safety_class(B)]
+module cl38_accept_default_and_partitioned_order;
+// claim: CL-38
+// rule: stream::stage preserves global FIFO order by default under varying work durations, preserves strict per-partition order in parallel, and rejects unpartitioned parallel or empty partition keys.
+// out: ordered=true:1,2,3
+// out: partitioned=true:false
+// out: unpartitioned_err=true
+// out: empty_key_err=true
+
+import salus.clinical.stream;
+
+fn main() {
+    var items = Vec::<stream::StreamItem>::new();
+    items.push(stream::StreamItem { seq: 1, partition_key: "P-A", work_units: 6, payload: "A01" });
+    items.push(stream::StreamItem { seq: 2, partition_key: "P-B", work_units: 1, payload: "A01" });
+    items.push(stream::StreamItem { seq: 3, partition_key: "P-A", work_units: 1, payload: "A08" });
+    items.push(stream::StreamItem { seq: 4, partition_key: "P-B", work_units: 1, payload: "A03" });
+
+    var seq_items = Vec::<stream::StreamItem>::new();
+    seq_items.push(stream::StreamItem { seq: 1, partition_key: "P-A", work_units: 5, payload: "m1" });
+    seq_items.push(stream::StreamItem { seq: 2, partition_key: "P-B", work_units: 1, payload: "m2" });
+    seq_items.push(stream::StreamItem { seq: 3, partition_key: "P-A", work_units: 3, payload: "m3" });
+    let ord = stream::stage_ordered(&seq_items);
+    io::println(f"ordered={stream::verify_total_order(&ord)}:{ord[0].seq},{ord[1].seq},{ord[2].seq}");
+
+    let pcfg = stream::partitioned_parallel_config(4);
+    match stream::stage_run(&items, &pcfg) {
+        Ok(pout) => {
+            io::println(f"partitioned={stream::verify_partition_order(&pout)}:{stream::verify_total_order(&pout)}");
+        },
+        Err(e) => io::println(f"err={e.message}"),
+    }
+
+    let ucfg = stream::unpartitioned_parallel_config(4);
+    io::println(f"unpartitioned_err={stream::stage_run(&items, &ucfg).is_err()}");
+
+    var bad = Vec::<stream::StreamItem>::new();
+    bad.push(stream::StreamItem { seq: 1, partition_key: "   ", work_units: 1, payload: "x" });
+    io::println(f"empty_key_err={stream::stage_run(&bad, &pcfg).is_err()}");
+}

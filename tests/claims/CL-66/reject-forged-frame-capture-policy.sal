@@ -1,0 +1,10 @@
+#![safety_class(B)]
+module cl66_reject_forged_frame_capture_policy;
+// claim: CL-66
+// rule: FrameCapturePolicy keeps its fields private so callers cannot forge an approved policy or bypass the 1..=90 day TTL gate (E_MODULE_PRIVATE).
+
+import salus.clinical.measure;
+
+fn main() {
+    let _forged = measure::FrameCapturePolicy { approved: true, consent_id: "BYPASS", retention_days: 365 }; // reject: E_MODULE_PRIVATE
+}

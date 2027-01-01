@@ -473,30 +473,40 @@ async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_section_2_9_registered_inputs_pass_values_and_check_each_pipe_stage(self):
         path, source = "docs/02-syntax.md", "tests/doc/prelude/med/doc_pipeline.sal"
+        stream_source = "tests/doc/prelude/med/stream.sal"
         declarations = (ROOT / source).read_text(encoding="utf-8")
+        stream_decls = (ROOT / stream_source).read_text(encoding="utf-8")
 
         def changed(old, new):
             self.assertIn(old, declarations)
             return {source: declarations.replace(old, new)}
 
-        # 전체 원문: values는 해석되고 인라인 클로저를 포함해 파이프라인이 stream 모듈 미지원 API에서 멈춘다.
-        full = self.registered_block(path, 245)
-        self.assertEqual((full["status"], self.observed(full)), ("blocked", [(258, 8, "E_NAME", "source")]), full)
-        self.assertIn("unknown function `stream::sink`", full["diagnostics"][0]["message"])
+        def changed_stream(old, new):
+            self.assertIn(old, stream_decls)
+            return {stream_source: stream_decls.replace(old, new)}
 
-        # 245행만 비운 사본: 246행과 249–252행을 등록 선언으로 통과하고 미지원 스트림 API에서 멈춘다.
+        # 전체 원문: values, 인라인 클로저, 동기 파이프라인과 스트림 파이프라인 전 단계가 등록 선언으로 통과한다.
+        full = self.registered_block(path, 245)
+        self.assertEqual((full["status"], self.observed(full)), ("accepted", []), full)
+
+        # 245행만 비운 사본: 246행, 249–252행, 255–258행이 모두 등록 선언으로 통과한다.
         rest = self.registered_block(path, 245, blank=(245,))
-        self.assertEqual(self.observed(rest), [(258, 8, "E_NAME", "source")], rest)
-        self.assertIn("unknown function `stream::sink`", rest["diagnostics"][0]["message"])
+        self.assertEqual(self.observed(rest), [], rest)
 
         # 앞 단계의 반환이 다음 단계의 인자로 대조된다(원문 단계에 다른 위치 인자가 없어 위치까지는 구별하지 않는다). 진단은 값을 낸 앞 단계의 호출 위치에 난다.
         for label, declaration, expected in (
                 ("정렬 단계가 다른 타입을 반환", changed("-> Series {", "-> SpacingCheck {"), (250, 8, "E_TYPE")),
                 ("간격 단계가 다른 타입을 반환", changed("-> SpacingCheck {", "-> Series {"), (251, 8, "E_TYPE")),
-                ("이름 있는 인자의 단위", changed("tolerance: f64[mm]", "tolerance: f64[s]"), (251, 33, "E_UNIT"))):
+                ("이름 있는 인자의 단위", changed("tolerance: f64[mm]", "tolerance: f64[s]"), (251, 33, "E_UNIT")),
+                ("스트림 필터 반환 타입 불일치", changed_stream("filter(s: Stream, pred: fn(&Hl7Msg) -> bool) -> Stream",
+                                                          "filter(s: Stream, pred: fn(&Hl7Msg) -> bool) -> ParsedStream"), (256, 8, "E_TYPE")),
+                ("스트림 스테이지 반환 타입 불일치", changed_stream("-> ParsedStream { ... }\nexport fn sink",
+                                                             "-> Stream { ... }\nexport fn sink"), (257, 8, "E_TYPE")),
+                ("스트림 워커 인자 타입 불일치", changed_stream("workers: i32", "workers: str"), (257, 8, "E_TYPE"))):
             with self.subTest(label):
                 item = self.registered_block(path, 245, blank=(245,), declarations=declaration)
-                self.assertEqual(self.observed(item)[0], (*expected, "source"), item)
+                self.assertEqual((item["diagnostics"][0]["line"], item["diagnostics"][0]["code"], item["diagnostics"][0]["origin"]),
+                                 (expected[0], expected[2], "source"), item)
 
         # 246행 주석의 FnMut 주장: 배타 수신자 push를 캡처하면 let으로 받는 사본이 거부된다.
         # push를 공유 수신자로 선언하면 같은 사본이 통과하므로 이 대조는 선언의 &mut self에 기댄다.
@@ -506,7 +516,38 @@ async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
         self.assertIn("a FnMut closure must be bound with var", rejected["diagnostics"][0]["message"])
         shared = self.registered_block(path, 245, blank=(245,), replace=let_bound,
                                        declarations=changed("push(&mut self", "push(&self"))
-        self.assertEqual(self.observed(shared), [(258, 8, "E_NAME", "source")], shared)
+        self.assertEqual(self.observed(shared), [], shared)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_2_6_registered_alarm_and_order_block_typechecks_exhaustiveness_and_let_else(self):
+        path, source = "docs/02-syntax.md", "tests/doc/prelude/med/doc_alarm.sal"
+        declarations = (ROOT / source).read_text(encoding="utf-8")
+
+        full = self.registered_block(path, 176)
+        self.assertEqual((full["status"], self.observed(full)), ("accepted", []), full)
+
+        missing_arm = self.registered_block(path, 176, blank=(187,))
+        self.assertEqual(self.observed(missing_arm), [(184, 5, "E_MATCH", "source")], missing_arm)
+
+        bad_percent = self.registered_block(
+            path, 176, declarations={source: declarations.replace("get(&self) -> i32", "get(&self) -> str")}
+        )
+        self.assertEqual((bad_percent["diagnostics"][0]["line"], bad_percent["diagnostics"][0]["code"],
+                          bad_percent["diagnostics"][0]["origin"]), (188, "E_TYPE", "source"), bad_percent)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_5_1_registered_plaintext_exemption_block_checks_allow_attribute(self):
+        path, source = "docs/05-network-hl7.md", "tests/doc/prelude/std/doc_plaintext_listener.sal"
+        declarations = (ROOT / source).read_text(encoding="utf-8")
+
+        full = self.registered_block(path, 55)
+        self.assertEqual((full["status"], self.observed(full)), ("accepted", []), full)
+
+        bad_addr = self.registered_block(
+            path, 55, declarations={source: declarations.replace("bind_plaintext(addr: str)", "bind_plaintext(addr: i32)")}
+        )
+        self.assertEqual((bad_addr["diagnostics"][0]["line"], bad_addr["diagnostics"][0]["code"],
+                          bad_addr["diagnostics"][0]["origin"]), (57, "E_TYPE", "source"), bad_addr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_section_2_10_registered_context_reaches_the_spawn_markers(self):
@@ -3145,8 +3186,8 @@ async fn main() {
         self.assertEqual(statuses["design-invalid"], 0, statuses)
         self.assertEqual(statuses["body-only"], 0, statuses)
         self.assertEqual(statuses["diagnostic-mismatch"], 0, statuses)
-        self.assertLessEqual(statuses["blocked"], 16, statuses)
-        self.assertGreaterEqual(statuses["accepted"], 236, statuses)
+        self.assertLessEqual(statuses["blocked"], 13, statuses)
+        self.assertGreaterEqual(statuses["accepted"], 239, statuses)
         self.assertGreaterEqual(statuses["expected-errors"], 17, statuses)
 
 

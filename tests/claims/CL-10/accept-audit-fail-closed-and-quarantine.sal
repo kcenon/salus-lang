@@ -1,0 +1,26 @@
+#![safety_class(B)]
+module cl10_accept_audit_fail_closed_and_quarantine;
+// claim: CL-10
+// rule: Audit outage blocks normal Phi reveal and patient-link decisions while preserving inbound studies in quarantine with pending audit; healthy audit records an entry and permits reveal.
+// audit: hz_p0_15.authorized_reveal
+// out: outage_reveal=false:E_AUDIT_BLOCKED:true
+// out: outage_link=false:E_AUDIT_BLOCKED
+// out: quarantine=true:QUARANTINED_PENDING_AUDIT:1:1
+// out: healthy_reveal=true:1:SYN-10
+
+import salus.clinical.hazard_models;
+
+fn main() {
+    var outage = hazard_models::audit_gate_new(false);
+    let r_blk = hazard_models::gate_normal_reveal(&mut outage, "clinician", "STUDY-10", Phi::new("SYN-10"), 1000);
+    let empty_val = r_blk.value == "";
+    io::println(f"outage_reveal={r_blk.allowed}:{r_blk.code}:{empty_val}");
+    let l_blk = hazard_models::gate_normal_patient_link(&mut outage, "clinician", "STUDY-10", "PAT-10", 1001);
+    io::println(f"outage_link={l_blk.allowed}:{l_blk.code}");
+    let q_res = hazard_models::gate_receive_study(&mut outage, "STUDY-10", 1002);
+    io::println(f"quarantine={q_res.allowed}:{q_res.code}:{outage.quarantined_studies.len()}:{outage.pending_audits.len()}");
+
+    var healthy = hazard_models::audit_gate_new(true);
+    let r_ok = hazard_models::gate_normal_reveal(&mut healthy, "clinician", "STUDY-10", Phi::new("SYN-10"), 2000);
+    io::println(f"healthy_reveal={r_ok.allowed}:{healthy.audit_count}:{r_ok.value}");
+}

@@ -1,0 +1,15 @@
+#![safety_class(B)]
+module cl55_reject_phi_in_ops_error_response;
+// claim: CL-55
+// rule: Operational error responses must not carry PHI; interpolating Phi<str> into OpsError.message fails statically with E_PHI.
+
+import salus.clinical.ops;
+
+fn main() {
+    let phi_name: Phi<str> = Phi::new("SYN-HONG^55");
+    let _err = ops::OpsError {
+        http_status: 503,
+        code: "E_AUDIT_UNAVAILABLE",
+        message: f"blocked {phi_name}", // reject: E_PHI
+    };
+}

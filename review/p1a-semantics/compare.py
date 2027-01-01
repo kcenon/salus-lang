@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cases import CASES, CELL_CASES
+from cases import CASES, CELL_CASES, WAVE_CASES
 from cell_model import evaluate
 from cell_source import source as cell_source
 from model import analyze
@@ -162,17 +162,210 @@ def compare_cell(salus, term, path):
     return report
 
 
+def wave_source(spec):
+    """WAVE_CASES 공통 항을 실제 Salus 프로그램으로 번역한다."""
+    helpers = [
+        "module model.wave_comparison;",
+        "struct Guard {",
+        "    label: str;",
+        "    val: i32;",
+        '    ~Guard() { trace::audit(f"drop:{self.label}"); }',
+        "}",
+        "fn note(_value: str, event: str) { trace::audit(event); }",
+        'fn arg_f64(label: str, value: f64) -> f64 { trace::audit(f"arg:{label}"); value }',
+    ]
+    body = []
+    secret_vars = set()
+    mut_vars = set()
+    for operation, *args in spec.term:
+        if operation == "mutate":
+            mut_vars.add(args[0])
+    for index, (operation, *args) in enumerate(spec.term):
+        if operation == "own" and len(args) == 1:
+            label, = args
+            kw = "var" if label in mut_vars else "let"
+            body.append(f'    {kw} {label} = Guard {{ label: "{label}", val: 1 }};')
+        elif operation == "own" and len(args) == 2 and args[1] == "secret":
+            label = args[0]
+            secret_vars.add(label)
+            body.append(f'    let {label} = Secret::<str>::new("k1");')
+        elif operation == "move":
+            target, src = args
+            if src in secret_vars:
+                secret_vars.add(target)
+            body.append(f"    let {target} = {src};")
+        elif operation == "use":
+            label, = args
+            if label in secret_vars:
+                body.append(f'    let _ref_{index} = Secret::<str>::new("k1");')
+                body.append(f'    if {label}.ct_eq(&_ref_{index}) {{ trace::audit("use:{label}"); }}')
+            else:
+                body.append(f'    note({label}.label, "use:{label}");')
+        elif operation == "mutate":
+            label, = args
+            body.append(f'    {label}.val = 99;')
+            body.append(f'    trace::audit("mutate:{label}");')
+        elif operation == "secret_sink":
+            label, = args
+            body.append(f"    io::println({label});")
+        elif operation == "phi_map":
+            body.append('    let _phi = Phi::new("SYN");')
+            body.append('    let _mapped = _phi.map(|x| { trace::audit("leak"); x });')
+        elif operation == "phi_reveal":
+            target, audit_tag = args
+            body.append('    let _phi = Phi::new("SYN-PAT");')
+            body.append(f'    let {target} = _phi.reveal("{audit_tag}");')
+        elif operation == "derive_str":
+            target, src = args
+            body.append(f'    let {target} = f"v={{{src}}}";')
+        elif operation == "plaintext_sink":
+            src, = args
+            body.append(f'    trace::audit("sink:{src}");')
+            body.append(f"    io::println({src});")
+        elif operation == "checked_div":
+            (ll, lv), (rl, rv) = args[0]
+            body.append(f'    match arg_f64("{ll}", {lv}.0).checked_div(arg_f64("{rl}", {rv}.0)) {{')
+            body.append('        Some(v) => trace::audit(f"checked:some:{v}"),')
+            body.append('        None => trace::audit("checked:none"),')
+            body.append("    }")
+        elif operation == "div":
+            (ll, lv), (rl, rv) = args[0]
+            body.append(f'    let _q_{index} = arg_f64("{ll}", {lv}.0) / arg_f64("{rl}", {rv}.0);')
+        elif operation == "task":
+            kind, items, child_body, end = args
+            if kind == "local" and end == "timeout":
+                cap_name = items[0][1]
+                child_guard = child_body[0][1]
+                helpers.extend([
+                    "async fn hold_ctx(c: &Guard) {",
+                    '    trace::audit("task:local");',
+                    f'    let _cg = Guard {{ label: "{child_guard}", val: c.val }};',
+                    "    time::sleep_until(time::now() + 200).await;",
+                    "}",
+                ])
+                body.append("    let _done = task::timeout_at(time::now() + 5, async |s| {")
+                body.append(f"        s.spawn(hold_ctx(&{cap_name}));")
+                body.append("    }).await;")
+                body.append('    if !_done { trace::audit("task:timeout"); }')
+            elif kind == "parallel":
+                cap_name = items[0][1]
+                helpers.append("fn read_ctx(c: &Guard) -> i32 { c.val }")
+                body.append("    task::scope(async |s| {")
+                body.append(f"        s.spawn_parallel(read_ctx(&{cap_name}));")
+                body.append("    }).await;")
+            else:
+                raise ValueError(f"unsupported wave task translation: {(kind, end)}")
+        else:
+            raise ValueError(f"unsupported wave Salus translation: {operation}")
+    main_sig = "async fn main() {" if spec.async_main else "fn main() {"
+    return "\n".join((*helpers, main_sig, *body, "}", ""))
+
+
+def _wave_expected_audits(events, *, secret_names):
+    """모델 이벤트 중 컴파일러 audit: 스트림으로 관찰 가능한 항목만 추린다."""
+    hidden_drops = {f"drop:{name}" for name in secret_names}
+    return [
+        ev for ev in events
+        if ev != "panic:notify"
+        and not ev.startswith("zeroize:")
+        and not ev.startswith("warn:")
+        and ev not in hidden_drops
+    ]
+
+
+def compare_wave(salus, spec, path):
+    functions = dict(spec.functions)
+    expected, events = analyze(spec.term, phase=spec.phase, functions=functions, precise=False)
+    generated = wave_source(spec).encode("utf-8")
+    path.write_bytes(generated)
+    check = process((salus, "check", path))
+    diagnostics = re.findall(r"\[(E_[A-Z_]+)\]", check["stderr"])
+    passed = (check["exit"], check["stdout"], diagnostics) == (
+        (1, "", [expected]) if expected else (0, "", [])
+    )
+    report = {
+        "source_sha256": sha256(generated).hexdigest(),
+        "model_diagnostic": expected,
+        "check_exit": check["exit"],
+        "compiler_diagnostics": diagnostics,
+    }
+    if not passed or expected is not None:
+        if not passed:
+            report["check_stderr"] = check["stderr"]
+        report["passed"] = passed
+        return report
+
+    secret_names = {args[0] for op, *args in spec.term if op == "own" and len(args) == 2 and args[1] == "secret"}
+    panic = "panic:notify" in events
+    expected_audits = _wave_expected_audits(events, secret_names=secret_names)
+
+    def check_run(run_res, *, expect_precise_warn=False):
+        audits = [line.removeprefix("audit:") for line in run_res["stderr"].splitlines()
+                  if line.startswith("audit:")]
+        rt_diags = re.findall(r"\[(E_[A-Z_]+)\]", run_res["stderr"])
+        has_phi_warn = "[W_PHI_PRECISE]" in run_res["stderr"]
+        ok = (
+            run_res["exit"] == (1 if panic else 0)
+            and rt_diags == (["E_RUNTIME"] if panic else [])
+            and audits == expected_audits
+            and has_phi_warn == expect_precise_warn
+        )
+        return ok, {"exit": run_res["exit"], "audits": audits, "rt_diags": rt_diags,
+                    "has_phi_warn": has_phi_warn}
+
+    runs = {}
+    mir_run = process((salus, "run", "--engine", "mir", path))
+    mir_ok, runs["mir"] = check_run(mir_run, expect_precise_warn=False)
+    all_ok = mir_ok
+
+    if spec.check_precise:
+        _, precise_events = analyze(spec.term, phase=spec.phase, functions=functions, precise=True)
+        expect_warn = "warn:W_PHI_PRECISE" in precise_events
+        prec_run = process((salus, "run", "--engine", "mir", "--precise", path))
+        prec_ok, runs["mir_precise"] = check_run(prec_run, expect_precise_warn=expect_warn)
+        all_ok = all_ok and prec_ok
+
+    native = path.with_suffix(".native")
+    build = process((salus, "build", "-o", native, path))
+    if build["exit"] != 0:
+        all_ok = False
+        report["native_build_stderr"] = build["stderr"]
+    else:
+        nat_ok, runs["native"] = check_run(process((native,)), expect_precise_warn=False)
+        all_ok = all_ok and nat_ok
+
+    if spec.release and build["exit"] == 0:
+        rel_bin = path.with_suffix(".release")
+        rel_build = process((salus, "build", "--release", "-o", rel_bin, path))
+        if rel_build["exit"] != 0:
+            all_ok = False
+            report["release_build_stderr"] = rel_build["stderr"]
+        else:
+            rel_ok, runs["native_release"] = check_run(process((rel_bin,)), expect_precise_warn=False)
+            all_ok = all_ok and rel_ok
+
+    report.update(model_audits=expected_audits, runs=runs, passed=all_ok)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--salus", type=Path, required=True)
-    selected = {**CASES, **CELL_CASES}
+    selected = {**CASES, **CELL_CASES, **WAVE_CASES}
     parser.add_argument("--case", choices=selected)
     args = parser.parse_args()
     cases = (args.case,) if args.case else selected
     salus = args.salus.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="salus-model-") as directory:
-        reports = {name: (compare_cell if name in CELL_CASES else compare)(
-            salus, selected[name], Path(directory) / f"{name}.sal") for name in cases}
+        reports = {}
+        for name in cases:
+            out_path = Path(directory) / f"{name}.sal"
+            if name in CELL_CASES:
+                reports[name] = compare_cell(salus, selected[name], out_path)
+            elif name in WAVE_CASES:
+                reports[name] = compare_wave(salus, selected[name], out_path)
+            else:
+                reports[name] = compare(salus, selected[name], out_path)
     print(json.dumps(reports, indent=2, ensure_ascii=False))
     return 0 if all(report["passed"] for report in reports.values()) else 1
 

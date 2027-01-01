@@ -9,7 +9,8 @@
   ],
   "verification_tests": [
     "tests/prototype/test_stdlib_medical_modules.py",
-    "tests/acceptance/test_acceptance.py"
+    "tests/acceptance/test_acceptance.py",
+    "tests/claims/CL-21"
   ],
   "verified_at": "2026-12-31",
   "approved_by": "kcenon"

@@ -8,7 +8,8 @@
   ],
   "verification_tests": [
     "tests/prototype/test_cli_seal_diagnostics.py",
-    "tests/prototype/test_wave2_claim_subscopes.py"
+    "tests/prototype/test_wave2_claim_subscopes.py",
+    "tests/claims/CL-66"
   ],
   "verified_at": "2027-01-01",
   "approved_by": "kcenon"

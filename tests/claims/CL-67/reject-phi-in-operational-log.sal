@@ -1,0 +1,11 @@
+#![safety_class(B)]
+module cl67_reject_phi_in_operational_log;
+// claim: CL-67
+// rule: General operational log sinks reject PatientId and Phi values statically with E_PHI.
+
+import salus.log as slog;
+
+fn main() {
+    let pid = PatientId::new("MRN-67");
+    let _ = slog::write(1, slog::level_info(), "ops", f"patient={pid}"); // reject: E_PHI
+}

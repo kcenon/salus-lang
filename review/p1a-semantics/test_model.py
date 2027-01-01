@@ -5,7 +5,7 @@ import random
 import sys
 import unittest
 
-from cases import CASES, CELL_CASES
+from cases import CASES, CELL_CASES, WAVE_CASES
 from cell_model import Result, evaluate
 from cell_source import source as cell_source
 from compare import diagnostic_found
@@ -228,6 +228,89 @@ class Compositions(unittest.TestCase):
                 with self.subTest(effect=effect, sample=sample):
                     self.assertEqual(analyze(term, functions=functions),
                                      (None, ("phi",)) if effect is None else ("E_PHI", ()))
+
+
+class WaveSemantics(unittest.TestCase):
+    def test_wave_case_names_are_disjoint_from_existing_suites(self):
+        self.assertTrue(set(WAVE_CASES).isdisjoint(CASES))
+        self.assertTrue(set(WAVE_CASES).isdisjoint(CELL_CASES))
+        self.assertEqual(len(WAVE_CASES), 8)
+
+    def test_timeout_cancels_phase_two_borrowed_child_before_parent_mutation(self):
+        term = WAVE_CASES["wave-scoped-timeout-borrow-cancel"].term
+        self.assertEqual(analyze(term, phase=1), ("E_BORROW", ()))
+        self.assertEqual(
+            analyze(term, phase=2),
+            (None, ("task:local", "drop:child", "task:timeout", "mutate:ctx", "drop:ctx")),
+        )
+        # Mutating while a shared loan is still active in the same scope is rejected.
+        active = (("own", "ctx"), ("borrow", "r", "ctx", "shared"), ("mutate", "ctx"))
+        self.assertEqual(analyze(active, phase=2), ("E_BORROW", ()))
+
+    def test_secret_zeroizes_before_drop_on_normal_and_panic_unwind_and_blocks_sinks(self):
+        normal = WAVE_CASES["wave-secret-move-and-drop"].term
+        self.assertEqual(analyze(normal), (None, ("use:moved_key", "zeroize:key", "drop:key")))
+        self.assertEqual(analyze(WAVE_CASES["wave-secret-use-after-move-rejected"].term), ("E_MOVE", ()))
+        self.assertEqual(analyze(WAVE_CASES["wave-secret-print-rejected"].term), ("E_PHI", ()))
+        unwind = (("own", "key", "secret"), ("panic",), ("use", "key"))
+        self.assertEqual(analyze(unwind), (None, ("panic:notify", "zeroize:key", "drop:key")))
+
+    def test_post_reveal_phi_taint_emits_warning_only_in_precise_mode(self):
+        term = WAVE_CASES["wave-phi-precise-post-reveal-taint"].term
+        self.assertEqual(analyze(term, precise=False), (None, ("reveal.tag", "sink:derived")))
+        self.assertEqual(
+            analyze(term, precise=True),
+            (None, ("reveal.tag", "sink:derived", "warn:W_PHI_PRECISE")),
+        )
+        untainted = (("own", "plain", "plain_str"), ("derive_str", "copy", "plain"), ("plaintext_sink", "copy"))
+        self.assertEqual(analyze(untainted, precise=True), (None, ("sink:copy",)))
+
+    def test_checked_div_recovers_while_plain_div_by_zero_unwinds_in_reverse_order(self):
+        term = WAVE_CASES["wave-checked-div-vs-failstop"].term
+        self.assertEqual(
+            analyze(term),
+            (None, ("arg:c_num", "arg:c_den", "checked:none", "arg:f_num", "arg:f_den", "panic:notify", "drop:outer")),
+        )
+        ok_div = (
+            ("own", "outer"),
+            ("checked_div", (("a", 12), ("b", 3))),
+            ("div", (("c", 10), ("d", 2))),
+            ("use", "outer"),
+        )
+        self.assertEqual(
+            analyze(ok_div),
+            (None, ("arg:a", "arg:b", "checked:some:4", "arg:c", "arg:d", "quot:5", "use:outer", "drop:outer")),
+        )
+
+    def test_seeded_secret_timeout_and_div_ordering(self):
+        rng = random.Random(8504)
+        for sample in range(32):
+            owner_kind = rng.choice(("ordinary", "secret"))
+            ending = rng.choice(("timeout", "join"))
+            c_den = rng.choice((0, 2, 3))
+            d_den = rng.choice((0, 2))
+            child_guard = f"cg_{sample}"
+            term = (
+                ("own", "ctx", owner_kind),
+                ("task", "local", (("shared", "ctx"),), (("own", child_guard),), ending),
+                ("mutate", "ctx"),
+                ("checked_div", (("c_l", 12), ("c_r", c_den))),
+                ("div", (("d_l", 8), ("d_r", d_den))),
+                ("use", "ctx"),
+            )
+            task_events = (
+                ("task:local", f"drop:{child_guard}", "task:timeout")
+                if ending == "timeout"
+                else ("task:local", "task:join", f"drop:{child_guard}")
+            )
+            c_ev = "checked:none" if c_den == 0 else f"checked:some:{12 // c_den}"
+            d_tail = ("panic:notify",) if d_den == 0 else (f"quot:{8 // d_den}", "use:ctx")
+            drop_tail = ("zeroize:ctx", "drop:ctx") if owner_kind == "secret" else ("drop:ctx",)
+            expected = (*task_events, "mutate:ctx", "arg:c_l", "arg:c_r", c_ev,
+                        "arg:d_l", "arg:d_r", *d_tail, *drop_tail)
+            with self.subTest(sample=sample, owner_kind=owner_kind, ending=ending, c_den=c_den, d_den=d_den):
+                self.assertEqual(analyze(term, phase=1), ("E_BORROW", ()))
+                self.assertEqual(analyze(term, phase=2), (None, expected))
 
 
 if __name__ == "__main__":

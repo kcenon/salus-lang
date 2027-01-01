@@ -1,0 +1,15 @@
+module cl05_fails_vec_oob_halt;
+// claim: CL-05
+// rule: Out-of-bounds Vec indexing in safe code halts deterministically with E_RUNTIME across AST, MIR, Native, and --release instead of reading invalid memory.
+// release
+// out: 30
+
+fn main() {
+    var v = Vec::<i32>::new();
+    v.push(10);
+    v.push(20);
+    v.push(30);
+    io::println(v[2]);
+    let idx: i32 = 3;
+    io::println(v[idx]); // fails: E_RUNTIME
+}

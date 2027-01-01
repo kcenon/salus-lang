@@ -1,0 +1,28 @@
+module cl05_accept_inbounds_and_single_drop;
+// claim: CL-05
+// rule: Safe in-bounds Vec indexing and single-owner RAII moves complete cleanly and run the destructor exactly once across all engines and --release.
+// release
+// audit: drop:buf
+// out: sum=60
+// out: moved_len=64
+
+struct Buffer {
+    label: str;
+    len: i32;
+    ~Buffer() { trace::audit(f"drop:{self.label}"); }
+}
+
+fn take_len(b: Buffer) -> i32 {
+    b.len
+}
+
+fn main() {
+    var v = Vec::<i32>::new();
+    v.push(10);
+    v.push(20);
+    v.push(30);
+    let total = v[0] + v[1] + v[2];
+    io::println(f"sum={total}");
+    let buf = Buffer { label: "buf", len: 64 };
+    io::println(f"moved_len={take_len(buf)}");
+}

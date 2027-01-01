@@ -7,7 +7,8 @@
     "prototype-regression.yml"
   ],
   "verification_tests": [
-    "tests/perf/test_perf_guarantees.py"
+    "tests/perf/test_perf_guarantees.py",
+    "tests/claims/CL-17"
   ],
   "verified_at": "2026-12-31",
   "approved_by": "kcenon"

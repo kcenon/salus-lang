@@ -10,7 +10,8 @@
   ],
   "verification_tests": [
     "tests/prototype/test_rt_observability_abi.py",
-    "tests/backends/test_c99_vs_kcenon_parity.py"
+    "tests/backends/test_c99_vs_kcenon_parity.py",
+    "tests/claims/CL-54"
   ],
   "verified_at": "2026-12-20",
   "approved_by": "kcenon"

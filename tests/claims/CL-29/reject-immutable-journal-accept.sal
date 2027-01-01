@@ -1,0 +1,11 @@
+#![safety_class(B)]
+module cl29_reject_immutable_journal_accept;
+// claim: CL-29
+// rule: Acknowledging an inbound C-STORE instance requires mutable ownership (&mut DurableJournal) to persist the durable journal record; passing &DurableJournal fails statically with E_BORROW.
+
+import salus.clinical.hazard_models;
+
+fn main() {
+    let j = hazard_models::journal_new();
+    let _ = hazard_models::journal_accept_instance(&j, "1.2.29.1", "1.2.29"); // reject: E_BORROW
+}

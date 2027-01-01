@@ -1,0 +1,56 @@
+#![safety_class(B)]
+module cl58_accept_volume_geometry_warnings_and_interpolation;
+// claim: CL-58
+// rule: assemble_series filters LOCALIZER scouts, sorts slices by IPP normal projection, records within-tolerance spacing warnings, rejects missing-slice gaps by default, and interpolates only when explicitly requested.
+// out: sorted=1:3:true:true
+// out: gap_reject=true
+// out: gap_interp=4:1
+
+import salus.clinical.volume;
+
+fn make_slice(img_type: str, inst_no: i32, z_mm: f64, hu: f64) -> volume::SliceInput {
+    var vals = Vec::<f64>::new();
+    vals.push(hu);
+    vals.push(hu);
+    vals.push(hu);
+    vals.push(hu);
+    volume::SliceInput {
+        series_uid: "1.2.58.1",
+        frame_of_reference_uid: "1.2.58.9",
+        image_type: img_type,
+        instance_number: inst_no,
+        rows: 2,
+        cols: 2,
+        ipp_x: 0.0, ipp_y: 0.0, ipp_z: z_mm,
+        row_x: 1.0, row_y: 0.0, row_z: 0.0,
+        col_x: 0.0, col_y: 1.0, col_z: 0.0,
+        row_spacing_mm: 1.0, col_spacing_mm: 1.0,
+        hu_values: vals,
+    }
+}
+
+fn main() {
+    var slices = Vec::<volume::SliceInput>::new();
+    slices.push(make_slice("ORIGINAL\\PRIMARY\\AXIAL", 3, 4.0, 30.0));
+    slices.push(make_slice("ORIGINAL\\PRIMARY\\LOCALIZER", 99, 100.0, 0.0));
+    slices.push(make_slice("ORIGINAL\\PRIMARY\\AXIAL", 1, 0.0, 10.0));
+    slices.push(make_slice("ORIGINAL\\PRIMARY\\AXIAL", 2, 2.04, 20.0));
+
+    match volume::assemble_series(&slices, volume::MissingSlicePolicy::Reject) {
+        Ok(vol) => {
+            let ordered = vol.slice_positions_mm[0] == 0.0 && vol.slice_positions_mm[1] == 2.04 && vol.slice_positions_mm[2] == 4.0;
+            io::println(f"sorted={vol.report.filtered_localizer_count}:{vol.depth}:{ordered}:{vol.report.warnings.len() > 0}");
+        },
+        Err(e) => io::println(f"err={e.code}"),
+    }
+
+    var gap_slices = Vec::<volume::SliceInput>::new();
+    gap_slices.push(make_slice("ORIGINAL\\PRIMARY\\AXIAL", 1, 0.0, 10.0));
+    gap_slices.push(make_slice("ORIGINAL\\PRIMARY\\AXIAL", 2, 2.0, 20.0));
+    gap_slices.push(make_slice("ORIGINAL\\PRIMARY\\AXIAL", 4, 6.0, 40.0));
+    io::println(f"gap_reject={volume::assemble_series(&gap_slices, volume::MissingSlicePolicy::Reject).is_err()}");
+    match volume::assemble_series(&gap_slices, volume::MissingSlicePolicy::InterpolateLinear) {
+        Ok(iv) => io::println(f"gap_interp={iv.depth}:{iv.report.interpolated_slice_count}"),
+        Err(e) => io::println(f"interp_err={e.code}"),
+    }
+}

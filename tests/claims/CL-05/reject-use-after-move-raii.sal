@@ -1,0 +1,18 @@
+module cl05_reject_use_after_move_raii;
+// claim: CL-05
+// rule: Reading a non-Copy RAII value after ownership moved fails statically with E_MOVE, preventing use-after-free and double-free in safe code.
+
+struct Buffer {
+    len: i32;
+    ~Buffer() { trace::audit("free"); }
+}
+
+fn consume(b: Buffer) {
+    let _ = b.len;
+}
+
+fn main() {
+    let buf = Buffer { len: 64 };
+    consume(buf);
+    io::println(buf.len); // reject: E_MOVE
+}

@@ -1,0 +1,30 @@
+#![safety_class(B)]
+module cl53_accept_three_way_write_classification;
+// claim: CL-53
+// rule: FHIR write classification distinguishes Committed (201), confirmed Rejected (pre-send failure, 4xx, conditional 200 conflict), and Uncertain (post-send dropped response, 202, 5xx).
+// out: writes=Rejected:Rejected:Committed:Uncertain:Uncertain:Uncertain
+// out: cond=Rejected:Committed
+
+import salus.fhir;
+
+fn kind(o: fhir::WriteOutcome) -> str {
+    match o {
+        fhir::WriteOutcome::Committed(_) => "Committed",
+        fhir::WriteOutcome::Rejected(_) => "Rejected",
+        fhir::WriteOutcome::Uncertain(_) => "Uncertain",
+    }
+}
+
+fn main() {
+    let w1 = kind(fhir::classify_http_write_attempt(false, 0, false, "connect_refused"));
+    let w2 = kind(fhir::classify_http_write_attempt(true, 422, true, "unprocessable"));
+    let w3 = kind(fhir::classify_http_write_attempt(true, 201, true, "created"));
+    let w4 = kind(fhir::classify_http_write_attempt(true, 0, false, "conn_reset_after_send"));
+    let w5 = kind(fhir::classify_http_write_attempt(true, 202, true, "accepted_async"));
+    let w6 = kind(fhir::classify_http_write_attempt(true, 503, true, "service_unavailable"));
+    io::println(f"writes={w1}:{w2}:{w3}:{w4}:{w5}:{w6}");
+
+    let c1 = kind(fhir::classify_conditional_create(true, 200, true, "existing_conflict"));
+    let c2 = kind(fhir::classify_conditional_create(true, 201, true, "created"));
+    io::println(f"cond={c1}:{c2}");
+}

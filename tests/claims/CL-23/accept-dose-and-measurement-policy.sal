@@ -1,0 +1,30 @@
+#![safety_class(B)]
+module cl23_accept_dose_and_measurement_policy;
+// claim: CL-23
+// rule: med.units enforces explicit UCUM units, leading zeros, trailing-zero stripping on doses, precision preservation on measurements, and rejection of unitless/ISMP/non-positive entries.
+// out: dose=0.5 mg
+// out: meas=0.50 mg
+// out: fmt_meas=1.50 mmol/L
+// out: rejects=true:true:true:true
+
+import salus.clinical.units;
+
+fn main() {
+    let strict = units::strict_aliases();
+    match units::parse_dose_entry(".50 mg", &strict) {
+        Ok(p) => {
+            io::println(f"dose={p.dose_display}");
+            io::println(f"meas={p.measurement_display}");
+        },
+        Err(e) => io::println(f"err={e.code}"),
+    }
+    match units::format_measurement("1.50", "mmol/L") {
+        Ok(s) => io::println(f"fmt_meas={s}"),
+        Err(e) => io::println(f"err={e.code}"),
+    }
+    let no_unit = units::parse_entry("5", &strict).is_err();
+    let bad_u = units::parse_entry("5 U", &strict).is_err();
+    let bad_cc = units::parse_entry("5 cc", &strict).is_err();
+    let zero_dose = units::parse_dose_entry("0 mg", &strict).is_err();
+    io::println(f"rejects={no_unit}:{bad_u}:{bad_cc}:{zero_dose}");
+}

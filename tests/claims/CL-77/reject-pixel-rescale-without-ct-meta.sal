@@ -1,0 +1,10 @@
+#![safety_class(B)]
+module cl77_reject_pixel_rescale_without_ct_meta;
+// claim: CL-77
+// rule: Classic CT HU rescaling requires a CtHuMeta descriptor specifying bit width, signedness, and IOD conditions; passing raw pixel hex without metadata fails with E_TYPE.
+
+import salus.dicom;
+
+fn main() {
+    let _ = dicom::classic_ct_hu_from_meta("0004", 1); // reject: E_TYPE
+}

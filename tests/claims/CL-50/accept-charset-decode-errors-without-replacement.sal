@@ -1,0 +1,27 @@
+#![safety_class(B)]
+module cl50_accept_charset_decode_errors_without_replacement;
+// claim: CL-50
+// rule: Valid UTF-8 and ISO IR 149 Korean payloads succeed while truncated multibyte bytes, U+FFFD replacement sequences, non-ASCII in ASCII, and unconfigured charsets return errors.
+// out: valid=true:true
+// out: errors=true:true:true:true:true
+
+import salus.clinical.hl7_schema;
+
+fn main() {
+    let prof = hl7_schema::Hl7InterfaceProfile {
+        allow_missing_msh12: false,
+        allow_missing_msh7: false,
+        allow_z_segments: false,
+        configured_charsets: "ASCII,UNICODE UTF-8,ISO IR 149",
+    };
+    let ok_utf8 = hl7_schema::validate_msh18_payload_hex("UNICODE UTF-8", "EAB080", &prof).is_ok();
+    let ok_kr = hl7_schema::validate_msh18_payload_hex("ISO IR 149", "B0A1", &prof).is_ok();
+    io::println(f"valid={ok_utf8}:{ok_kr}");
+
+    let bad_trunc_utf8 = hl7_schema::validate_msh18_payload_hex("UNICODE UTF-8", "EAB0", &prof).is_err();
+    let bad_fffd = hl7_schema::validate_msh18_payload_hex("UNICODE UTF-8", "EFBFBD", &prof).is_err();
+    let bad_ascii = hl7_schema::validate_msh18_payload_hex("ASCII", "80", &prof).is_err();
+    let bad_kr = hl7_schema::validate_msh18_payload_hex("ISO IR 149", "B0", &prof).is_err();
+    let bad_cs = hl7_schema::validate_msh18_payload_hex("SHIFT_JIS", "41", &prof).is_err();
+    io::println(f"errors={bad_trunc_utf8}:{bad_fffd}:{bad_ascii}:{bad_kr}:{bad_cs}");
+}

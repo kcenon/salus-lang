@@ -11,7 +11,8 @@
   "verification_tests": [
     "tests/prototype/test_rt_pacs_bridge_abi.py",
     "tests/prototype/test_stdlib_medical_modules.py",
-    "tests/backends/test_c99_vs_kcenon_parity.py"
+    "tests/backends/test_c99_vs_kcenon_parity.py",
+    "tests/claims/CL-50"
   ],
   "verified_at": "2026-12-20",
   "approved_by": "kcenon"

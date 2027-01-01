@@ -1,0 +1,15 @@
+#![safety_class(B)]
+module cl56_reject_phi_tag_on_public_accessor;
+// claim: CL-56
+// rule: Typed DICOM public string accessors reject PS3.15 identifying tag descriptors (DicomPhiStrTag) at compile time with E_TYPE.
+
+import salus.dicom;
+
+fn main() {
+    match dicom::open_new() {
+        Ok(ds) => {
+            let _ = ds.get_typed_str(dicom::typed_patient_name()); // reject: E_TYPE
+        },
+        Err(_) => {},
+    }
+}

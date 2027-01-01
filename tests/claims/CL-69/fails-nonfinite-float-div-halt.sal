@@ -1,0 +1,12 @@
+module cl69_fails_nonfinite_float_div_halt;
+// claim: CL-69
+// rule: Plain floating-point division producing non-finite NaN halts with E_RUNTIME across AST, MIR, Native, and --release (03 3.3).
+// release
+// out: before
+
+fn main() {
+    io::println("before");
+    let zero = 0.0;
+    let _q = 0.0 / zero; // fails: E_RUNTIME
+    io::println("unreachable");
+}

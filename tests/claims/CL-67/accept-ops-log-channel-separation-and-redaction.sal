@@ -1,0 +1,37 @@
+// engines: native
+#![safety_class(B)]
+module cl67_accept_ops_log_channel_separation_and_redaction;
+// claim: CL-67
+// rule: Operational log sinks enforce channel separation from active audit paths, redact secret tokens before writing, and record PHI-free operational metric counters.
+// out: collision_rejected=true
+// out: redacted=true
+// out: metric=3
+
+import salus.audit;
+import salus.fs;
+import salus.log as slog;
+
+fn main() {
+    let audit_path = "cl67_audit.log";
+    let ops_path = "cl67_ops.log";
+    let _ = fs::remove(audit_path);
+    let _ = fs::remove(ops_path);
+
+    let ah = audit::open(audit_path);
+    let collide = slog::open(audit_path);
+    io::println(f"collision_rejected={ah > 0 && collide < 0}");
+
+    let lh = slog::open(ops_path);
+    let _ = slog::write(lh, slog::level_info(), "gateway", "auth Authorization: Bearer secret-tok-99");
+    let red = slog::redaction_count(lh);
+    io::println(f"redacted={lh > 0 && red >= 1}");
+
+    let _ = slog::counter_inc("cl67_ops_events", 3);
+    let cnt = slog::try_counter_get("cl67_ops_events").unwrap_or(-1);
+    io::println(f"metric={cnt}");
+
+    let _ = slog::close(lh);
+    let _ = audit::close(ah);
+    let _ = fs::remove(audit_path);
+    let _ = fs::remove(ops_path);
+}

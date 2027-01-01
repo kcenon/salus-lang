@@ -1,0 +1,103 @@
+// engines: native
+// release
+#![safety_class(B)]
+module cl66_accept_default_off_encrypted_ttl_and_audit;
+// claim: CL-66
+// rule: DisplayedFrame capture is disabled by default, rejects out-of-range TTLs, enforces XChaCha20-Poly1305 encryption and auditing on approved captures, and rejects expired bundles.
+// audit: frame_capture:seal:consent=CONSENT-66:ttl_days=7:dims=2x2
+// audit: frame_capture:open:consent=CONSENT-66:dims=2x2
+// out: default_off=false:E_CAPTURE_DISABLED
+// out: ttl_rejected=true:true
+// out: encrypted_and_opened=true:4
+// out: expired_err=E_CAPTURE_EXPIRED
+
+import salus.clinical.measure;
+import salus.clinical.volume;
+import salus.fs;
+import salus.strings;
+
+fn main() {
+    let cap_path = "cl66_frame.cap";
+    let _ = fs::remove(cap_path);
+    var vals = Vec::<f64>::new();
+    vals.push(-100.0);
+    vals.push(40.0);
+    vals.push(80.0);
+    vals.push(200.0);
+    var vals2 = Vec::<f64>::new();
+    vals2.push(-100.0);
+    vals2.push(40.0);
+    vals2.push(80.0);
+    vals2.push(200.0);
+    var slices = Vec::<volume::SliceInput>::new();
+    slices.push(volume::SliceInput {
+        series_uid: "1.2.66",
+        frame_of_reference_uid: "1.2.66.9",
+        image_type: "ORIGINAL\\PRIMARY\\AXIAL",
+        instance_number: 1,
+        rows: 2, cols: 2,
+        ipp_x: 0.0, ipp_y: 0.0, ipp_z: 0.0,
+        row_x: 1.0, row_y: 0.0, row_z: 0.0,
+        col_x: 0.0, col_y: 1.0, col_z: 0.0,
+        row_spacing_mm: 1.0, col_spacing_mm: 1.0,
+        hu_values: vals,
+    });
+    slices.push(volume::SliceInput {
+        series_uid: "1.2.66",
+        frame_of_reference_uid: "1.2.66.9",
+        image_type: "ORIGINAL\\PRIMARY\\AXIAL",
+        instance_number: 2,
+        rows: 2, cols: 2,
+        ipp_x: 0.0, ipp_y: 0.0, ipp_z: 2.0,
+        row_x: 1.0, row_y: 0.0, row_z: 0.0,
+        col_x: 0.0, col_y: 1.0, col_z: 0.0,
+        row_spacing_mm: 1.0, col_spacing_mm: 1.0,
+        hu_values: vals2,
+    });
+    let vol = match volume::assemble_series(&slices, volume::MissingSlicePolicy::Reject) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let frame = match measure::render_slice_window_level(&vol, 0, 40.0, 400.0) {
+        Ok(f) => f,
+        Err(_) => return,
+    };
+    let key = Secret::<str>::new("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+    let nonce = "0102030405060708090a0b0c0d0e0f101112131415161718";
+
+    let def_pol = measure::default_frame_capture_policy();
+    let def_err = match measure::capture_displayed_frame(&frame, &def_pol, &key, nonce, 1700000000, cap_path) {
+        Ok(_) => "UNEXPECTED_OK",
+        Err(e) => e.code,
+    };
+    io::println(f"default_off={def_pol.is_approved()}:{def_err}");
+
+    let ttl0 = measure::approved_frame_capture_policy("CONSENT-66", 0).is_err();
+    let ttl91 = measure::approved_frame_capture_policy("CONSENT-66", 91).is_err();
+    io::println(f"ttl_rejected={ttl0}:{ttl91}");
+
+    let pol = match measure::approved_frame_capture_policy("CONSENT-66", 7) {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let meta = match measure::capture_displayed_frame(&frame, &pol, &key, nonce, 1700000000, cap_path) {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    let no_plain = match fs::try_read_text(cap_path, 65536) {
+        Ok(raw) => !strings::contains(raw, "SALFRAME1|2|2"),
+        Err(_) => false,
+    };
+    let opened_px = match measure::open_captured_frame(cap_path, &key, 1700000060) {
+        Ok(f2) => f2.pixel_count(),
+        Err(_) => -1,
+    };
+    io::println(f"encrypted_and_opened={no_plain}:{opened_px}");
+
+    let exp_err = match measure::open_captured_frame(cap_path, &key, meta.expires_unix_sec + 1) {
+        Ok(_) => "UNEXPECTED_OK",
+        Err(e) => e.code,
+    };
+    io::println(f"expired_err={exp_err}");
+    let _ = fs::remove(cap_path);
+}

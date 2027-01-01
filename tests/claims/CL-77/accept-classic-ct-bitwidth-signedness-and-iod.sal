@@ -1,0 +1,60 @@
+#![safety_class(B)]
+module cl77_accept_classic_ct_bitwidth_signedness_and_iod;
+// claim: CL-77
+// rule: Classic CT rescaling interprets stored bit width and signedness before applying slope/intercept and rejects contradicting rescale_type or modality without emitting HU.
+// out: u12_hu=true:1024
+// out: s16_hu=true:-1000
+// out: bad_iod=true:true
+
+import salus.dicom;
+
+fn ct_meta(modality: str, rescale_type: str, stored_bits: i32, high_bit: i32, rep: i32, intercept: str) -> dicom::CtHuMeta {
+    dicom::CtHuMeta {
+        iod: "classic-ct",
+        frames: 1,
+        modality: modality,
+        has_modality_lut: false,
+        transfer: "explicit-le",
+        image_type_0: "ORIGINAL",
+        image_type_2: "AXIAL",
+        has_multi_energy: false,
+        multi_energy: "",
+        rescale_type: rescale_type,
+        samples_per_pixel: 1,
+        allocated: 16,
+        stored_bits: stored_bits,
+        high_bit: high_bit,
+        representation: rep,
+        photometric: "MONOCHROME2",
+        has_pad: false,
+        pad_is_int: false,
+        pad_val: 0,
+        has_pad_lim: false,
+        pad_lim_is_int: false,
+        pad_lim_val: 0,
+        has_slope: true,
+        slope_raw: "1",
+        has_intercept: true,
+        intercept_raw: intercept,
+    }
+}
+
+fn main() {
+    let m12 = ct_meta("CT", "HU", 12, 11, 0, "-1024");
+    match dicom::classic_ct_hu_from_meta(&m12, "0004", 1) {
+        Ok(samples) => io::println(f"u12_hu={samples[0].hu == 0.0}:{samples[0].stored}"),
+        Err(e) => io::println(f"u12_err={e.reason}"),
+    }
+
+    let m16s = ct_meta("CT", "HU", 16, 15, 1, "0");
+    match dicom::classic_ct_hu_from_meta(&m16s, "18fc", 1) {
+        Ok(samples) => io::println(f"s16_hu={samples[0].hu == -1000.0}:{samples[0].stored}"),
+        Err(e) => io::println(f"s16_err={e.reason}"),
+    }
+
+    let bad_rt = ct_meta("CT", "OD", 12, 11, 0, "-1024");
+    let bad_mod = ct_meta("MR", "HU", 12, 11, 0, "-1024");
+    let rt_err = dicom::classic_ct_hu_from_meta(&bad_rt, "0004", 1).is_err();
+    let mod_err = dicom::classic_ct_hu_from_meta(&bad_mod, "0004", 1).is_err();
+    io::println(f"bad_iod={rt_err}:{mod_err}");
+}

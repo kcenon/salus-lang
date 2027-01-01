@@ -1,0 +1,50 @@
+// engines: native
+// release
+#![safety_class(B)]
+module cl68_accept_deterministic_cpu_measure_parity;
+// claim: CL-68
+// rule: Diagnostic CPU ROI mean HU and 3D LPS distance match the non-contracted C ABI deterministic kernels to 0 ULP across Debug and --release.
+// out: roi_exact=true:-215
+// out: dist_exact=true
+
+import salus.clinical.measure;
+import salus.clinical.volume;
+import salus.dicom;
+
+fn make_slice(inst: i32, z: f64) -> volume::SliceInput {
+    var vals = Vec::<f64>::new();
+    vals.push(-1000.0);
+    vals.push(0.0);
+    vals.push(40.0);
+    vals.push(100.0);
+    volume::SliceInput {
+        series_uid: "1.2.68", frame_of_reference_uid: "1.2.68.9",
+        image_type: "ORIGINAL\\PRIMARY\\AXIAL", instance_number: inst,
+        rows: 2, cols: 2,
+        ipp_x: 0.0, ipp_y: 0.0, ipp_z: z,
+        row_x: 1.0, row_y: 0.0, row_z: 0.0,
+        col_x: 0.0, col_y: 1.0, col_z: 0.0,
+        row_spacing_mm: 2.0, col_spacing_mm: 2.0,
+        hu_values: vals,
+    }
+}
+
+fn main() {
+    var slices = Vec::<volume::SliceInput>::new();
+    slices.push(make_slice(1, 0.0));
+    slices.push(make_slice(2, 2.0));
+    let vol = match volume::assemble_series(&slices, volume::MissingSlicePolicy::Reject) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let sal_roi = measure::roi_mean_hu(&vol, 0, 0, 0, 1, 1).unwrap_or(9999.0);
+    let c_roi = dicom::det_roi_mean_hu("18fc000028006400", true, 1.0, 0.0).unwrap_or(-9999.0);
+    io::println(f"roi_exact={sal_roi == c_roi && sal_roi == -215.0}:{sal_roi}");
+
+    let sal_dist = match measure::distance_3d_mm(&vol, 0, 0, 0, 0, 1, 1) {
+        Ok(d) => d / 1.0[mm],
+        Err(_) => -1.0,
+    };
+    let c_dist = dicom::det_distance3_mm(0.0, 0.0, 0.0, 2.0, 2.0, 0.0).unwrap_or(-2.0);
+    io::println(f"dist_exact={sal_dist == c_dist && sal_dist > 2.8}");
+}
