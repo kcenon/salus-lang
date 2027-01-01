@@ -429,7 +429,8 @@ Index Lowerer::while_loop(const Expr& e, Scope& scope) {
     LoopTargets targets{base, head, {}};
     LoopTargets* outer = std::exchange(loop_, &targets);
     const bool patterned = e.kind == Expr::Kind::WhileLet;
-    const auto slots = patterned ? binding_slots(e.arms.front().patterns.front()) : std::vector<Index>{};
+    const bool shared = patterned && analysis_.exprs.at(&e.args.front()).type.is_borrowed_value();
+    const auto slots = patterned ? binding_slots(e.arms.front().patterns.front(), shared) : std::vector<Index>{};
     const Index temps = active_.size();
     const Expr& init = e.args.front();
     const Index value = expression(init, scope);
@@ -441,7 +442,7 @@ Index Lowerer::while_loop(const Expr& e, Scope& scope) {
             const auto& patterns = e.arms.front().patterns;
             const Index tag = pattern_tag(init, value);
             if (!analysis_.exprs.at(&init).pattern_exhaustive) match_patterns(value, tag, patterns, misses);
-            project(patterns, slots, value, tag, false);
+            project(patterns, slots, value, tag, shared);
             publish_bindings(patterns.front(), slots, body);
         } else if (init.kind != Expr::Kind::Boolean || init.text != "true") {
             const Index at = append(Op::Branch, e.pos, none, {value});

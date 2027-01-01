@@ -364,6 +364,18 @@ Type Checker::check_loop(const Expr& e, const Scope& scope, const Type* expect) 
     return record(e, std::move(info));
 }
 
+// 참조를 대상으로 하는 구조 분해는 대상에서 값을 꺼내지 않고 안을 빌린다. 전체를 묶는 이름은 `let`을 쓴다.
+bool Checker::borrowed_pattern_subject(const Type& type, const std::vector<Pattern>& patterns) {
+    return type.is_borrowed_value() && patterns.front().kind != Pattern::Kind::Binding;
+}
+
+void Checker::require_reference_let(const Statement& st) const {
+    if (st.is_mutable)
+        fail(st.pos, "E_BORROW", "a local reference binding must be declared with `let`");
+    if (in_cell_)
+        fail(st.pos, "E_BORROW", "local references are not supported at the prompt");
+}
+
 Type Checker::check_while(const Expr& e, const Scope& scope) {
     LoopBreaks breaks;
     const LoopTarget target(loop_break_, &breaks);
@@ -383,7 +395,7 @@ Type Checker::check_while(const Expr& e, const Scope& scope) {
         }
         PatternDomain domain = domain_for(type, head.pos);
         bool reachable = false;
-        body = check_alternatives(patterns, domain, scope, false, reachable);
+        body = check_alternatives(patterns, domain, scope, false, reachable, borrowed_pattern_subject(type, patterns));
         always = !domain.missing();
         analysis_.exprs.at(&head).pattern_exhaustive = always;
     } else {
@@ -525,7 +537,8 @@ Type Checker::check_pattern_let(const Statement& st, Scope& scope) {
     }
     PatternDomain domain = domain_for(type, st.pos);
     bool reachable = false;
-    const Scope names = check_alternatives(st.patterns, domain, scope, false, reachable);
+    const bool shared = borrowed_pattern_subject(type, st.patterns);
+    Scope names = check_alternatives(st.patterns, domain, scope, false, reachable, shared);
     const auto missing = domain.missing();
     analysis_.exprs.at(&st.values.front()).pattern_exhaustive = !missing;
     if (st.values.size() == 2) {
@@ -539,8 +552,13 @@ Type Checker::check_pattern_let(const Statement& st, Scope& scope) {
         fail(st.patterns.front().pos, "E_MATCH", (missing->uncertain ? "cannot prove let pattern covers " :
              "refutable let pattern: missing ") + domain.witness(*missing) + ". Add an `else` block that exits");
     }
-    for (const auto& [name, bound] : names.locals) {
+    for (auto& [name, bound] : names.locals) {
         require_new_binding(name, scope, st.patterns.front().pos);
+        if (shared && (bound.is_borrowed() || !bound.text_loans.empty())) {
+            require_reference_let(st);
+            // 패턴의 이름은 이 문장이 아니라 둘러싼 스코프에 산다.
+            for (TextLoan& loan : bound.text_loans) loan.index = scope_level(scope);
+        }
         scope.locals.emplace(name, BindingType(bound, st.is_mutable, bound.position));
     }
     return analysis_.exprs.at(&st.values.front()).type;

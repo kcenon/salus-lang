@@ -1074,7 +1074,7 @@ private:
     coop::Routine<Value> pattern_let(const Statement& st, Env& env, std::size_t mark) {
         Value subject = co_await eval(st.values.front(), env);
         if (const Pattern* p = selected(st.patterns, subject)) {
-            drain(project(*p, subject, env, mark, false));
+            drain(project(*p, subject, env, mark, info(st.values.front()).type.is_borrowed_value()));
         } else {
             drain(mark); // 실패 블록에 들어가기 전에 일치하지 않은 값을 해제한다.
             co_await eval(st.values.at(1), env);
@@ -1122,7 +1122,7 @@ private:
                 if (e.kind == Expr::Kind::WhileLet) {
                     const Pattern* p = selected(e.arms.front().patterns, subject);
                     if (!p) { drain(mark); break; }
-                    drain(project(*p, subject, local, mark, false));
+                    drain(project(*p, subject, local, mark, info(e.args.front()).type.is_borrowed_value()));
                 } else {
                     drain(mark);
                     if (!subject.boolean) break;
@@ -3664,7 +3664,7 @@ private:
                 case Statement::Kind::LetElse: {
                     Value subject = eval_sync(st.values.front(), env);
                     if (const Pattern* p = selected(st.patterns, subject)) {
-                        drain(project(*p, subject, env, temps, false));
+                        drain(project(*p, subject, env, temps, info(st.values.front()).type.is_borrowed_value()));
                     } else {
                         drain(temps);
                         eval_sync(st.values.at(1), env);
@@ -3749,7 +3749,7 @@ private:
                     Env local{&env, {}};
                     const Pattern* p = selected(e.arms.front().patterns, subject);
                     if (!p) { drain(mark); break; }
-                    drain(project(*p, subject, local, mark, false));
+                    drain(project(*p, subject, local, mark, info(e.args.front()).type.is_borrowed_value()));
                     check_loop_bound(e, iter, mark);
                     eval_sync(e.args.back(), local);
                 } else {

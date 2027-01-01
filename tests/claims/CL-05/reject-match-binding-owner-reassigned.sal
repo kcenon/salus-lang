@@ -1,0 +1,26 @@
+module cl05_reject_match_binding_owner_reassigned;
+// claim: CL-05
+// rule: A binding made by `match &owner` points into the owner. Reassigning the owner frees the payload, so a later read of the binding would be a use-after-free.
+
+enum Slot {
+    Items(Vec<i32>),
+    Number(i32),
+}
+
+fn pair() -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(41);
+    v.push(42);
+    v
+}
+
+fn main() {
+    var e: Slot = Slot::Items(pair());
+    match &e {
+        Slot::Items(v) => {
+            e = Slot::Number(1); // reject: E_BORROW
+            io::println(v[1]);
+        }
+        Slot::Number(n) => io::println(n),
+    }
+}

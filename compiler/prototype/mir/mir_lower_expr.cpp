@@ -553,7 +553,8 @@ void Lowerer::project(const std::vector<Pattern>& patterns, const std::vector<In
 }
 
 void Lowerer::pattern_let(const Statement& st, Scope& scope) {
-    const auto slots = binding_slots(st.patterns.front());
+    const bool shared = analysis_.exprs.at(&st.values.front()).type.is_borrowed_value();
+    const auto slots = binding_slots(st.patterns.front(), shared);
     const Index temps = active_.size(); // 바인딩된 지역 변수는 초기화 식 정리 후에도 살아남는다.
     const Expr& init = st.values.front();
     const Index subject = expression(init, scope);
@@ -561,7 +562,7 @@ void Lowerer::pattern_let(const Statement& st, Scope& scope) {
     const Index tag = pattern_tag(init, subject);
     std::vector<Index> misses;
     if (st.values.size() == 2) match_patterns(subject, tag, st.patterns, misses);
-    project(st.patterns, slots, subject, tag, false);
+    project(st.patterns, slots, subject, tag, shared);
     drop_from(temps, st.pos);
     if (!misses.empty()) {
         const Index success = append(Op::Jump, st.pos);

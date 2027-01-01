@@ -1,0 +1,64 @@
+module cl31_accept_pattern_binding_last_use;
+// claim: CL-31
+// rule: A pattern binding over a borrowed scrutinee ends its borrow at its last use. A scalar payload is a copy and borrows nothing. A binding borrows only its own tuple slot, and only the field named by the scrutinee. Hand-computed: 42, then 1 after the replacement, 3 from the copy, 41 beside the changed slot 9, 42 beside the changed tag 5
+// out: 42
+// out: 1
+// out: 3
+// out: 41
+// out: 9
+// out: 42
+// out: 5
+
+enum Slot {
+    Items(Vec<i32>),
+    Number(i32),
+}
+
+fn pair() -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(41);
+    v.push(42);
+    v
+}
+
+struct Holder {
+    slot: Slot;
+    tag: i32;
+}
+
+fn main() {
+    var e: Slot = Slot::Items(pair());
+    match &e {
+        Slot::Items(v) => {
+            io::println(v[1]);
+            e = Slot::Number(1);
+        }
+        Slot::Number(n) => io::println(n),
+    }
+    while let Slot::Number(n) = &e {
+        io::println(n);
+        e = Slot::Items(pair());
+    }
+
+    var s: Slot = Slot::Number(3);
+    if let Slot::Number(n) = &s {
+        s = Slot::Number(8);
+        io::println(n);
+    }
+
+    var t: (Vec<i32>, i32) = (pair(), 2);
+    let (values, count) = &t;
+    t.1 = 9;
+    io::println(values[0]);
+    io::println(t.1);
+
+    var h = Holder { slot: Slot::Items(pair()), tag: 1 };
+    match &h.slot {
+        Slot::Items(v) => {
+            h.tag = 5;
+            io::println(v[1]);
+        }
+        Slot::Number(n) => io::println(n),
+    }
+    io::println(h.tag);
+}

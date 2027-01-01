@@ -47,6 +47,22 @@ MoveQueries Checker::move_queries() const {
         }
         return false;
     };
+    queries.pattern_view = [this](const Pattern& root, std::string_view name) {
+        MoveQueries::PatternView view;
+        const auto entry = analysis_.patterns.find(&root);
+        if (entry == analysis_.patterns.end()) return view;
+        for (const PatternBinding& b : entry->second.bindings) {
+            if (b.name != name) continue;
+            if (b.type.is_borrowed() && !b.type.is_str_ref()) view.kind = MoveQueries::PatternView::Kind::Reference;
+            else if (!b.type.text_loans.empty()) view.kind = MoveQueries::PatternView::Kind::Text;
+            for (const PatternStep& step : b.path) {
+                if (!step.tuple) break;
+                view.slots.push_back(std::to_string(step.field));
+            }
+            break;
+        }
+        return view;
+    };
     queries.param_holds_sync_guard = [this](const Function& fn, std::size_t index) {
         const auto sit = analysis_.signatures.find(&fn);
         if (sit == analysis_.signatures.end() || index >= sit->second.params.size()) return false;
@@ -645,12 +661,6 @@ Type Checker::check_exclusive_structure_argument(const Expr& e, const Scope& sco
 Type Checker::check_let(const Statement& st, Scope& scope) {
     require_new_binding(st.name, scope, st.pos);
     const Expr& value = st.values.front();
-    const auto require_reference_binding = [&] {
-        if (st.is_mutable)
-            fail(st.pos, "E_BORROW", "a local reference binding must be declared with `let`");
-        if (in_cell_)
-            fail(st.pos, "E_BORROW", "local references are not supported at the prompt");
-    };
     Type bound;
     ExprInfo constant;
     if (st.is_const) {
@@ -686,11 +696,11 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
             require_signature_type(cell_reference_type(st.annotation), bound, st.pos, "Cell reference");
         }
     } else if (st.annotation.is_slice()) {
-        require_reference_binding();
+        require_reference_let(st);
         bound = binding_type(st, scope);
         require_signature_type(resolve_type(st.annotation), bound, value.pos, "let " + st.name);
     } else if (st.annotation.kind == TypeExpr::Kind::Ref && !st.annotation.is_str_ref()) {
-        require_reference_binding();
+        require_reference_let(st);
         const Type expected_ref = resolve_ref_target_type(st.annotation, st.annotation.pos, st.annotation.is_mut);
         if (value.kind == Expr::Kind::Name ||
             (expected_ref.is_exclusive_borrow() && is_mut_borrow(value)) ||
@@ -709,7 +719,7 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
     } else {
         bound = binding_type(st, scope);
         // 호출이나 분기에서 추론된 &T도 명시한 참조와 같은 규칙을 따른다.
-        if (bound.is_borrowed_value()) require_reference_binding();
+        if (bound.is_borrowed_value()) require_reference_let(st);
     }
     if (!bound.text_loans.empty() && (st.is_mutable || in_cell_))
         fail(value.pos, "E_BORROW", "a borrowed string requires an immutable local binding in a function");

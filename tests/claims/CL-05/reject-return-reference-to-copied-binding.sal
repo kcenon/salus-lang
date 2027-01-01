@@ -1,0 +1,29 @@
+module cl05_reject_return_reference_to_copied_binding;
+// claim: CL-05
+// rule: A scalar payload of a borrowed scrutinee is bound as a copy that lives in the arm. Returning a reference to that copy would leave a dangling stack reference.
+
+enum Slot {
+    Items(Vec<i32>),
+    Number(i32),
+}
+
+fn pair() -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(41);
+    v.push(42);
+    v
+}
+
+fn number(e: &Slot, fallback: &i32) -> &i32 {
+    match e {
+        Slot::Number(n) => &n, // reject: E_BORROW
+        Slot::Items(v) => fallback,
+    }
+}
+
+fn main() {
+    let e: Slot = Slot::Number(7);
+    let zero: i32 = 0;
+    let r: &i32 = number(&e, &zero);
+    io::println(*r);
+}

@@ -397,10 +397,13 @@ int CfgLiveness::build_expr(const Expr& e, int cur,
             const int arm_entry = new_node();
             add_edge(prev_miss, arm_entry);
             declare_pattern_vars(arm.patterns.front(), arm_entry, queries);
-            int arm_val_in = arm_entry;
+            // 바인딩을 정의한 노드와 나눈다. 같은 노드에서는 뒤 노드에서 읽을 바인딩도 죽은 것으로 보인다.
+            int arm_val_in = new_node();
+            add_edge(arm_entry, arm_val_in);
             if (arm.guard) {
-                expr_node_[&e.args[*arm.guard]] = arm_entry;
-                const int guard_out = build_expr(e.args[*arm.guard], arm_entry, facts, queries);
+                const int guard_in = arm_val_in;
+                expr_node_[&e.args[*arm.guard]] = guard_in;
+                const int guard_out = build_expr(e.args[*arm.guard], guard_in, facts, queries);
                 if (guard_out >= 0) {
                     prev_miss = guard_out;
                     arm_val_in = new_node();
@@ -432,11 +435,12 @@ int CfgLiveness::build_expr(const Expr& e, int cur,
         const int head_entry = new_node();
         add_edge(cur, head_entry);
         expr_node_[&head] = head_entry;
-        const int head_out = build_expr(head, head_entry, facts, queries);
         const int exit_node = new_node();
+        // 조건식 안의 break와 continue도 이 루프의 것이다.
+        loops_.push_back({head_entry, exit_node, false});
+        const int head_out = build_expr(head, head_entry, facts, queries);
         const bool can_exit = !always && head_out >= 0;
         if (can_exit) add_edge(head_out, exit_node);
-        loops_.push_back({head_entry, exit_node, false});
         if (head_out >= 0 && (!constant || always)) {
             env_.emplace_back();
             const int body_in = new_node();
@@ -479,7 +483,11 @@ int CfgLiveness::build_expr(const Expr& e, int cur,
         add_edge(iter_out, head);
         const int exit_node = new_node();
         if (!length) add_edge(head, exit_node);
-        loops_.push_back({head, exit_node, false});
+        // 본문의 정상 종료와 continue는 모두 반복의 끝이며, 마지막 반복이면 여기서 루프를 나간다.
+        const int next = new_node();
+        add_edge(next, head);
+        add_edge(next, exit_node);
+        loops_.push_back({next, exit_node, false});
         env_.emplace_back();
         declare_pattern_vars(e.arms.front().patterns.front(), head, queries);
         const int body_in = new_node();
@@ -493,10 +501,7 @@ int CfgLiveness::build_expr(const Expr& e, int cur,
         }
         expr_node_[&e.args.back()] = body_in;
         const int body_out = build_expr(e.args.back(), body_in, facts, queries);
-        if (body_out >= 0) {
-            add_edge(body_out, head);
-            add_edge(body_out, exit_node);
-        }
+        if (body_out >= 0) add_edge(body_out, next);
         env_.pop_back();
         loops_.pop_back();
         out = exit_node;
