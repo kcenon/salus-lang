@@ -1570,7 +1570,7 @@ const Function& Checker::specialize_callback_method(const Function& declaration,
     const auto slot = static_cast<std::size_t>(callback - declaration.params.begin());
     for (std::size_t i = 1; i < call.args.size(); ++i) {
         if (layout.argument_slot(i) != slot) continue;
-        return specialize_method(declaration, strip_borrow(check_callback_argument(call.args[i], scope)), call.pos);
+        return specialize_method(declaration, strip_borrow(check_callback_argument(call.args[i], scope, &declaration)), call.pos);
     }
     fail(call.pos, "E_TYPE", "a Fn callback argument must be supplied explicitly");
 }

@@ -615,6 +615,11 @@ Type Checker::check_match(const Expr& e, const Scope& scope, const Type* expect)
         }
         const Expr& expression = e.args[arm.value];
         const Type value = values[i] = check_expr(expression, local, context_storage ? &*context_storage : nullptr);
+        if (const auto ait = analysis_.exprs.find(&expression);
+            ait != analysis_.exprs.end() && ait->second.temp_array_slice) {
+            fail(expression.pos, "E_BORROW",
+                 "a slice of a temporary array literal cannot escape a match or conditional arm; bind the array to a local variable first");
+        }
         reject_local_text_escape(value, scope_level(local), expression.pos);
         if (expect && !e.implicit_else) infer_result_from(*expect, value, expression.pos);
         if (!context_storage && !e.implicit_else && value.kind != Kind::Never && value.kind != Kind::Void &&

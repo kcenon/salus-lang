@@ -462,6 +462,7 @@ struct Function {
     std::vector<TypeExpr> associated_receiver_type_args{};
     std::optional<FieldName> type_parameter{};
     std::optional<FieldName> type_bound{};
+    std::vector<TypeExpr> fn_bound_args{};
     std::vector<FieldName> extra_type_parameters{};
     std::vector<std::optional<FieldName>> extra_type_bounds{};
     bool uses_receiver_type_parameter = false;

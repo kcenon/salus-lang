@@ -781,7 +781,9 @@ Type Checker::check_async_move(const Expr& e, const Scope& outer) {
 
 const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
                                           const Type* retain_element, const Type* phi_map_input, bool phi_pure,
-                                          const Type* second_input) {
+                                          const Type* second_input,
+                                          const std::vector<Type>* expected_params,
+                                          const Type* expected_result) {
     reject_omitted_closure(e);
     const bool moving = e.kind == Expr::Kind::MoveClosure;
     if (current_function_->parameter_default)
@@ -839,20 +841,32 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
             }
             p.type = type_expr_from_type(param, p.pos);
         } else if (p.type.empty()) {
-            if (!e.closure_invocation)
-                fail(p.pos, "E_TYPE", "closure parameter `" + p.name + "` needs a type annotation");
-            if (e.closure_async && (cell_address(e.args[i]) || cell_alias(e.args[i], outer)))
-                fail(e.args[i].pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
-            param = check_expr(e.args[i], outer);
-            if (!param.text_loans.empty())
-                fail(e.args[i].pos, "E_BORROW", "a borrowed string cannot be passed to a closure");
-            if (param.kind == Kind::Never)
-                fail(p.pos, "E_TYPE", "cannot infer a closure parameter type from an argument that does not return");
-            p.type = type_expr_from_type(param, p.pos);
+            if (expected_params && i < expected_params->size()) {
+                param = (*expected_params)[i];
+                p.type = type_expr_from_type(param, p.pos);
+            } else {
+                if (!e.closure_invocation)
+                    fail(p.pos, "E_TYPE", "closure parameter `" + p.name + "` needs a type annotation");
+                if (e.closure_async && (cell_address(e.args[i]) || cell_alias(e.args[i], outer)))
+                    fail(e.args[i].pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
+                param = check_expr(e.args[i], outer);
+                if (!param.text_loans.empty())
+                    fail(e.args[i].pos, "E_BORROW", "a borrowed string cannot be passed to a closure");
+                if (param.kind == Kind::Never)
+                    fail(p.pos, "E_TYPE", "cannot infer a closure parameter type from an argument that does not return");
+                p.type = type_expr_from_type(param, p.pos);
+            }
         } else {
             if (e.closure_async && (p.type.kind == TypeExpr::Kind::Ref || p.type.kind == TypeExpr::Kind::Slice))
                 fail(p.type.pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
-            param = p.type.is_shared_cell_ref() ? cell_reference_type(p.type) : resolve_type(p.type);
+            param = p.type.is_shared_cell_ref()
+                ? cell_reference_type(p.type)
+                : (p.type.kind == TypeExpr::Kind::Ref && !p.type.is_str_ref())
+                    ? resolve_ref_target_type(p.type, p.type.pos, p.type.is_mut)
+                    : resolve_type(p.type);
+            if (expected_params && i < expected_params->size()) {
+                require_signature_type((*expected_params)[i], param, p.type.pos, "closure parameter");
+            }
         }
         if (e.closure_async && param.is_borrowed())
             fail(p.type.pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
@@ -860,8 +874,12 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
             fail(p.type.pos, "E_TYPE", "a Fn callback may only be a direct parameter of a bounded method");
         if (param.kind == Kind::Void)
             fail(p.pos, "E_TYPE", "a closure parameter cannot have type void");
-        if (captured.locals.contains(p.name) || !scope.locals.emplace(p.name, BindingType(param, false, p.pos)).second)
+        if (captured.locals.contains(p.name))
             fail(p.pos, "E_NAME", "duplicate closure parameter `" + p.name + "`");
+        auto [it, inserted] = scope.locals.emplace(p.name, BindingType(param, false, p.pos));
+        if (!inserted)
+            fail(p.pos, "E_NAME", "duplicate closure parameter `" + p.name + "`");
+        it->second.param_borrow = param.is_borrowed_value();
         fn.params.push_back(p);
         signature.params.push_back(std::move(param));
     }
@@ -879,6 +897,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
             if (!checked_signature.params[i].is_borrowed_value())
                 note_drops(checked_signature.params[i], fn.params[i].pos);
         const bool annotated = retain_element || !e.closure_result.empty();
+        const bool has_expected_result = annotated || expected_result != nullptr;
         if (retain_element) {
             checked_signature.result = simple_type(Kind::Bool);
             if (!e.closure_result.empty())
@@ -892,13 +911,19 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
                 fail(e.closure_result.pos, "E_BORROW",
                      "a closure cannot return a borrowed reference or slice `" +
                          type_text(checked_signature.result) + "`; use a named function instead");
+            if (expected_result)
+                require_signature_type(*expected_result, checked_signature.result,
+                                       e.closure_result.pos, "Fn callback return type");
+        } else if (expected_result) {
+            checked_signature.result = *expected_result;
+            fn.result = type_expr_from_type(*expected_result, e.pos);
         }
-        const Type result = check_statements(fn.body, scope, annotated,
-                                             annotated ? &checked_signature.result : nullptr);
-        if (annotated) {
+        const Type result = check_statements(fn.body, scope, has_expected_result,
+                                             has_expected_result ? &checked_signature.result : nullptr);
+        if (has_expected_result) {
             if (result.kind == Kind::Void && checked_signature.result.kind != Kind::Void &&
                 !is_unit_result(checked_signature.result))
-                fail(retain_element ? e.pos : e.closure_result.pos, "E_TYPE",
+                fail((retain_element || !annotated) ? e.pos : e.closure_result.pos, "E_TYPE",
                      "the closure can reach its end without a result");
         } else {
             checked_signature.result = result;
@@ -1012,7 +1037,67 @@ Type Checker::check_fn_ptr_closure(const Expr& e, const Scope& outer, const Type
     return record(e, std::move(info));
 }
 
-Type Checker::check_callback_argument(const Expr& e, const Scope& scope) {
+Type Checker::check_callback_argument(const Expr& e, const Scope& scope, const Function* callee_decl) {
+    const bool has_fn_bound = callee_decl && !callee_decl->fn_bound_args.empty();
+    auto resolve_bound_signature = [&](std::size_t supplied_arity,
+                                       std::vector<Type>& expected_params,
+                                       std::optional<Type>& expected_ret) {
+        if (!has_fn_bound) return;
+        const auto resolve_bound_param = [&](const TypeExpr& te) -> Type {
+            Type t = (te.kind == TypeExpr::Kind::Ref && !te.is_str_ref())
+                ? (te.is_shared_cell_ref() ? cell_reference_type(te)
+                                           : resolve_ref_target_type(te, te.pos, te.is_mut))
+                : resolve_type(te);
+            if (t.kind == Kind::Void)
+                fail(te.pos, "E_TYPE", "a `Fn<...>` callback parameter cannot have type void");
+            if (leaf_type(t).kind == Kind::Closure)
+                fail(te.pos, "E_TYPE", "a Fn callback may only be a direct parameter of a bounded method");
+            return t;
+        };
+        const TypeExpr& p0 = callee_decl->fn_bound_args[0];
+        if (p0.kind == TypeExpr::Kind::Unit) {
+            // 0-parameter callback: Fn<()> or Fn<(), R>
+        } else if (p0.kind == TypeExpr::Kind::Tuple) {
+            const bool has_ref_or_slice = std::ranges::any_of(p0.args, [](const TypeExpr& a) {
+                return (a.kind == TypeExpr::Kind::Ref && !a.is_str_ref()) || a.kind == TypeExpr::Kind::Slice;
+            });
+            if (p0.args.empty()) {
+                // 0 parameters
+            } else if (supplied_arity == 1 && !has_ref_or_slice) {
+                expected_params.push_back(resolve_type(p0));
+            } else {
+                for (const auto& elem : p0.args) expected_params.push_back(resolve_bound_param(elem));
+            }
+        } else {
+            expected_params.push_back(resolve_bound_param(p0));
+        }
+        if (callee_decl->fn_bound_args.size() == 2) {
+            const TypeExpr& r_expr = callee_decl->fn_bound_args[1];
+            if ((r_expr.kind == TypeExpr::Kind::Ref && !r_expr.is_str_ref()) || r_expr.is_slice())
+                fail(r_expr.pos, "E_BORROW", "a `Fn<...>` callback bound cannot require a borrowed return type");
+            expected_ret = resolve_type(r_expr);
+        }
+    };
+    auto check_closure_against_bound = [&](const ClosureInfo& ci,
+                                           const std::vector<Type>& expected_params,
+                                           const std::optional<Type>& expected_ret) {
+        if (!has_fn_bound) return;
+        const Signature& csig = analysis_.signatures.at(&ci.body);
+        const std::size_t cap_n = ci.captures.size();
+        const std::size_t actual_n = csig.params.size() - cap_n;
+        if (actual_n != expected_params.size())
+            fail(e.pos, "E_TYPE",
+                 "closure has " + std::to_string(actual_n) + " parameter(s), expected " +
+                     std::to_string(expected_params.size()) + " for `Fn<...>` bound");
+        for (std::size_t k = 0; k < actual_n; ++k) {
+            require_signature_type(expected_params[k], csig.params[cap_n + k], e.pos,
+                                   "Fn callback parameter " + std::to_string(k + 1));
+        }
+        if (expected_ret) {
+            require_signature_type(*expected_ret, csig.result, e.pos, "Fn callback return type");
+        }
+    };
+
     if (e.kind == Expr::Kind::Name) {
         capture_contextual_none(e, scope);
         if (const auto* bound = scope.find(e.text)) {
@@ -1020,19 +1105,42 @@ Type Checker::check_callback_argument(const Expr& e, const Scope& scope) {
             if (bound_val.kind == Kind::Closure && !bound_val.closure->body.is_async) {
                 if (bound_val.closure->access != CaptureAccess::Read)
                     fail(e.pos, "E_TYPE", "a Fn callback must not mutate or consume its captures");
+                if (has_fn_bound) {
+                    const std::size_t supplied =
+                        bound_val.closure->body.params.size() - bound_val.closure->captures.size();
+                    std::vector<Type> expected_params;
+                    std::optional<Type> expected_ret;
+                    resolve_bound_signature(supplied, expected_params, expected_ret);
+                    check_closure_against_bound(*bound_val.closure, expected_params, expected_ret);
+                }
                 analysis_.passed_callbacks.insert(bound_val.closure);
                 return record(e, with_borrow(*bound, Mutability::Shared));
             }
         }
     }
     if ((e.kind == Expr::Kind::Closure || e.kind == Expr::Kind::MoveClosure) && !e.closure_async) {
+        std::vector<Type> expected_params;
+        std::optional<Type> expected_ret;
+        if (has_fn_bound) {
+            resolve_bound_signature(e.params.size(), expected_params, expected_ret);
+            if (e.params.size() != expected_params.size())
+                fail(e.pos, "E_TYPE",
+                     "closure has " + std::to_string(e.params.size()) + " parameter(s), expected " +
+                         std::to_string(expected_params.size()) + " for `Fn<...>` bound");
+        }
         const auto previous = analysis_.exprs.find(&e);
         const bool fresh = previous == analysis_.exprs.end();
         Type type = fresh
-            ? record_closure(e, check_closure(e, scope)) : previous->second.type;
+            ? record_closure(e, check_closure(e, scope, nullptr, nullptr, true, nullptr,
+                                              has_fn_bound ? &expected_params : nullptr,
+                                              expected_ret ? &*expected_ret : nullptr))
+            : previous->second.type;
         const Type& tv = type.referent();
         if (tv.closure->access != CaptureAccess::Read)
             fail(e.pos, "E_TYPE", "a Fn callback must not mutate or consume its captures");
+        if (has_fn_bound && !fresh) {
+            check_closure_against_bound(*tv.closure, expected_params, expected_ret);
+        }
         analysis_.passed_callbacks.insert(tv.closure);
         if (fresh) {
             for (const auto& capture : tv.closure->captures)

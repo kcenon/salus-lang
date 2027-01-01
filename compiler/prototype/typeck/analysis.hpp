@@ -590,6 +590,7 @@ struct ExprInfo {
     enum class SliceSource : std::uint8_t { None, Array, Vec, Slice } slice_source = SliceSource::None;
     bool slice_coercion = false;
     bool param_borrow = false;
+    bool temp_array_slice = false;
     std::size_t field_index = 0;      // 필드 투영이다.
     std::vector<std::size_t> inherited_fields; // 구조체 갱신에서 기반 값으로부터 읽는 선언 순서의 필드다.
     std::vector<std::size_t> field_indices; // 소스 순서의 초기화자다.

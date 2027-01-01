@@ -1,0 +1,50 @@
+module med.doc_supervisor;
+
+// Document-only fixture for docs/03-safety.md §3.10 supervision chain.
+
+export enum Strategy {
+    OneForOne,
+}
+
+export enum Restart {
+    Permanent { max: i32, within: f64[s] },
+    Never,
+}
+
+export enum SafeState {
+    StopInfusion,
+}
+
+export struct ErrorCode;
+
+export enum Alarm {
+    SystemFault(ErrorCode),
+}
+
+export struct Cause {
+    export fn code(&self) -> ErrorCode { ... }
+}
+
+export struct Context {
+    export fn clone(&self) -> Context { ... }
+}
+
+export struct WorkerFn;
+
+export struct PumpHandle {
+    export fn enter_safe_state(&self, state: SafeState) { ... }
+}
+
+export struct AlarmSink {
+    export fn raise(&self, alarm: Alarm) { ... }
+}
+
+export const pump: PumpHandle = ...;
+export const alarm: AlarmSink = ...;
+
+export struct Supervisor {
+    export fn new(strategy: Strategy) -> Supervisor { ... }
+    export fn child(self, name: str, ctx: Context, entry: WorkerFn, restart: Restart) -> Supervisor { ... }
+    export fn on_child_failure<F: Fn<Cause>>(self, name: str, handler: F) -> Supervisor { ... }
+    export async fn run(self) -> void { ... }
+}

@@ -1504,6 +1504,18 @@ void Parser::parse_function(Position start, Function& function) {
                 advance();
                 bname += "::" + expect_name("a concept name after '::'");
             }
+            if (bname == "Fn" && is_punct("<")) {
+                DepthGuard guard(*this, cur_.pos);
+                mark(formatting::Role::GenericOpen);
+                advance();
+                function.fn_bound_args.push_back(parse_type());
+                while (is_punct(",")) {
+                    advance();
+                    if (is_punct(">") || is_punct(">>")) break;
+                    function.fn_bound_args.push_back(parse_type());
+                }
+                expect_close_angle("to close the Fn bound type arguments");
+            }
             function.type_bound = FieldName{bound, std::move(bname)};
         }
         while (is_punct(",")) {
@@ -1524,6 +1536,18 @@ void Parser::parse_function(Position start, Function& function) {
                 if (is_punct("::")) {
                     advance();
                     bname += "::" + expect_name("a concept name after '::'");
+                }
+                if (bname == "Fn" && is_punct("<")) {
+                    DepthGuard guard(*this, cur_.pos);
+                    mark(formatting::Role::GenericOpen);
+                    advance();
+                    static_cast<void>(parse_type());
+                    while (is_punct(",")) {
+                        advance();
+                        if (is_punct(">") || is_punct(">>")) break;
+                        static_cast<void>(parse_type());
+                    }
+                    expect_close_angle("to close the Fn bound type arguments");
                 }
                 extra_bound = FieldName{bpos, std::move(bname)};
             }

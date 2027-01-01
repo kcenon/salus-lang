@@ -4614,6 +4614,9 @@ struct AstFreezeChecker {
             if (info.method == detail::Method::CheckedDiv) {
                 reject(e.pos, "numeric `.checked_div()` (`03 3.3`)");
             }
+            if (info.temp_array_slice) {
+                reject(e.pos, "temporary array-literal slice borrows (`&[...]`)");
+            }
             if (info.method == detail::Method::Spawn && e.args.size() >= 2) {
                 if (const auto cit = analysis.exprs.find(&e.args[1]);
                     cit != analysis.exprs.end() && cit->second.callee != nullptr) {
@@ -4647,6 +4650,9 @@ struct AstFreezeChecker {
     }
 
     void check_function(const Function& fn) {
+        if (!fn.fn_bound_args.empty()) {
+            reject(fn.pos, "parameterized `Fn<...>` callback bounds");
+        }
         if (const auto it = analysis.signatures.find(&fn); it != analysis.signatures.end()) {
             for (std::size_t i = 0; i < it->second.params.size(); ++i) {
                 const Position ppos = (i < fn.params.size() && fn.params[i].pos.line > 0)

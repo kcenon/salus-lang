@@ -1006,6 +1006,9 @@ void Checker::collect_signatures() {
                     if (bound->name == "Fn") {
                         if (idx != 0 || tps.size() != 1)
                             fail(bound->pos, "E_TYPE", "a Fn callback method takes a single callback type parameter");
+                        if (fn.fn_bound_args.size() > 2)
+                            fail(bound->pos, "E_TYPE",
+                                 "a parameterized `Fn<...>` bound takes at most 2 type arguments: `Fn<Param>` or `Fn<Params, Ret>`");
                         if (std::ranges::count_if(fn.params, [&](const Parameter& parameter) {
                                 return parameter.type.name == fn.type_parameter->name;
                             }) != 1)

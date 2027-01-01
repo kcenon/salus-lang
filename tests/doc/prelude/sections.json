@@ -249,5 +249,41 @@
       {"module": "med.doc_rate", "source": "tests/doc/prelude/med/doc_rate.sal"}
     ],
     "doc_imports": {"med.doc_rate": ["RateError", "MAX_RATE"]}
+  },
+  {
+    "path": "docs/03-safety.md",
+    "line": 221,
+    "snippet_sha256": "85cef2d80a9e7cdf09ec6a05481d8f76f2da415d9666fe4433b50727b34f79f4",
+    "parameters": "ctx: Context, hl7_listener: WorkerFn, pump_control: WorkerFn",
+    "doc_modules": [
+      {"module": "med.doc_supervisor", "source": "tests/doc/prelude/med/doc_supervisor.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_supervisor": ["Supervisor", "Strategy", "Restart", "SafeState", "Alarm", "Context", "WorkerFn", "pump", "alarm"]
+    }
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
+    "line": 129,
+    "snippet_sha256": "01a2ce077dc2d5108f3ee29307346ea580cc89beb8c99703f9a1496aab3d54e1",
+    "parameters": "launch: Launch, pid: PatientId, study_uid: StudyUid, series_uid: SeriesUid, ds1: Dataset, ds2: Dataset",
+    "doc_modules": [
+      {"module": "med.dicomweb", "source": "tests/doc/prelude/med/dicomweb.sal"}
+    ],
+    "doc_imports": {
+      "med.dicomweb": ["Launch", "StudyUid", "SeriesUid", "Dataset"]
+    }
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
+    "line": 110,
+    "snippet_sha256": "d034fb82b5d8a79892f255899078dbcf87d3bcc381a899705f667642355bfd45",
+    "parameters": "pid: PatientId, cache: Cache",
+    "doc_modules": [
+      {"module": "med.doc_scu", "source": "tests/doc/prelude/med/doc_scu.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_scu": ["Association", "Tls", "Query", "Modality", "Cache"]
+    }
   }
 ]

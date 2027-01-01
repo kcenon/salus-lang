@@ -130,7 +130,7 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                        info.builtin == Builtin::PatientIdNew ||
                        info.builtin == Builtin::Println ||
                        info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit;
-    facts.borrow_kind = t.is_borrowed_value() ? t.borrow_kind() : BorrowKind::None;
+    facts.borrow_kind = (t.is_borrowed_value() && !info.temp_array_slice) ? t.borrow_kind() : BorrowKind::None;
     facts.borrowed_receiver = info.callee && info.callee->borrowed_receiver();
     facts.writes_owned_receiver = writes_vector;
     facts.exclusive_receiver = info.callee && info.callee->mutable_receiver();
@@ -714,6 +714,11 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
     if (!bound.text_loans.empty() && (st.is_mutable || in_cell_))
         fail(value.pos, "E_BORROW", "a borrowed string requires an immutable local binding in a function");
     if (!bound.text_loans.empty() && bound.is_owned_text()) bound.owned_text = false;
+    if (const auto vit = analysis_.exprs.find(&value);
+        vit != analysis_.exprs.end() && vit->second.temp_array_slice) {
+        fail(value.pos, "E_BORROW",
+             "cannot bind a slice of a temporary array literal to a local variable; bind the array to a local variable first");
+    }
     const bool derived_param_borrow = [&]() -> bool {
         if (!bound.is_borrowed_value()) return false;
         if (bound.kind == Kind::Slice) return is_param_borrowed_slice_origin(value, scope);
