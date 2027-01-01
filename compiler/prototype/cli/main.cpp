@@ -1672,7 +1672,7 @@ int lint_command(int argc, char** argv) {
         if (program.modules.size() > 1) {
             std::set<char> classes;
             for (const auto& mod : program.modules) {
-                if (mod.document_fixture) continue;
+                if (mod.document_fixture || mod.name == salus::standard_geometry_module) continue;
                 classes.insert(mod.safety_class.value_or('A'));
             }
             if (classes.size() >= 2) {

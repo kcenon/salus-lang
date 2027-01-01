@@ -417,6 +417,13 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
         return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`"};
     const Type arc_recv = arc_receiver_type(receiver);
     if ((recv_val.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) ||
+        (name == "checked_div" &&
+         (recv_val.kind == Kind::Number || recv_val.kind == Kind::Float32 ||
+          recv_val.kind == Kind::Int8 || recv_val.kind == Kind::Int16 ||
+          recv_val.kind == Kind::Int32 || recv_val.kind == Kind::Int64 ||
+          recv_val.kind == Kind::UInt8 || recv_val.kind == Kind::UInt16 ||
+          recv_val.kind == Kind::UInt32 || recv_val.kind == Kind::UInt64 ||
+          recv_val.kind == Kind::USize)) ||
         (recv_val.kind == Kind::Struct && recv_val.structure->is_vector() &&
          (name == "len" || name == "push" || name == "remove" || name == "swap_remove" ||
           name == "retain" || name == "map" || name == "filter" || name == "clone")) ||

@@ -1,0 +1,37 @@
+module cl39_accept_timeout_borrowed_child_cancel;
+// claim: CL-39
+// engines: mir, native
+// rule: When task::timeout_at cancels a scope with same-thread CL-15 borrowed children, all child destructors run before timeout_at returns and before the parent mutates or drops borrowed outer values.
+// audit: drop-child-42
+// audit: after-cancel
+// audit: drop-owner-42
+// out: done=false:val=99
+
+struct Owner {
+    id: i32;
+    ~Owner() { trace::audit(f"drop-owner-{self.id}"); }
+}
+
+struct ChildGuard {
+    tag: i32;
+    ~ChildGuard() { trace::audit(f"drop-child-{self.tag}"); }
+}
+
+async fn wait_borrowed(o: &Owner, ch: Channel<i32>) {
+    let _g = ChildGuard { tag: o.id };
+    let _ = ch.recv().await;
+    trace::audit("never-reached");
+}
+
+async fn main() {
+    var val: i32 = 10;
+    let owner = Owner { id: 42 };
+    let ch = channel::bounded(1);
+    let done = task::timeout_at(3, async |s| {
+        s.spawn(wait_borrowed(&owner, ch.clone()));
+        let _ = ch.recv().await;
+    }).await;
+    trace::audit("after-cancel");
+    val = 99;
+    io::println(f"done={done}:val={val}");
+}

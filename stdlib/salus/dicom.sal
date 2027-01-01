@@ -1,6 +1,7 @@
 #![safety_class(B)]
 module salus.dicom;
 
+import med.geometry.{Lps, Ras};
 import salus.strings;
 
 extern "C" {
@@ -688,6 +689,74 @@ export fn tag_image_position_patient() -> str {
     "00200032"
 }
 
+#[req("REQ-MED-DICOM")]
+export fn tag_image_orientation_patient() -> str {
+    "00200037"
+}
+
+#[req("REQ-MED-DICOM")]
+export fn tag_pixel_spacing() -> str {
+    "00280030"
+}
+
+/// Typed 3D direction/displacement vector tagged with coordinate frame `Frame` (`CL-11`).
+export struct Vec3<Frame> {
+    export dx: f64;
+    export dy: f64;
+    export dz: f64;
+
+    #[req("REQ-MED-DICOM")]
+    export fn add(&self, other: &Vec3<Frame>) -> Vec3<Frame> {
+        Vec3::<Frame> { dx: self.dx + other.dx, dy: self.dy + other.dy, dz: self.dz + other.dz }
+    }
+
+    #[req("REQ-MED-DICOM")]
+    export fn sub(&self, other: &Vec3<Frame>) -> Vec3<Frame> {
+        Vec3::<Frame> { dx: self.dx - other.dx, dy: self.dy - other.dy, dz: self.dz - other.dz }
+    }
+
+    #[req("REQ-MED-DICOM")]
+    export fn scale(&self, factor: f64) -> Vec3<Frame> {
+        Vec3::<Frame> { dx: self.dx * factor, dy: self.dy * factor, dz: self.dz * factor }
+    }
+
+    #[req("REQ-MED-DICOM")]
+    export fn dot(&self, other: &Vec3<Frame>) -> f64 {
+        (self.dx * other.dx) + (self.dy * other.dy) + (self.dz * other.dz)
+    }
+
+    #[req("REQ-MED-DICOM")]
+    export fn cross(&self, other: &Vec3<Frame>) -> Vec3<Frame> {
+        Vec3::<Frame> {
+            dx: (self.dy * other.dz) - (self.dz * other.dy),
+            dy: (self.dz * other.dx) - (self.dx * other.dz),
+            dz: (self.dx * other.dy) - (self.dy * other.dx),
+        }
+    }
+
+    #[req("REQ-MED-DICOM")]
+    export fn norm_sq(&self) -> f64 {
+        (self.dx * self.dx) + (self.dy * self.dy) + (self.dz * self.dz)
+    }
+}
+
+/// Typed DICOM Image Orientation (Patient) `(0020,0037)` direction cosines and slice normal (`CL-11`).
+export struct DicomOrientation<Frame> {
+    export row_cos: Vec3<Frame>;
+    export col_cos: Vec3<Frame>;
+    export normal: Vec3<Frame>;
+}
+
+#[req("REQ-MED-DICOM")]
+export fn lps_vec_to_ras(v: &Vec3<Lps>) -> Vec3<Ras> {
+    Vec3::<Ras> { dx: -v.dx, dy: -v.dy, dz: v.dz }
+}
+
+#[req("REQ-MED-DICOM")]
+export fn ras_vec_to_lps(v: &Vec3<Ras>) -> Vec3<Lps> {
+    Vec3::<Lps> { dx: -v.dx, dy: -v.dy, dz: v.dz }
+}
+
 /// Returns true if `tag_hex` is a DICOM PS3.15 Basic Confidentiality Profile patient-identifying tag.
 #[req("REQ-MED-DICOM")]
 export fn is_ps315_phi_tag(tag_hex: str) -> bool {
@@ -734,17 +803,19 @@ fn parse_dicom_ds_f64(raw: str) -> f64? {
     }
     if i < n && text::byte_at(s, i) == 46 {
         i += 1;
-        var scale: f64 = 0.1;
+        var frac_acc: f64 = 0.0;
+        var frac_div: f64 = 1.0;
         while i < n {
             let b = text::byte_at(s, i);
             if b < 48 || b > 57 {
                 break;
             }
-            val = val + ((b - 48) as f64) * scale;
-            scale = scale * 0.1;
+            frac_acc = frac_acc * 10.0 + ((b - 48) as f64);
+            frac_div = frac_div * 10.0;
             digits += 1;
             i += 1;
         }
+        val = val + (frac_acc / frac_div);
     }
     if digits == 0 {
         return None;
@@ -1795,6 +1866,64 @@ export struct DicomDataset {
         let pt_lps = self.image_position_lps()?;
         let to_ras = Affine::<Lps, Ras>::flip_xy();
         Ok(to_ras * pt_lps)
+    }
+
+    /// Reads DICOM Image Orientation (Patient) `(0020,0037)` into orthonormal `DicomOrientation<Lps>` (`CL-11`).
+    #[req("REQ-MED-DICOM")]
+    export fn image_orientation_lps(&self) -> Result<DicomOrientation<Lps>, DicomError> {
+        match self.attr(tag_image_orientation_patient())? {
+            AttrValue::Absent | AttrValue::Empty => Err(DicomError { code: -23, op: "image_orientation_missing" }),
+            AttrValue::Value(raw) => {
+                if text::field_count(raw, "\\") != 6 {
+                    return Err(DicomError { code: -24, op: "image_orientation_format" });
+                }
+                let r0 = match parse_dicom_ds_f64(text::field(raw, "\\", 0)) { Some(v) => v, None => return Err(DicomError { code: -24, op: "image_orientation_format" }) };
+                let r1 = match parse_dicom_ds_f64(text::field(raw, "\\", 1)) { Some(v) => v, None => return Err(DicomError { code: -24, op: "image_orientation_format" }) };
+                let r2 = match parse_dicom_ds_f64(text::field(raw, "\\", 2)) { Some(v) => v, None => return Err(DicomError { code: -24, op: "image_orientation_format" }) };
+                let c0 = match parse_dicom_ds_f64(text::field(raw, "\\", 3)) { Some(v) => v, None => return Err(DicomError { code: -24, op: "image_orientation_format" }) };
+                let c1 = match parse_dicom_ds_f64(text::field(raw, "\\", 4)) { Some(v) => v, None => return Err(DicomError { code: -24, op: "image_orientation_format" }) };
+                let c2 = match parse_dicom_ds_f64(text::field(raw, "\\", 5)) { Some(v) => v, None => return Err(DicomError { code: -24, op: "image_orientation_format" }) };
+                let row = Vec3::<Lps> { dx: r0, dy: r1, dz: r2 };
+                let col = Vec3::<Lps> { dx: c0, dy: c1, dz: c2 };
+                let rn = row.norm_sq() - 1.0;
+                let cn = col.norm_sq() - 1.0;
+                let dp = row.dot(&col);
+                if (rn < -0.01 || rn > 0.01) || (cn < -0.01 || cn > 0.01) || (dp < -0.01 || dp > 0.01) {
+                    return Err(DicomError { code: -25, op: "image_orientation_non_orthonormal" });
+                }
+                let normal = row.cross(&col);
+                Ok(DicomOrientation::<Lps> { row_cos: row, col_cos: col, normal: normal })
+            },
+        }
+    }
+
+    /// Reads DICOM Image Orientation (Patient) `(0020,0037)` transformed explicitly from LPS into `DicomOrientation<Ras>` (`CL-11`).
+    #[req("REQ-MED-DICOM")]
+    export fn image_orientation_ras(&self) -> Result<DicomOrientation<Ras>, DicomError> {
+        let o_lps = self.image_orientation_lps()?;
+        let row_ras = lps_vec_to_ras(&o_lps.row_cos);
+        let col_ras = lps_vec_to_ras(&o_lps.col_cos);
+        let n_ras = row_ras.cross(&col_ras);
+        Ok(DicomOrientation::<Ras> { row_cos: row_ras, col_cos: col_ras, normal: n_ras })
+    }
+
+    /// Reads DICOM Pixel Spacing `(0028,0030)` as positive finite `(row_mm, col_mm)` in `f64[mm]` (`CL-11`).
+    #[req("REQ-MED-DICOM")]
+    export fn pixel_spacing_mm(&self) -> Result<(f64[mm], f64[mm]), DicomError> {
+        match self.attr(tag_pixel_spacing())? {
+            AttrValue::Absent | AttrValue::Empty => Err(DicomError { code: -26, op: "pixel_spacing_missing" }),
+            AttrValue::Value(raw) => {
+                if text::field_count(raw, "\\") != 2 {
+                    return Err(DicomError { code: -27, op: "pixel_spacing_format" });
+                }
+                let r = match parse_dicom_ds_f64(text::field(raw, "\\", 0)) { Some(v) => v, None => return Err(DicomError { code: -27, op: "pixel_spacing_format" }) };
+                let c = match parse_dicom_ds_f64(text::field(raw, "\\", 1)) { Some(v) => v, None => return Err(DicomError { code: -27, op: "pixel_spacing_format" }) };
+                if r <= 0.0 || c <= 0.0 {
+                    return Err(DicomError { code: -28, op: "pixel_spacing_non_positive" });
+                }
+                Ok((r as f64[mm], c as f64[mm]))
+            },
+        }
     }
 
     #[req("REQ-MED-DICOM")]

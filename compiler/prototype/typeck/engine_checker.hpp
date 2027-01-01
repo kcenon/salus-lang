@@ -1998,6 +1998,7 @@ private:
     }
 
     Type check_float_method(const Expr& e, const Scope& scope, const Type& receiver);
+    Type check_checked_div_method(const Expr& e, const Scope& scope, const Type& receiver);
 
     Type check_method(const Expr& e, const Scope& scope, const Type* expect);
 

@@ -30,6 +30,7 @@ extern "C" {
     fn salus_rt_tls_last_read_str(stream_handle: i32) -> str;
     fn salus_rt_tls_read_str(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> str;
     fn salus_rt_tls_protocol_version(stream_handle: i32) -> str;
+    fn salus_rt_tls_set_idle_timeout(stream_handle: i32, idle_timeout_ms: i32) -> i32;
     fn salus_rt_tls_close(handle: i32) -> i32;
 }
 
@@ -225,6 +226,15 @@ export fn protocol_version(stream_handle: i32) -> str {
     #[safety("salus_rt_tls_protocol_version reads negotiated TLS version from validated handle")]
     unsafe {
         salus_rt_tls_protocol_version(stream_handle)
+    }
+}
+
+/// Configures a bounded per-connection idle timeout in ms (`1..=300000`, no infinite option) (`CL-09`).
+#[req("REQ-STD-TLS")]
+export fn set_idle_timeout(stream_handle: i32, idle_timeout_ms: i32) -> i32 {
+    #[safety("salus_rt_tls_set_idle_timeout validates stream handle and bounded timeout under mutex")]
+    unsafe {
+        salus_rt_tls_set_idle_timeout(stream_handle, idle_timeout_ms)
     }
 }
 

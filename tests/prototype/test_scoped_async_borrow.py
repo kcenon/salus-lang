@@ -299,6 +299,94 @@ async fn main() {
             self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
             self.assertEqual(r_ok.stderr, "")
 
+    def test_cl39_timeout_cancellation_drops_cl15_borrowed_children_before_outer_mutation_and_drop(self) -> None:
+        """CL-39 + CL-15: task::timeout_at cancels and drops same-thread borrowed children
+        (&CopyCfg, &OwnedCfg, &Arc<CopyCfg>, &str) before returning so outer mutation and drop
+        proceed cleanly across MIR, native debug, native --release, and --sanitize-native."""
+        cancel_src = """module clinic.cl39_cl15_cancel;
+
+struct CopyCfg {
+    port: i32;
+}
+
+struct OwnedCfg {
+    id: i32;
+    label: String;
+    ~OwnedCfg() { trace::audit(f"drop-owned-{self.id}"); }
+}
+
+struct ChildGuard {
+    tag: i32;
+    ~ChildGuard() { trace::audit(f"drop-child-{self.tag}"); }
+}
+
+async fn parked_reader(cfg: &CopyCfg, owned: &OwnedCfg, title: &str, gate: Channel<i32>) {
+    let _g = ChildGuard { tag: cfg.port + owned.id };
+    io::println(f"parked={cfg.port}:{owned.id}:{title}");
+    let _ = gate.recv().await;
+    trace::audit("unreachable-after-cancel");
+}
+
+async fn main() {
+    var cfg = CopyCfg { port: 100 };
+    let owned = OwnedCfg { id: 9, label: String::from("PACS") };
+    var title = String::from("BEFORE");
+    let gate = channel::bounded(1);
+
+    let done = task::timeout_at(5, async |s| {
+        s.spawn(parked_reader(&cfg, &owned, &title, gate.clone()));
+        task::scope(async |inner| {
+            inner.spawn(parked_reader(&cfg, &owned, &title, gate.clone()));
+            let _ = gate.recv().await;
+        }).await;
+    }).await;
+
+    trace::audit("after-timeout");
+    cfg = CopyCfg { port: 200 };
+    title = String::from("AFTER");
+    io::println(f"done={done}:port={cfg.port}:title={title}");
+}
+"""
+        reject_mut_in_timeout = """module clinic.cl39_mutate_in_timeout;
+struct CopyCfg { port: i32; }
+async fn read_cfg(cfg: &CopyCfg) { io::println(cfg.port); }
+async fn main() {
+    var cfg = CopyCfg { port: 100 };
+    let _ = task::timeout_at(5, async |s| {
+        s.spawn(read_cfg(&cfg));
+        cfg = CopyCfg { port: 999 };
+    }).await;
+}
+"""
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            f_ok = td / "cl39_cancel.sal"
+            f_ok.write_text(cancel_src, encoding="utf-8")
+
+            r_mir = run_salus("run", "--engine", "mir", str(f_ok))
+            self.assertEqual(r_mir.returncode, 0, r_mir.stderr)
+            self.assertIn("done=false:port=200:title=AFTER", r_mir.stdout)
+            mir_audits = r_mir.stderr.strip().splitlines()
+            self.assertNotIn("audit:unreachable-after-cancel", mir_audits)
+            self.assertEqual(mir_audits[-2:], ["audit:after-timeout", "audit:drop-owned-9"], mir_audits)
+            self.assertEqual(mir_audits.count("audit:drop-child-109"), 2, mir_audits)
+
+            for label, flags in (("native-debug", []), ("native-release", ["--release"]), ("native-san", ["--sanitize-native"])):
+                bin_path = td / f"cl39_{label}"
+                r_bld = run_salus("build", *flags, "-o", str(bin_path), str(f_ok))
+                self.assertEqual(r_bld.returncode, 0, f"{label}: {r_bld.stderr}")
+                r_nat = subprocess.run([str(bin_path)], text=True, capture_output=True, check=False)
+                self.assertEqual(r_nat.returncode, 0, f"{label}: {r_nat.stderr}")
+                self.assertEqual(r_nat.stdout, r_mir.stdout, label)
+                self.assertEqual(r_nat.stderr.strip().splitlines(), mir_audits, label)
+
+            f_bad = td / "cl39_bad_mut.sal"
+            f_bad.write_text(reject_mut_in_timeout, encoding="utf-8")
+            r_bad = run_salus("check", str(f_bad))
+            self.assertEqual(r_bad.returncode, 1)
+            self.assertIn("[E_BORROW]", r_bad.stderr)
+            self.assertIn("borrowed by a child task", r_bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

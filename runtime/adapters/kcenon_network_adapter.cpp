@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -48,7 +49,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
+
+#ifndef SALUS_RESOLVE_GETADDRINFO
+#define SALUS_RESOLVE_GETADDRINFO ::getaddrinfo
+#endif
 
 namespace {
 
@@ -180,6 +186,9 @@ struct TlsSlot {
     SSL* ssl = nullptr;
     std::string utf8_carry;
     std::string version_buf;
+    int32_t idle_timeout_ms = 0;
+    std::chrono::steady_clock::time_point last_activity = std::chrono::steady_clock::now();
+    bool idle_expired = false;
 
     ~TlsSlot() {
         if (ssl) {
@@ -769,6 +778,99 @@ int drive_ssl_read_once_deadline(
     }
 }
 
+struct DnsResolveJob {
+    std::mutex mu;
+    std::condition_variable cv;
+    struct addrinfo* res = nullptr;
+    int gai_rc = 0;
+    bool done = false;
+
+    ~DnsResolveJob() {
+        if (res) {
+            ::freeaddrinfo(res);
+            res = nullptr;
+        }
+    }
+};
+
+int32_t resolve_addrinfo_deadline(
+    const std::string& bare_host,
+    const char* port_str,
+    std::chrono::steady_clock::time_point deadline,
+    struct addrinfo** out_res) noexcept {
+    *out_res = nullptr;
+    if (remaining_ms(deadline) <= 0) {
+        return SALUS_NET_ERR_TIMEOUT;
+    }
+    struct addrinfo numeric_hints{};
+    numeric_hints.ai_family = AF_UNSPEC;
+    numeric_hints.ai_socktype = SOCK_STREAM;
+    numeric_hints.ai_flags = AI_NUMERICHOST;
+    struct addrinfo* num_res = nullptr;
+    if (::getaddrinfo(bare_host.c_str(), port_str, &numeric_hints, &num_res) == 0 && num_res) {
+        *out_res = num_res;
+        return SALUS_NET_OK;
+    }
+    if (num_res) ::freeaddrinfo(num_res);
+
+    try {
+        auto job = std::make_shared<DnsResolveJob>();
+        std::string host_copy = bare_host;
+        std::string port_copy = port_str;
+        std::thread([job, host = std::move(host_copy), port = std::move(port_copy)]() noexcept {
+            struct addrinfo hints{};
+            hints.ai_family = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            struct addrinfo* res = nullptr;
+            const int rc = SALUS_RESOLVE_GETADDRINFO(host.c_str(), port.c_str(), &hints, &res);
+            std::lock_guard<std::mutex> lk(job->mu);
+            job->gai_rc = rc;
+            job->res = (rc == 0) ? res : nullptr;
+            if (rc != 0 && res) ::freeaddrinfo(res);
+            job->done = true;
+            job->cv.notify_one();
+        }).detach();
+
+        std::unique_lock<std::mutex> lk(job->mu);
+        if (!job->cv.wait_until(lk, deadline, [&]() { return job->done; })) {
+            return SALUS_NET_ERR_TIMEOUT;
+        }
+        if (job->gai_rc != 0 || !job->res) {
+            return SALUS_NET_ERR_CONNECT;
+        }
+        *out_res = job->res;
+        job->res = nullptr;
+        return SALUS_NET_OK;
+    } catch (...) {
+        return SALUS_NET_ERR_CONNECT;
+    }
+}
+
+int32_t effective_stream_deadline_locked(
+    TlsSlot& slot,
+    int32_t timeout_ms,
+    std::chrono::steady_clock::time_point& out_deadline,
+    std::optional<std::chrono::steady_clock::time_point>& out_idle_deadline) noexcept {
+    const auto now = std::chrono::steady_clock::now();
+    out_deadline = now + std::chrono::milliseconds(timeout_ms);
+    out_idle_deadline.reset();
+    if (slot.idle_expired) {
+        return SALUS_NET_ERR_TIMEOUT;
+    }
+    if (slot.idle_timeout_ms > 0) {
+        const auto idle_dl = slot.last_activity + std::chrono::milliseconds(slot.idle_timeout_ms);
+        if (now >= idle_dl) {
+            slot.idle_expired = true;
+            return SALUS_NET_ERR_TIMEOUT;
+        }
+        out_idle_deadline = idle_dl;
+        if (idle_dl < out_deadline) {
+            out_deadline = idle_dl;
+        }
+    }
+    return SALUS_NET_OK;
+}
+
 } // namespace
 
 extern "C" {
@@ -1011,16 +1113,13 @@ int32_t connect_tls_deadline_raw(
         }
     }
 
-    struct addrinfo hints;
-    std::memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
     struct addrinfo* res = nullptr;
     char port_str[16];
     std::snprintf(port_str, sizeof(port_str), "%d", port);
-    if (getaddrinfo(parsed.bare_host.c_str(), port_str, &hints, &res) != 0 || !res) {
+    const int32_t dns_rc = resolve_addrinfo_deadline(parsed.bare_host, port_str, deadline, &res);
+    if (dns_rc != SALUS_NET_OK || !res) {
         SSL_CTX_free(ctx);
-        return SALUS_NET_ERR_CONNECT;
+        return dns_rc == SALUS_NET_ERR_TIMEOUT ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_CONNECT;
     }
 
     int fd = -1;
@@ -1167,12 +1266,32 @@ int32_t tls_write_bytes_deadline(
     auto slot = lookup_tls(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) return SALUS_NET_ERR_NOT_FOUND;
     try {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         std::lock_guard<std::mutex> lock(slot->mu);
-        return drive_ssl_write_all_deadline(slot->ssl, slot->fd, data ? data : "", total, deadline);
+        std::chrono::steady_clock::time_point deadline{};
+        std::optional<std::chrono::steady_clock::time_point> idle_dl;
+        const int32_t id_rc = effective_stream_deadline_locked(*slot, timeout_ms, deadline, idle_dl);
+        if (id_rc != SALUS_NET_OK) return id_rc;
+        const int32_t rc = drive_ssl_write_all_deadline(slot->ssl, slot->fd, data ? data : "", total, deadline);
+        if (rc > 0 || (rc == 0 && total == 0)) {
+            slot->last_activity = std::chrono::steady_clock::now();
+        } else if (idle_dl && std::chrono::steady_clock::now() >= *idle_dl) {
+            slot->idle_expired = true;
+        }
+        return rc;
     } catch (...) {
         return SALUS_NET_ERR_IO;
     }
+}
+
+int32_t salus_rt_tls_set_idle_timeout(int32_t stream_handle, int32_t idle_timeout_ms) {
+    if (idle_timeout_ms <= 0 || idle_timeout_ms > kMaxTimeoutMs) return SALUS_NET_ERR_INVALID;
+    auto slot = lookup_tls(stream_handle);
+    if (!slot || slot->is_listener || !slot->ssl) return SALUS_NET_ERR_NOT_FOUND;
+    std::lock_guard<std::mutex> lock(slot->mu);
+    slot->idle_timeout_ms = idle_timeout_ms;
+    slot->last_activity = std::chrono::steady_clock::now();
+    slot->idle_expired = false;
+    return SALUS_NET_OK;
 }
 
 int32_t salus_rt_tls_write_str(int32_t stream_handle, const char* data, int32_t timeout_ms) {
@@ -1201,14 +1320,18 @@ int32_t salus_rt_tls_read_bytes_fetch(int32_t stream_handle, int32_t max_bytes, 
     auto slot = lookup_tls(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) return SALUS_NET_ERR_NOT_FOUND;
     try {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         std::lock_guard<std::mutex> lock(slot->mu);
+        std::chrono::steady_clock::time_point deadline{};
+        std::optional<std::chrono::steady_clock::time_point> idle_dl;
+        const int32_t id_rc = effective_stream_deadline_locked(*slot, timeout_ms, deadline, idle_dl);
+        if (id_rc != SALUS_NET_OK) return id_rc;
         const std::size_t cap = static_cast<std::size_t>(max_bytes);
         if (!slot->utf8_carry.empty()) {
             const std::size_t take = std::min(slot->utf8_carry.size(), cap);
             st.read_bytes_hex = encode_hex_str(
                 reinterpret_cast<const uint8_t*>(slot->utf8_carry.data()), take);
             slot->utf8_carry.erase(0u, take);
+            slot->last_activity = std::chrono::steady_clock::now();
             st.read_bytes_handle = stream_handle;
             return static_cast<int32_t>(take);
         }
@@ -1218,9 +1341,13 @@ int32_t salus_rt_tls_read_bytes_fetch(int32_t stream_handle, int32_t max_bytes, 
         const int n = drive_ssl_read_once_deadline(
             slot->ssl, slot->fd, reinterpret_cast<char*>(buf.data()), max_bytes, deadline, timed_out, clean_eof);
         if (n > 0) {
+            slot->last_activity = std::chrono::steady_clock::now();
             st.read_bytes_hex = encode_hex_str(buf.data(), static_cast<std::size_t>(n));
             st.read_bytes_handle = stream_handle;
             return static_cast<int32_t>(n);
+        }
+        if (idle_dl && std::chrono::steady_clock::now() >= *idle_dl) {
+            slot->idle_expired = true;
         }
         if (n == 0) return clean_eof ? 0 : SALUS_NET_ERR_IO;
         return timed_out ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_IO;
@@ -1245,8 +1372,11 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
     auto slot = lookup_tls(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) return SALUS_NET_ERR_NOT_FOUND;
     try {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         std::lock_guard<std::mutex> lock(slot->mu);
+        std::chrono::steady_clock::time_point deadline{};
+        std::optional<std::chrono::steady_clock::time_point> idle_dl;
+        const int32_t id_rc = effective_stream_deadline_locked(*slot, timeout_ms, deadline, idle_dl);
+        if (id_rc != SALUS_NET_OK) return id_rc;
         const std::size_t cap = static_cast<std::size_t>(max_bytes);
         if (slot->utf8_carry.size() >= cap) {
             /* Preserve buffered UTF-8 prefix for a subsequent call with max_bytes >= 4. */
@@ -1312,7 +1442,10 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
                 return saw_timeout ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_INVALID;
             }
             slot->utf8_carry.clear();
-            if (saw_timeout) return SALUS_NET_ERR_TIMEOUT;
+            if (saw_timeout) {
+                if (idle_dl && std::chrono::steady_clock::now() >= *idle_dl) slot->idle_expired = true;
+                return SALUS_NET_ERR_TIMEOUT;
+            }
             if (saw_eof) {
                 return !saw_clean_eof ? SALUS_NET_ERR_IO : ((total > 0u) ? SALUS_NET_ERR_UTF8 : 0);
             }
@@ -1323,6 +1456,7 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
         } else {
             slot->utf8_carry.clear();
         }
+        slot->last_activity = std::chrono::steady_clock::now();
         buf.resize(valid_len);
         st.read_str_buf = std::move(buf);
         st.read_str_handle = stream_handle;

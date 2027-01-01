@@ -37,6 +37,10 @@
 #define MAX_TIMEOUT_MS SALUS_NET_MAX_TIMEOUT_MS
 #define MAX_IO_BYTES SALUS_NET_MAX_IO_BYTES
 
+#ifndef SALUS_RESOLVE_GETADDRINFO
+#define SALUS_RESOLVE_GETADDRINFO getaddrinfo
+#endif
+
 typedef struct {
     char* name;
     char* value;
@@ -84,6 +88,9 @@ typedef struct {
     unsigned char utf8_carry[4];
     size_t utf8_carry_len;
     char proto[32];
+    int32_t idle_timeout_ms;
+    int64_t last_activity_ms;
+    int idle_expired;
 } TlsSlot;
 
 typedef struct {

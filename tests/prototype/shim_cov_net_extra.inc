@@ -703,11 +703,23 @@ static int test_tls_http_live(const char* dir) {
         CHECK(salus_rt_tls_read_str_fetch(c, 16, 3000) == 0);
         CHECK(salus_rt_tls_close(c) == SALUS_NET_OK);
 
-        /* Conn 2: DNS hostname "localhost" exercises TLS SNI & host verify */
+        /* Conn 2: DNS hostname "localhost" exercises TLS SNI, host verify, and CL-09 idle timeout */
+        CHECK(salus_rt_tls_set_idle_timeout(lh, 50) == SALUS_NET_ERR_NOT_FOUND);
+        CHECK(salus_rt_tls_set_idle_timeout(lh, 0) == SALUS_NET_ERR_INVALID);
+        CHECK(salus_rt_tls_set_idle_timeout(lh, SALUS_NET_MAX_TIMEOUT_MS + 1) == SALUS_NET_ERR_INVALID);
         int32_t c2 = salus_rt_tls_connect("localhost", port, pki.ca_pem, "", "", SALUS_TLS_PROFILE_TLS13, 5000);
         CHECK(c2 > 0);
+        CHECK(salus_rt_tls_set_idle_timeout(c2, 5000) == SALUS_NET_OK);
         CHECK(salus_rt_tls_write_str(c2, "hi", 3000) == 2);
         CHECK(strcmp(salus_rt_tls_read_str(c2, 32, 3000), "sni-ok") == 0);
+        CHECK(salus_rt_tls_set_idle_timeout(c2, 30) == SALUS_NET_OK);
+        {
+            struct timespec idle_ts = {0, 45000000L};
+            nanosleep(&idle_ts, NULL);
+        }
+        CHECK(salus_rt_tls_read_bytes_fetch(c2, 16, 3000) == SALUS_NET_ERR_TIMEOUT);
+        CHECK(salus_rt_tls_write_str(c2, "late", 3000) == SALUS_NET_ERR_TIMEOUT);
+        CHECK(salus_rt_tls_read_str_fetch(c2, 16, 3000) == SALUS_NET_ERR_TIMEOUT);
         CHECK(salus_rt_tls_close(c2) == SALUS_NET_OK);
 
         CHECK(pthread_join(th, NULL) == 0);

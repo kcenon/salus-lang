@@ -3179,6 +3179,8 @@ private:
             Value elem = read_slice_element(e, sl, sl.length - 1);
             co_return make_variant(meta.type.structure, 0, {std::move(elem)});
         }
+        case Method::CheckedDiv:
+            fail(e.pos, "E_AST", "unsupported post-freeze method in frozen AST interpreter");
         case Method::CheckedConvert:
         case Method::RoundConvert: {
             const bool round = meta.method == Method::RoundConvert;
@@ -4608,6 +4610,9 @@ struct AstFreezeChecker {
             }
             if (info.method == detail::Method::CodeAsStr) {
                 reject(e.pos, "terminology `Code::as_str()`");
+            }
+            if (info.method == detail::Method::CheckedDiv) {
+                reject(e.pos, "numeric `.checked_div()` (`03 3.3`)");
             }
             if (info.method == detail::Method::Spawn && e.args.size() >= 2) {
                 if (const auto cit = analysis.exprs.find(&e.args[1]);

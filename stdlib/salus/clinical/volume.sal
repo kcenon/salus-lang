@@ -1,6 +1,7 @@
 #![safety_class(B)]
 module salus.clinical.volume;
 
+import med.geometry.{Lps, Ras};
 import salus.math;
 import salus.strings;
 
@@ -33,6 +34,90 @@ export struct Vector3<Frame> {
     export fn norm_sq(&self) -> f64 {
         (self.x * self.x) + (self.y * self.y) + (self.z * self.z)
     }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn add(&self, other: &Vector3<Frame>) -> Vector3<Frame> {
+        Vector3::<Frame> { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn sub(&self, other: &Vector3<Frame>) -> Vector3<Frame> {
+        Vector3::<Frame> { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn scale(&self, factor: f64) -> Vector3<Frame> {
+        Vector3::<Frame> { x: self.x * factor, y: self.y * factor, z: self.z * factor }
+    }
+}
+
+/// Canonical 3D coordinate vector tagged with its coordinate frame (`Lps`, `Ras`, `Voxel`) (`CL-11`).
+export struct Vec3<Frame> {
+    export x: f64;
+    export y: f64;
+    export z: f64;
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn add(&self, other: &Vec3<Frame>) -> Vec3<Frame> {
+        Vec3::<Frame> { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn sub(&self, other: &Vec3<Frame>) -> Vec3<Frame> {
+        Vec3::<Frame> { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn scale(&self, factor: f64) -> Vec3<Frame> {
+        Vec3::<Frame> { x: self.x * factor, y: self.y * factor, z: self.z * factor }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn dot(&self, other: &Vec3<Frame>) -> f64 {
+        (self.x * other.x) + (self.y * other.y) + (self.z * other.z)
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn cross(&self, other: &Vec3<Frame>) -> Vec3<Frame> {
+        Vec3::<Frame> {
+            x: (self.y * other.z) - (self.z * other.y),
+            y: (self.z * other.x) - (self.x * other.z),
+            z: (self.x * other.y) - (self.y * other.x),
+        }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn norm_sq(&self) -> f64 {
+        (self.x * self.x) + (self.y * self.y) + (self.z * self.z)
+    }
+}
+
+/// Typed DICOM Image Orientation (Patient) direction cosines and slice normal in `Frame` (`CL-11`).
+export struct DicomOrientation<Frame> {
+    export row_cos: Vec3<Frame>;
+    export col_cos: Vec3<Frame>;
+    export normal: Vec3<Frame>;
+}
+
+/// Explicit LPS -> RAS direction vector transform `(-x, -y, z)` (`CL-11`).
+#[req("REQ-CL11-VOLUME")]
+export fn lps_vec_to_ras(v: &Vec3<Lps>) -> Vec3<Ras> {
+    Vec3::<Ras> { x: -v.x, y: -v.y, z: v.z }
+}
+
+/// Explicit RAS -> LPS direction vector transform `(-x, -y, z)` (`CL-11`).
+#[req("REQ-CL11-VOLUME")]
+export fn ras_vec_to_lps(v: &Vec3<Ras>) -> Vec3<Lps> {
+    Vec3::<Lps> { x: -v.x, y: -v.y, z: v.z }
+}
+
+/// Explicit LPS -> RAS orientation transform preserving right-handed slice normal (`CL-11`).
+#[req("REQ-CL11-VOLUME")]
+export fn lps_orientation_to_ras(o: &DicomOrientation<Lps>) -> DicomOrientation<Ras> {
+    let row_ras = lps_vec_to_ras(&o.row_cos);
+    let col_ras = lps_vec_to_ras(&o.col_cos);
+    let n_ras = row_ras.cross(&col_ras);
+    DicomOrientation::<Ras> { row_cos: row_ras, col_cos: col_ras, normal: n_ras }
 }
 
 /// Typed 3D affine transform from coordinate frame `From` to coordinate frame `To` (`CL-11` P3b).

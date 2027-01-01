@@ -94,6 +94,7 @@ SUITES = {suite.name: suite for suite in (
     Suite("stdlib-tui", "tests/prototype/test_stdlib_tui.py"),
     Suite("phase4-tcb-coverage", "tests/prototype/test_phase4_tcb_coverage.py"),
     Suite("mir-precision-mode", "tests/prototype/test_mir_precision_mode.py"),
+    Suite("wave2-claim-subscopes", "tests/prototype/test_wave2_claim_subscopes.py"),
     # UCUM 오라클과 시제품의 환산 대조다. 실행 파일 경로를 받지 않으므로 커버리지 측정에는 쓰지 못한다.
     Suite("m1-units", "tests/m1/test_unit_oracle.py", arg="none"),
 )}
