@@ -10,7 +10,8 @@
   "verification_tests": [
     "tests/prototype/test_gateway_product_claims.py",
     "tests/prototype/test_rt_db_crash_recovery.py",
-    "tests/acceptance/test_acceptance.py"
+    "tests/acceptance/test_acceptance.py",
+    "tests/claims/CL-29"
   ],
   "verified_at": "2026-12-31",
   "approved_by": "kcenon"

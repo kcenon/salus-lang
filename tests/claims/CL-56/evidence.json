@@ -10,7 +10,8 @@
   "verification_tests": [
     "tests/prototype/test_rt_pacs_bridge_abi.py",
     "tests/backends/test_c99_vs_kcenon_parity.py",
-    "tests/prototype/test_declarative_sal_runner.py"
+    "tests/prototype/test_declarative_sal_runner.py",
+    "tests/claims/CL-56"
   ],
   "verified_at": "2026-12-31",
   "approved_by": "kcenon"

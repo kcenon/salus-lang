@@ -8,7 +8,8 @@
   ],
   "verification_tests": [
     "tests/prototype/test_volume_3d_acceptance.py",
-    "tests/prototype/test_rt_pacs_bridge_abi.py"
+    "tests/prototype/test_rt_pacs_bridge_abi.py",
+    "tests/claims/CL-68"
   ],
   "verified_at": "2026-12-31",
   "approved_by": "kcenon"

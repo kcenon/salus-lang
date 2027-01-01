@@ -8,7 +8,8 @@
     "prototype-regression.yml"
   ],
   "verification_tests": [
-    "tests/prototype/test_stdlib_medical_modules.py"
+    "tests/prototype/test_stdlib_medical_modules.py",
+    "tests/claims/CL-22"
   ],
   "verified_at": "2026-12-31",
   "approved_by": "kcenon"

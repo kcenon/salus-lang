@@ -1,0 +1,26 @@
+module cl73_fails_no_post_panic_effect_hoisting;
+// claim: CL-73
+// rule: Optimizations including --release never reorder post-panic stdout or audit effects across a panic point while running live unwind destructors in order.
+// release
+// out: step:1
+// audit: audit:before
+// audit: drop:guard
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(f"drop:{self.label}"); }
+}
+
+fn trigger(idx: i32) -> i32 {
+    let arr = [10, 20];
+    arr[idx] // fails: E_RUNTIME
+}
+
+fn main() {
+    let _g = Guard { label: "guard" };
+    io::println("step:1");
+    trace::audit("audit:before");
+    let _v = trigger(5);
+    trace::audit("audit:after");
+    io::println("step:2");
+}

@@ -1,0 +1,11 @@
+#![safety_class(B)]
+module cl21_reject_ack_on_unparsed_raw_str;
+// claim: CL-21
+// rule: Building an HL7 ACK requires a parsed Hl7Message; passing raw unparsed str fails statically with E_TYPE.
+
+import salus.hl7;
+
+fn main() {
+    let raw = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20261231120000||ADT^A01||P|2.5.1\r";
+    let _ = hl7::build_ack_at(&raw, "AE", "missing", "GW", "HOSP", "20261231120000"); // reject: E_TYPE
+}

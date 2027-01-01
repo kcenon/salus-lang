@@ -1,0 +1,12 @@
+#![safety_class(B)]
+module cl58_reject_voxel_vector_as_lps_point;
+// claim: CL-58
+// rule: Affine transforms enforce coordinate-frame types; passing a Voxel vector where an LpsFrame vector is required fails statically with E_TYPE.
+
+import salus.clinical.volume;
+
+fn main() {
+    let l2r = volume::lps_to_ras_affine();
+    let v = volume::Vector3::<volume::Voxel> { x: 1.0, y: 2.0, z: 3.0 };
+    let _ = l2r.apply_point(&v); // reject: E_TYPE
+}

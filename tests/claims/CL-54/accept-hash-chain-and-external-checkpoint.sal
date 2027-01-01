@@ -1,0 +1,54 @@
+// engines: native
+// release
+#![safety_class(B)]
+module cl54_accept_hash_chain_and_external_checkpoint;
+// claim: CL-54
+// rule: Hash-chained audit logs verify intact against an HMAC-SHA256 external checkpoint and detect pre-checkpoint tail truncation when a trailing record is dropped.
+// out: initial_ok=true:true:true
+// out: truncated_rejected=true
+
+import salus.audit;
+import salus.fs;
+import salus.strings;
+
+fn main() {
+    let log_path = "cl54_audit.log";
+    let cp_path = "cl54_audit.cp";
+    let _ = fs::remove(log_path);
+    let _ = fs::remove(cp_path);
+
+    {
+        match audit::open_raii(log_path) {
+            Ok(log_val) => {
+                var log = log_val;
+                let _ = log.append("op-54", "study.view", "STUDY-1", 1000);
+                let _ = log.append("op-54", "study.assign", "STUDY-1", 2000);
+                let _ = log.append("op-54", "study.archive", "STUDY-1", 3000);
+            },
+            Err(_) => {},
+        }
+    }
+
+    let key = Secret::<str>::new("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    let cp_rc = audit::write_checkpoint_secret(log_path, cp_path, &key);
+    let chain_rc = audit::verify_chain(log_path);
+    let ver_rc = audit::verify_with_checkpoint_secret(log_path, cp_path, &key);
+    io::println(f"initial_ok={cp_rc == 0}:{chain_rc == 0}:{ver_rc == 0}");
+
+    var trunc_rejected = false;
+    match fs::try_read_text(log_path, 65536) {
+        Ok(raw) => {
+            let lines = strings::split(raw, "\n");
+            if lines.len() >= 2 {
+                let truncated = f"{lines[0]}\n{lines[1]}\n";
+                let _ = fs::write_text(log_path, truncated);
+                let after_rc = audit::verify_with_checkpoint_secret(log_path, cp_path, &key);
+                trunc_rejected = after_rc != 0;
+            }
+        },
+        Err(_) => {},
+    }
+    io::println(f"truncated_rejected={trunc_rejected}");
+    let _ = fs::remove(log_path);
+    let _ = fs::remove(cp_path);
+}

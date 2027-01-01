@@ -1,0 +1,25 @@
+// engines: mir, native
+module cl69_accept_no_fma_and_nan_canonicalization;
+// claim: CL-69
+// rule: Designated floating-point builds disable FMA contraction (Kahan probe == 0.0), canonicalize signed NaN display to nan while preserving IEEE-754 NaN inequality, and return None from checked_div(0.0).
+// release
+// out: no_fma=true
+// out: nan_fmt=nan|nan
+// out: ieee_nan=false:true:true
+// out: checked_zero=true
+
+fn fma_probe(a: f64, b: f64, c: f64) -> f64 {
+    a * b + c
+}
+
+fn main() {
+    let a = 1.0 + 1.0 / 134217728.0;
+    let b = 1.0 - 1.0 / 134217728.0;
+    io::println(f"no_fma={fma_probe(a, b, -1.0) == 0.0}");
+    let p_nan = f64::NAN;
+    let n_nan = -f64::NAN;
+    io::println(f"nan_fmt={p_nan}|{n_nan}");
+    io::println(f"ieee_nan={p_nan == p_nan}:{p_nan != n_nan}:{n_nan.is_nan()}");
+    let z = 0.0;
+    io::println(f"checked_zero={(0.0).checked_div(z).is_none()}");
+}

@@ -1,0 +1,16 @@
+#![safety_class(B)]
+module cl50_reject_discarded_charset_check;
+// claim: CL-50
+// rule: Discarding the Result of strict charset decoding validation fails statically with E_TYPE so decoding errors cannot be silently ignored.
+
+import salus.clinical.hl7_schema;
+
+fn main() {
+    let prof = hl7_schema::Hl7InterfaceProfile {
+        allow_missing_msh12: false,
+        allow_missing_msh7: false,
+        allow_z_segments: false,
+        configured_charsets: "ASCII,UNICODE UTF-8,ISO IR 149",
+    };
+    hl7_schema::validate_msh18_payload_hex("ISO IR 149", "B020", &prof); // reject: E_TYPE
+}

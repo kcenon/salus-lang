@@ -1,0 +1,9 @@
+#![safety_class(B)]
+module cl49_reject_unannotated_plaintext_class_b;
+// claim: CL-49
+// rule: Calling a plaintext networking primitive in safety Class B without #[allow(plaintext, risk = ..., reason = ...)] fails statically with E_PHI.
+
+fn main() {
+    let l = tcp::listen_loopback_plaintext(0); // reject: E_PHI
+    tcp::close_listener(l);
+}

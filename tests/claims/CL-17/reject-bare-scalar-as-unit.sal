@@ -1,0 +1,8 @@
+module cl17_reject_bare_scalar_as_unit;
+// claim: CL-17
+// rule: Zero-overhead unit erasure happens only after static unit typechecking; assigning bare f64 to f64[mg] must fail with E_UNIT.
+
+fn main() {
+    let raw: f64 = 12.5;
+    let _dose: f64[mg] = raw; // reject: E_UNIT
+}

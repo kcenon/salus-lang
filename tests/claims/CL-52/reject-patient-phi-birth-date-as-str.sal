@@ -1,0 +1,16 @@
+#![safety_class(B)]
+module cl52_reject_patient_phi_birth_date_as_str;
+// claim: CL-52
+// rule: FHIR Patient birth_date is typed as Phi<str>? and cannot bind directly to unprotected str? (E_PHI).
+
+import salus.fhir;
+
+fn main() {
+    let doc = "{\"resourceType\":\"Patient\",\"id\":\"pat-52\",\"birthDate\":\"1990-01-02\"}";
+    match fhir::parse_patient(doc) {
+        Ok(p) => {
+            let _raw: str? = p.birth_date; // reject: E_PHI
+        },
+        Err(_) => {},
+    }
+}

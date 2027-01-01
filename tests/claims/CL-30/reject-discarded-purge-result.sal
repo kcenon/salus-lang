@@ -1,0 +1,11 @@
+#![safety_class(B)]
+module cl30_reject_discarded_purge_result;
+// claim: CL-30
+// rule: Discarding the Result of study reflection purge is rejected statically with E_TYPE so open correction-task purge blocks cannot be ignored.
+
+import salus.clinical.hazard_models;
+
+fn main() {
+    var st = hazard_models::correction_state_new("1.2.30", "ORD-30", 365);
+    hazard_models::try_purge_reflections(&mut st, 400); // reject: E_TYPE
+}

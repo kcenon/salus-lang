@@ -1,0 +1,11 @@
+#![safety_class(B)]
+module cl71_reject_unrevealed_phi_in_outbound_hl7;
+// claim: CL-71
+// rule: Outbound HL7 v2.5.1 generation requires explicit str fields and rejects unrevealed Phi<str> statically with E_PHI.
+
+import salus.clinical.hl7_schema;
+
+fn main() {
+    let phi_pid: Phi<str> = Phi::new("MRN-71");
+    let _ = hl7_schema::generate_adt_v251("A01", "GW", "HIS", "20261231000000", "C71", phi_pid, "", ""); // reject: E_PHI
+}

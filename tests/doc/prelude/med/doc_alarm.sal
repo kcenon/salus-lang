@@ -1,0 +1,14 @@
+module med.doc_alarm;
+
+// docs/02-syntax.md §2.6 블록이 참조하는 문서용 타입과 조회 서명이다. 제품 API를 정하지 않는다.
+export enum AlarmPriority { High, Medium, Low }
+export struct Percent {
+    export fn get(&self) -> i32 { ... }
+}
+export struct AccessionNo;
+export struct Order {
+    export fn clone(&self) -> Order { ... }
+}
+export struct Map<K, V> {
+    export fn get(&self, key: &K) -> V? { ... }
+}

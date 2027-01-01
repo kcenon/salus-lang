@@ -7,7 +7,8 @@
     "prototype-regression.yml"
   ],
   "verification_tests": [
-    "tests/prototype/test_volume_3d_acceptance.py"
+    "tests/prototype/test_volume_3d_acceptance.py",
+    "tests/claims/CL-58"
   ],
   "verified_at": "2026-12-31",
   "approved_by": "kcenon"

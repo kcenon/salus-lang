@@ -9,7 +9,8 @@
   ],
   "verification_tests": [
     "tests/m1/test_hu_two_paths.py",
-    "tests/prototype/test_rt_pacs_bridge_abi.py"
+    "tests/prototype/test_rt_pacs_bridge_abi.py",
+    "tests/claims/CL-77"
   ],
   "verified_at": "2026-12-31",
   "approved_by": "kcenon"

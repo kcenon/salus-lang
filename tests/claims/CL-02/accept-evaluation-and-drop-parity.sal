@@ -1,0 +1,39 @@
+module cl02_accept_evaluation_and_drop_parity;
+// claim: CL-02
+// rule: AST, MIR, Native, and --release produce identical left-to-right argument evaluation, closure arithmetic, unit conversion, and reverse-order destructor audits.
+// release
+// audit: arg:1
+// audit: arg:2
+// audit: drop:inner2
+// audit: drop:inner1
+// out: sum=11
+// out: closure=17
+// out: unit_ok=true
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(f"drop:{self.label}"); }
+}
+
+fn eval_arg(tag: str, v: i32) -> i32 {
+    trace::audit(tag);
+    v
+}
+
+fn add_pair(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    let total = add_pair(eval_arg("arg:1", 4), eval_arg("arg:2", 7));
+    io::println(f"sum={total}");
+    let offset = 10;
+    let shift = move |x: i32| x + offset;
+    io::println(f"closure={shift(7)}");
+    let conc = 250.0[mg] / 50.0[mL];
+    io::println(f"unit_ok={conc == 5.0[mg/mL]}");
+    {
+        let _g1 = Guard { label: "inner1" };
+        let _g2 = Guard { label: "inner2" };
+    }
+}

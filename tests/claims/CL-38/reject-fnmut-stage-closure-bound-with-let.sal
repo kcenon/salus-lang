@@ -1,0 +1,10 @@
+#![safety_class(B)]
+module cl38_reject_fnmut_stage_closure_bound_with_let;
+// claim: CL-38
+// rule: A closure mutating captured pipeline state is FnMut and must be bound with var; binding with let fails statically with E_TYPE (02 2.9).
+
+fn main() {
+    var seen = Vec::<i32>::new();
+    let push_item = move |x: i32| seen.push(x); // reject: E_TYPE
+    push_item(1);
+}

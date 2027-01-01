@@ -1,0 +1,19 @@
+module med.stream;
+
+// docs/02-syntax.md §2.9 스트림 파이프라인 블록의 문서용 단계 서명이다. 제품 API를 정하지 않는다.
+export enum Event { ORU_R01, ADT_A01 }
+export struct Hl7Msg {
+    export fn event(&self) -> Event { ... }
+    export fn patient_key(&self) -> str { ... }
+}
+export struct Stream;
+export struct ParsedStream;
+export struct ParseFn;
+export struct Store;
+export struct Hl7In {
+    export fn messages(&self) -> Stream { ... }
+}
+
+export fn filter(s: Stream, pred: fn(&Hl7Msg) -> bool) -> Stream { ... }
+export fn stage(s: Stream, parse: ParseFn, workers: i32, partition_by: fn(&Hl7Msg) -> str) -> ParsedStream { ... }
+export fn sink(s: ParsedStream, store: Store) { ... }

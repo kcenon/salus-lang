@@ -1,0 +1,6 @@
+module std.net;
+
+// docs/05-network-hl7.md §5.1 평문 예외 블록의 문서용 리스너 서명이다. 제품 API를 정하지 않는다.
+export struct TcpListener {
+    export fn bind_plaintext(addr: str) -> Result<TcpListener> { ... }
+}

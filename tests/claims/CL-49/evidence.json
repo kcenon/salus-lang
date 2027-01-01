@@ -10,7 +10,8 @@
   "verification_tests": [
     "tests/prototype/test_rt_tls_http_abi.py",
     "tests/prototype/test_rt_pacs_bridge_abi.py",
-    "tests/backends/test_c99_vs_kcenon_parity.py"
+    "tests/backends/test_c99_vs_kcenon_parity.py",
+    "tests/claims/CL-49"
   ],
   "verified_at": "2026-12-31",
   "approved_by": "kcenon"

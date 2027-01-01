@@ -1,0 +1,59 @@
+// engines: native
+#![safety_class(B)]
+module cl56_accept_typed_four_state_and_vr_report;
+// claim: CL-56
+// rule: Typed DICOM accessors return tag-appropriate types (Phi<str> for identifying tags), distinguish Absent/Empty/Value, and flag Explicit VR mismatches in ParseReport while rejecting strict use-time access.
+// audit: cl56.test
+// out: absent=true:true
+// out: empty=true:true
+// out: values=CT:SYN^CL56
+// out: vr_mismatch=true:true
+
+import salus.dicom;
+
+fn main() {
+    match dicom::open_new() {
+        Ok(ds_val) => {
+            var ds = ds_val;
+            let mod_abs = match ds.get_typed_str(dicom::typed_modality()) {
+                Ok(dicom::AttrValue::Absent) => true,
+                _ => false,
+            };
+            let pn_abs = match ds.get_typed_phi(dicom::typed_patient_name()) {
+                Ok(dicom::PhiAttrValue::Absent) => true,
+                _ => false,
+            };
+            io::println(f"absent={mod_abs}:{pn_abs}");
+
+            let _ = ds.set("00080060", "CS", "");
+            let _ = ds.set("00100010", "PN", "");
+            let mod_emp = match ds.get_typed_str(dicom::typed_modality()) {
+                Ok(dicom::AttrValue::Empty) => true,
+                _ => false,
+            };
+            let pn_emp = match ds.get_typed_phi(dicom::typed_patient_name()) {
+                Ok(dicom::PhiAttrValue::Empty) => true,
+                _ => false,
+            };
+            io::println(f"empty={mod_emp}:{pn_emp}");
+
+            let _ = ds.set("00080060", "CS", "CT");
+            let _ = ds.set("00100010", "PN", "SYN^CL56");
+            let mod_val = match ds.get_typed_str(dicom::typed_modality()) {
+                Ok(dicom::AttrValue::Value(v)) => v,
+                _ => "ERR",
+            };
+            let pn_val = match ds.get_typed_phi(dicom::typed_patient_name()) {
+                Ok(dicom::PhiAttrValue::Value(p)) => p.reveal("cl56.test"),
+                _ => "ERR",
+            };
+            io::println(f"values={mod_val}:{pn_val}");
+
+            let _ = ds.set("00080060", "LO", "CT");
+            let rep = ds.parse_report();
+            let strict_err = ds.require_strict_use_time().is_err();
+            io::println(f"vr_mismatch={rep.has_warnings}:{strict_err}");
+        },
+        Err(_) => io::println("open_err"),
+    }
+}

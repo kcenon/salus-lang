@@ -26,6 +26,17 @@
   },
   {
     "path": "docs/02-syntax.md",
+    "line": 176,
+    "snippet_sha256": "1ef694516f6f4279da7b226c992b0195854d9a7275427d7a8e4851b05f4195a8",
+    "doc_modules": [
+      {"module": "med.doc_alarm", "source": "tests/doc/prelude/med/doc_alarm.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_alarm": ["AlarmPriority", "Percent", "AccessionNo", "Order", "Map"]
+    }
+  },
+  {
+    "path": "docs/02-syntax.md",
     "line": 219,
     "snippet_sha256": "ecaaed923249c08280dced6e2f16e0bd8de40dff85741a4d4f273deaa35611e5",
     "project": "tests/doc/prelude/db.salproj",
@@ -38,12 +49,14 @@
     "path": "docs/02-syntax.md",
     "line": 245,
     "snippet_sha256": "7d586514872d689c1eb028c7910239fb6061373536cc624a16e3e144e6f2cf3b",
-    "parameters": "values: Vec<i32>, queue: Queue, instances: Vec<Instance>",
+    "parameters": "values: Vec<i32>, queue: Queue, instances: Vec<Instance>, hl7_in: Hl7In, parse_results: ParseFn, store: Store",
     "doc_modules": [
-      {"module": "med.doc_pipeline", "source": "tests/doc/prelude/med/doc_pipeline.sal"}
+      {"module": "med.doc_pipeline", "source": "tests/doc/prelude/med/doc_pipeline.sal"},
+      {"module": "med.stream", "source": "tests/doc/prelude/med/stream.sal"}
     ],
     "doc_imports": {
-      "med.doc_pipeline": ["Message", "Queue", "Instance", "sort_by_position", "check_spacing", "summarize"]
+      "med.doc_pipeline": ["Message", "Queue", "Instance", "sort_by_position", "check_spacing", "summarize"],
+      "med.stream": ["Event", "Hl7In", "ParseFn", "Store"]
     }
   },
   {
@@ -184,6 +197,17 @@
       {"module": "std.net", "source": "tests/doc/prelude/std/doc_tls_listener.sal"},
       {"module": "std.net.tls", "source": "tests/doc/prelude/std/net/tls.sal", "public": true}
     ]
+  },
+  {
+    "path": "docs/05-network-hl7.md",
+    "line": 55,
+    "snippet_sha256": "de4850dac4a849a4e172d87ce7e418036aea328cd08f1a3f9b0dd3c059b4c43b",
+    "doc_modules": [
+      {"module": "std.net", "source": "tests/doc/prelude/std/doc_plaintext_listener.sal"}
+    ],
+    "doc_imports": {
+      "std.net": ["TcpListener"]
+    }
   },
   {
     "path": "docs/05-network-hl7.md",

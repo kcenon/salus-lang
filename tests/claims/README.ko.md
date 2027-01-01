@@ -32,6 +32,9 @@ python3 -IB tests/claims/test_claims_harness.py
 | `// out: 문자열` | 허용 사례의 표준 출력 한 줄. 적은 순서가 출력 순서다 |
 | `// audit: 문자열` | 감사 출력(표준 오류의 `audit:` 줄) 한 줄. 하나라도 적으면 감사 줄 전체를 대조한다 |
 | `// fails: E_코드` | 검사는 통과하지만 실행 중 이 줄에서 이 진단으로 멈춘다. `out`은 멈추기 전의 출력이다 |
+| `// release` | 허용·실패 사례의 네이티브 실행에 `--release` 프로파일 검증을 추가한다 |
+| `// engines: mir, native` | 동결된 AST 실행기를 제외하고 MIR과 네이티브에서 실행한다(AST는 `E_AST` 거부를 확인한다) |
+| `// engines: native` | `extern "C"` C99 런타임 심을 호출하는 허용 사례를 `check`와 네이티브에서만 실행한다 |
 
 - 거부 사례는 `check`와 AST·MIR의 `run`, `build`가 모두 표지와 같은 정적 진단만 내야 한다. 실행기가 프로그램에 들어간 뒤 실패한 것은 거부가 아니다.
 - 허용 사례는 `check`가 조용히 통과하고 AST·MIR·네이티브의 표준 출력이 `out` 줄과 같아야 한다.

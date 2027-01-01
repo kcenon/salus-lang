@@ -32,6 +32,9 @@ Each `.sal` file directly under a `CL-NN/` directory is a single test case. Case
 | `// out: string` | One line of standard output for an acceptance case; order of comments matches output order |
 | `// audit: string` | One line of audit output (`audit:` lines on stderr); if any is present, all audit lines are matched |
 | `// fails: E_code` | Passes static checking but halts at runtime on this line with this diagnostic; `out` lines are output produced before halting |
+| `// release` | Also builds and runs the native binary under `--release` for acceptance and runtime-failure cases |
+| `// engines: mir, native` | Runs acceptance cases on MIR and native (asserting the frozen AST interpreter rejects with `E_AST`) |
+| `// engines: native` | Runs `salus check` and native execution only, for FFI-backed stdlib acceptance cases calling C99 runtime shims |
 
 - For rejection cases, `check`, `run` on AST and MIR, and `build` must all emit only the static diagnostic specified by the marker. Failing after an executor has entered the program does not count as a static rejection.
 - For acceptance cases, `check` must pass silently, and standard output from AST, MIR, and native execution must match the `out` lines.

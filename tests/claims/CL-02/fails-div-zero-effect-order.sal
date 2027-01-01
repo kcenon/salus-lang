@@ -1,0 +1,22 @@
+module cl02_fails_div_zero_effect_order;
+// claim: CL-02
+// rule: Interpreter and native builds (including --release) halt at the same division-by-zero panic site after emitting pre-panic output and running unwind destructors.
+// release
+// out: pre-ok
+// audit: drop:g1
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(f"drop:{self.label}"); }
+}
+
+fn div_checked(n: i32, d: i32) -> i32 {
+    n / d // fails: E_RUNTIME
+}
+
+fn main() {
+    let _g = Guard { label: "g1" };
+    io::println("pre-ok");
+    let _q = div_checked(12, 0);
+    io::println("unreachable");
+}

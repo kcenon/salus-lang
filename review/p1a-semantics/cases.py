@@ -202,3 +202,77 @@ CELL_CASES = {
         expect(call("update"), 7),
     )),
 }
+
+
+@dataclass(frozen=True)
+class WaveCase:
+    term: tuple
+    phase: int = 1
+    functions: tuple = ()
+    check_precise: bool = False
+    release: bool = False
+    async_main: bool = False
+
+
+WAVE_CASES = {
+    "wave-scoped-timeout-borrow-cancel": WaveCase(
+        term=(
+            ("own", "ctx"),
+            ("task", "local", (("shared", "ctx"),), (("own", "child"),), "timeout"),
+            ("mutate", "ctx"),
+        ),
+        phase=2,
+        release=True,
+        async_main=True,
+    ),
+    "wave-parallel-borrow-rejected": WaveCase(
+        term=(
+            ("own", "ctx"),
+            ("task", "parallel", (("shared", "ctx"),), (), "join"),
+        ),
+        phase=2,
+        async_main=True,
+    ),
+    "wave-secret-move-and-drop": WaveCase(
+        term=(
+            ("own", "key", "secret"),
+            ("move", "moved_key", "key"),
+            ("use", "moved_key"),
+        ),
+        release=True,
+    ),
+    "wave-secret-use-after-move-rejected": WaveCase(
+        term=(
+            ("own", "key", "secret"),
+            ("move", "moved_key", "key"),
+            ("use", "key"),
+        ),
+    ),
+    "wave-secret-print-rejected": WaveCase(
+        term=(
+            ("own", "key", "secret"),
+            ("secret_sink", "key"),
+        ),
+    ),
+    "wave-phi-map-impure-rejected": WaveCase(
+        term=(("phi_map", (("call", "impure"),)),),
+        functions=(("impure", (("sink",),)),),
+    ),
+    "wave-phi-precise-post-reveal-taint": WaveCase(
+        term=(
+            ("phi_reveal", "raw", "reveal.tag"),
+            ("derive_str", "derived", "raw"),
+            ("plaintext_sink", "derived"),
+        ),
+        check_precise=True,
+    ),
+    "wave-checked-div-vs-failstop": WaveCase(
+        term=(
+            ("own", "outer"),
+            ("checked_div", (("c_num", 12), ("c_den", 0))),
+            ("div", (("f_num", 12), ("f_den", 0))),
+            ("use", "outer"),
+        ),
+        release=True,
+    ),
+}

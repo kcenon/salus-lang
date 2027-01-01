@@ -1,0 +1,39 @@
+#![safety_class(B)]
+module cl78_accept_first_write_coercion_and_idempotency;
+// claim: CL-78
+// rule: Cross-patient first-write coercion routes undefined policies to review export, coerces attributes with Original Attributes Sequence on first write, checks idempotency by post-coercion hash, blocks hash conflicts, and never re-coerces archived objects.
+// out: undef=REVIEW_EXPORT_UNDEFINED_POLICY:0:1
+// out: first=COERCED_AND_ARCHIVED:PAT-DEC:PAT-HDR:true
+// out: retry=IDEMPOTENT_POST_COERCION_MATCH
+// out: conflict=HASH_CONFLICT_PRESERVED
+// out: no_recoerce=NO_RECOERCE_ALREADY_ARCHIVED
+
+import salus.clinical.hazard_models;
+
+fn main() {
+    var arch = hazard_models::coercion_archive_new();
+    let r_undef = hazard_models::archive_coerce_first_write(
+        &mut arch, "1.2.78.1", "PAT-HDR", "ORD-HDR", "PX-A", "PAT-DEC", "ORD-DEC", false
+    );
+    io::println(f"undef={r_undef.status}:{arch.stored.len()}:{arch.review_exports.len()}");
+
+    let r_first = hazard_models::archive_coerce_first_write(
+        &mut arch, "1.2.78.1", "PAT-HDR", "ORD-HDR", "PX-A", "PAT-DEC", "ORD-DEC", true
+    );
+    io::println(f"first={r_first.status}:{r_first.stored_patient_id}:{r_first.orig_patient_id}:{arch.stored[0].has_orig_attr_seq}");
+
+    let r_retry = hazard_models::archive_coerce_first_write(
+        &mut arch, "1.2.78.1", "PAT-HDR", "ORD-HDR", "PX-A", "PAT-DEC", "ORD-DEC", true
+    );
+    io::println(f"retry={r_retry.status}");
+
+    let r_conf = hazard_models::archive_coerce_first_write(
+        &mut arch, "1.2.78.1", "PAT-HDR", "ORD-HDR", "PX-DIFF", "PAT-DEC", "ORD-DEC", true
+    );
+    io::println(f"conflict={r_conf.status}");
+
+    let r_re = hazard_models::archive_coerce_first_write(
+        &mut arch, "1.2.78.1", "PAT-HDR", "ORD-HDR", "PX-A", "PAT-THIRD", "ORD-THIRD", true
+    );
+    io::println(f"no_recoerce={r_re.status}");
+}

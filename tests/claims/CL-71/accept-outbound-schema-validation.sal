@@ -1,0 +1,30 @@
+#![safety_class(B)]
+module cl71_accept_outbound_schema_validation;
+// claim: CL-71
+// rule: Outbound HL7 v2.5.1 generator emits schema-valid messages that re-parse strictly while rejecting unsupported triggers, missing required elements, delimiter injection, and disallowed segments.
+// out: valid_reparse=true
+// out: rejections=E_GEN_TRIGGER:E_GEN_REQUIRED:E_GEN_DELIM:E_GEN_SEGMENT
+
+import salus.clinical.hl7_schema;
+
+fn err_code(res: Result<hl7_schema::Hl7V251Message, hl7_schema::Hl7SchemaError>) -> str {
+    match res {
+        Ok(_) => "UNEXPECTED_OK",
+        Err(e) => e.code,
+    }
+}
+
+fn main() {
+    let prof = hl7_schema::strict_profile();
+    let ok_reparse = match hl7_schema::generate_adt_v251("A01", "GW", "HIS", "20261231000000", "C71", "MRN-71", "", "") {
+        Ok(msg) => hl7_schema::parse_v251_with_profile(msg.raw, &prof).is_ok(),
+        Err(_) => false,
+    };
+    io::println(f"valid_reparse={ok_reparse}");
+
+    let r1 = err_code(hl7_schema::generate_adt_v251("A99", "GW", "HIS", "20261231000000", "C71", "MRN-71", "", ""));
+    let r2 = err_code(hl7_schema::generate_adt_v251("A01", "GW", "HIS", "20261231000000", "C71", "", "", ""));
+    let r3 = err_code(hl7_schema::generate_adt_v251("A01", "GW", "HIS", "20261231000000", "C71", "MRN|INJ", "", ""));
+    let r4 = err_code(hl7_schema::generate_adt_v251("A01", "GW", "HIS", "20261231000000", "C71", "MRN-71", "", "OBX"));
+    io::println(f"rejections={r1}:{r2}:{r3}:{r4}");
+}

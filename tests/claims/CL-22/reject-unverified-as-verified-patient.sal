@@ -1,0 +1,17 @@
+#![safety_class(B)]
+module cl22_reject_unverified_as_verified_patient;
+// claim: CL-22
+// rule: Unverified<FhirPatient> carrying a modifierExtension cannot be passed where verified FhirPatient is required (E_TYPE).
+
+import salus.fhir;
+
+fn main() {
+    let doc = "{\"resourceType\":\"Patient\",\"id\":\"pat-22\",\"modifierExtension\":[{\"url\":\"http://example.org/mod\",\"valueBoolean\":true}]}";
+    let pid = PatientId::new("pat-22");
+    match fhir::parse_patient_unverified(doc) {
+        Ok(unv) => {
+            let _ = fhir::patient_matches(&unv, &pid); // reject: E_TYPE
+        },
+        Err(_) => {},
+    }
+}
