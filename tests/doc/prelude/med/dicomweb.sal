@@ -1,0 +1,27 @@
+module med.dicomweb;
+
+// Document-only fixture for docs/06-pacs-3d.md §6.3 DICOMweb client example.
+
+export struct AuthToken;
+
+export struct Launch {
+    export fn token(&self) -> AuthToken { ... }
+}
+
+export struct StudyUid;
+export struct SeriesUid;
+export struct Dataset;
+export struct StudyHit;
+export struct SeriesData;
+
+export struct QidoQuery {
+    export fn patient_id(self, pid: &PatientId) -> QidoQuery { ... }
+    export async fn send(self) -> Result<Vec<StudyHit>> { ... }
+}
+
+export struct Client {
+    export fn connect(url: str, auth: AuthToken) -> Result<Client> { ... }
+    export fn qido_studies(&self) -> QidoQuery { ... }
+    export async fn wado_series(&self, study: &StudyUid, series: &SeriesUid) -> Result<SeriesData> { ... }
+    export async fn stow(&self, datasets: &[Dataset]) -> Result<void> { ... }
+}

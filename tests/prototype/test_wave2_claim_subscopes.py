@@ -660,6 +660,182 @@ class Wave2ClaimSubscopeTests(unittest.TestCase):
                     self.assertEqual(p_rel.returncode, 1, f"{cname} release unexpectedly succeeded")
                     self.assertIn(needle, p_rel.stderr, f"{cname} release: {p_rel.stderr}")
 
+    def test_parameterized_fn_bounds_and_temp_array_slices(self) -> None:
+        """Parameterized Fn<...> callback bounds & statement-scoped &[...] slice borrows across MIR/Native/Release."""
+        with tempfile.TemporaryDirectory(prefix="salus-b1-fn-slice-") as td_str:
+            td = Path(td_str)
+
+            fn_src = write_sal(td, "fn_bounds_ok.sal", """
+                module b1.fn_bounds;
+
+                struct Item { val: i32; }
+
+                struct Runner {
+                    seed: i32;
+
+                    fn with_unit<F: Fn<(), i32>>(&self, f: F) -> i32 {
+                        self.seed + f()
+                    }
+
+                    fn each<F: Fn<Item>>(&self, f: F) {
+                        f(Item { val: self.seed });
+                    }
+
+                    fn filter_one<F: Fn<&Item, bool>>(&self, item: &Item, pred: F) -> bool {
+                        pred(item)
+                    }
+
+                    fn compare<F: Fn<(&Item, &Item), i32>>(&self, a: &Item, b: &Item, cmp: F) -> i32 {
+                        cmp(a, b)
+                    }
+                }
+
+                fn main() {
+                    let r = Runner { seed: 7 };
+                    let bias = 3;
+                    let u = r.with_unit(move || 10 + bias);
+                    r.each(|it| { io::println(f"each={it.val}"); });
+                    r.each(move |it: Item| { io::println(f"each_bias={it.val + bias}"); });
+
+                    let a = Item { val: 12 };
+                    let b = Item { val: 5 };
+                    let ok1 = r.filter_one(&a, |s| s.val > 10);
+                    let ok2 = r.filter_one(&b, |s: &Item| -> bool { s.val > 10 });
+                    let named_pred = |s: &Item| -> bool { s.val == 12 };
+                    let ok3 = r.filter_one(&a, named_pred);
+                    let diff = r.compare(&a, &b, |x, y| x.val - y.val);
+                    io::println(f"res={u}:{ok1}:{ok2}:{ok3}:{diff}");
+                }
+            """)
+            fn_expected = ["each=7", "each_bias=10", "res=20:true:false:true:7"]
+
+            # Frozen AST interpreter rejects parameterized Fn<...> with E_AST
+            fn_ast = run_salus("run", "--engine", "ast", str(fn_src))
+            self.assertEqual(fn_ast.returncode, 1)
+            self.assertIn("[E_AST]", fn_ast.stderr)
+
+            fn_mir = run_salus("run", "--engine", "mir", str(fn_src))
+            self.assertEqual(fn_mir.returncode, 0, fn_mir.stderr)
+            self.assertEqual(fn_mir.stdout.splitlines(), fn_expected)
+
+            for label, flags in (("debug", []), ("release", ["--release"])):
+                exe = td / f"fn_bounds_{label}"
+                bld = run_salus("build", *flags, "-o", str(exe), str(fn_src))
+                self.assertEqual(bld.returncode, 0, f"{label}: {bld.stderr}")
+                ran = subprocess.run([str(exe)], cwd=ROOT, capture_output=True, text=True, timeout=60)
+                self.assertEqual(ran.returncode, 0, f"{label}: {ran.stderr}")
+                self.assertEqual(ran.stdout.splitlines(), fn_expected, label)
+
+            slice_src = write_sal(td, "temp_array_slice_ok.sal", """
+                module b1.temp_slice;
+
+                struct Res {
+                    id: i32;
+                    ~Res() { io::println(f"drop:{self.id}"); }
+                }
+
+                fn sum_i32(xs: &[i32]) -> i32 {
+                    var total = 0;
+                    var i = 0;
+                    while i < xs.len() {
+                        total += xs[i];
+                        i += 1;
+                    }
+                    total
+                }
+
+                fn inspect_sync(rs: &[Res]) -> i32 {
+                    io::println(f"sync:{rs.len()}:{rs[0].id}:{rs[1].id}");
+                    rs[0].id + rs[1].id
+                }
+
+                async fn inspect_async(rs: &[Res]) -> i32 {
+                    let now = time::now();
+                    time::sleep_until(now + 1).await;
+                    io::println(f"async:{rs.len()}:{rs[0].id}:{rs[1].id}");
+                    rs[0].id + rs[1].id
+                }
+
+                async fn main() {
+                    let s = sum_i32(&[10, 20, 30]);
+                    io::println(f"sum={s}");
+
+                    let r1 = Res { id: 1 };
+                    let r2 = Res { id: 2 };
+                    let s1 = inspect_sync(&[r1, r2]);
+                    io::println(f"after-sync:{s1}");
+
+                    let r3 = Res { id: 3 };
+                    let r4 = Res { id: 4 };
+                    let s2 = inspect_async(&[r3, r4]).await;
+                    io::println(f"after-async:{s2}");
+                }
+            """)
+            # Frozen AST interpreter rejects &[...] temporary array slice with E_AST
+            sl_ast = run_salus("run", "--engine", "ast", str(slice_src))
+            self.assertEqual(sl_ast.returncode, 1)
+            self.assertIn("[E_AST]", sl_ast.stderr)
+
+            sl_mir = run_salus("run", "--engine", "mir", str(slice_src))
+            self.assertEqual(sl_mir.returncode, 0, sl_mir.stderr)
+            mir_lines = sl_mir.stdout.splitlines()
+            # Verify statement-end RAII drops happen BEFORE after-sync / after-async
+            self.assertEqual(mir_lines[0], "sum=60")
+            self.assertEqual(mir_lines[1], "sync:2:1:2")
+            self.assertEqual(sorted(mir_lines[2:4]), ["drop:1", "drop:2"])
+            self.assertEqual(mir_lines[4], "after-sync:3")
+            self.assertEqual(mir_lines[5], "async:2:3:4")
+            self.assertEqual(sorted(mir_lines[6:8]), ["drop:3", "drop:4"])
+            self.assertEqual(mir_lines[8], "after-async:7")
+
+            for label, flags in (("debug", []), ("release", ["--release"])):
+                exe = td / f"temp_slice_{label}"
+                bld = run_salus("build", *flags, "-o", str(exe), str(slice_src))
+                self.assertEqual(bld.returncode, 0, f"{label}: {bld.stderr}")
+                ran = subprocess.run([str(exe)], cwd=ROOT, capture_output=True, text=True, timeout=60)
+                self.assertEqual(ran.returncode, 0, f"{label}: {ran.stderr}")
+                self.assertEqual(ran.stdout.splitlines(), mir_lines, f"{label} vs mir parity")
+
+            # Negative soundness checks (E_BORROW, E_MOVE, E_TYPE)
+            reject_cases = [
+                ("let_temp_slice", "E_BORROW", "module n; fn main() { let s = &[1, 2]; io::println(s.len()); }\n"),
+                ("var_temp_slice", "E_BORROW", "module n; fn main() { var s = &[1, 2]; io::println(s.len()); }\n"),
+                ("block_tail_temp_slice", "E_BORROW",
+                 "module n; fn f(s: &[i32]) -> i32 { s.len() }\nfn main() { let _ = f({ &[1, 2] }); }\n"),
+                ("if_temp_slice", "E_BORROW",
+                 "module n; fn f(s: &[i32]) -> i32 { s.len() }\nfn main() { let a = [3, 4]; let _ = f(if true { &[1, 2] } else { &a }); }\n"),
+                ("match_temp_slice", "E_BORROW",
+                 "module n; fn f(s: &[i32]) -> i32 { s.len() }\nfn main() { let a = [3, 4]; let x = 0; let _ = f(match x { 0 => &[1, 2], _ => &a }); }\n"),
+                ("mut_temp_slice", "E_BORROW",
+                 "module n; fn f(s: &mut [i32]) { s[0] = 9; }\nfn main() { f(&mut [1, 2]); }\n"),
+                ("range_temp_slice", "E_BORROW",
+                 "module n; fn f(s: &[i32]) -> i32 { s.len() }\nfn main() { let _ = f(&[1, 2][0..1]); }\n"),
+                ("return_derived_temp_slice", "E_BORROW",
+                 "module n; fn id(s: &[i32]) -> &[i32] { s }\nfn main() { let _ = id(&[1, 2]); }\n"),
+                ("use_after_move_temp_slice", "E_MOVE",
+                 "module n; struct S { x: i32; }\nfn f(s: &[S]) -> i32 { s.len() }\nfn main() { let a = S { x: 1 }; let b = S { x: 2 }; let _ = f(&[a, b]); io::println(a.x); }\n"),
+                ("fn_bound_too_many_args", "E_TYPE",
+                 "module n; struct R { fn f<F: Fn<i32, i32, i32>>(&self, cb: F) {} }\nfn main() {}\n"),
+                ("fn_bound_wrong_arity", "E_TYPE",
+                 "module n; struct R { fn f<F: Fn<(i32, i32), i32>>(&self, cb: F) -> i32 { cb(1, 2) } }\nfn main() { let r = R {}; let _ = r.f(|x| x); }\n"),
+                ("fn_bound_wrong_param_type", "E_TYPE",
+                 "module n; struct R { fn f<F: Fn<i32, i32>>(&self, cb: F) -> i32 { cb(1) } }\nfn main() { let r = R {}; let _ = r.f(|x: bool| 1); }\n"),
+                ("fn_bound_wrong_ret_type", "E_TYPE",
+                 "module n; struct R { fn f<F: Fn<i32, bool>>(&self, cb: F) -> bool { cb(1) } }\nfn main() { let r = R {}; let _ = r.f(|x| x + 1); }\n"),
+                ("fn_bound_named_wrong_ret", "E_TYPE",
+                 "module n; struct R { fn f<F: Fn<i32, bool>>(&self, cb: F) -> bool { cb(1) } }\nfn main() { let r = R {}; let c = |x: i32| -> i32 { x }; let _ = r.f(c); }\n"),
+                ("fn_bound_mut_capture", "E_TYPE",
+                 "module n; struct Acc { n: i32; fn add(&mut self, v: i32) { self.n += v; } }\nstruct R { fn f<F: Fn<i32>>(&self, cb: F) { cb(1); } }\nfn main() { var acc = Acc { n: 0 }; let r = R {}; r.f(move |x: i32| { acc.add(x); }); }\n"),
+                ("fn_bound_non_move_capture", "E_BORROW",
+                 "module n; struct R { fn f<F: Fn<i32, i32>>(&self, cb: F) -> i32 { cb(1) } }\nfn main() { let bias = 3; let r = R {}; let _ = r.f(|x| x + bias); }\n"),
+            ]
+            for name, code, src in reject_cases:
+                with self.subTest(reject=name):
+                    p = write_sal(td, f"{name}.sal", src)
+                    chk = run_salus("check", str(p))
+                    self.assertEqual(chk.returncode, 1, f"{name} unexpectedly compiled")
+                    self.assertIn(f"[{code}]", chk.stderr, f"{name}: {chk.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)

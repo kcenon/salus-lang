@@ -1150,7 +1150,12 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, const Type* expect
         info.type = std::move(type);
         if (!e.body.empty() && e.body.back().kind == Statement::Kind::Tail && !e.body.back().values.empty()) {
             const auto tail_it = analysis_.exprs.find(&e.body.back().values.front());
-            if (tail_it != analysis_.exprs.end()) info.param_borrow = tail_it->second.param_borrow;
+            if (tail_it != analysis_.exprs.end()) {
+                if (tail_it->second.temp_array_slice)
+                    fail(e.body.back().values.front().pos, "E_BORROW",
+                         "a slice of a temporary array literal cannot escape a block; bind the array to a local variable first");
+                info.param_borrow = tail_it->second.param_borrow;
+            }
         }
         return record(e, std::move(info));
     }
@@ -2019,7 +2024,8 @@ Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut,
                  "`; only arrays `[T; N]`, `Vec<T>`, and slices can be sliced");
     }
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
-    if (root.kind != Expr::Kind::Name || !binding) {
+    const bool temp_array = !is_mut && !has_range && is_array && base.kind == Expr::Kind::Array;
+    if (!temp_array && (root.kind != Expr::Kind::Name || !binding)) {
         fail(e.pos, "E_BORROW", "cannot take a slice of a temporary value");
     }
     if (is_mut) {
@@ -2055,6 +2061,7 @@ Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut,
         info.slice_source = is_array ? ExprInfo::SliceSource::Array
                                      : (is_vec ? ExprInfo::SliceSource::Vec : ExprInfo::SliceSource::Slice);
         info.slice_coercion = !has_range;
+        info.temp_array_slice = temp_array;
         return record(e, std::move(info));
     }
     const Type elem = is_vec ? *base_val.structure->vector_element() : *base_val.element;
@@ -2069,7 +2076,8 @@ Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut,
     info.slice_source = is_array ? ExprInfo::SliceSource::Array
                                  : (is_vec ? ExprInfo::SliceSource::Vec : ExprInfo::SliceSource::Slice);
     info.slice_coercion = !has_range;
-    info.param_borrow = binding->param_borrow;
+    info.param_borrow = binding ? binding->param_borrow : false;
+    info.temp_array_slice = temp_array;
     return record(e, std::move(info));
 }
 

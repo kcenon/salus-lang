@@ -1377,7 +1377,9 @@ private:
     const ClosureInfo& check_closure(const Expr& e, const Scope& outer,
                                      const Type* retain_element = nullptr,
                                      const Type* phi_map_input = nullptr, bool phi_pure = true,
-                                     const Type* second_input = nullptr);
+                                     const Type* second_input = nullptr,
+                                     const std::vector<Type>* expected_params = nullptr,
+                                     const Type* expected_result = nullptr);
 
     Type record_closure(const Expr& e, const ClosureInfo& closure) {
         ExprInfo info;
@@ -1387,7 +1389,7 @@ private:
         return record(e, std::move(info));
     }
 
-    Type check_callback_argument(const Expr& e, const Scope& scope);
+    Type check_callback_argument(const Expr& e, const Scope& scope, const Function* callee_decl = nullptr);
 
     const Function& specialize_quantity_function(const Function& declaration, const Expr& call,
                                                  const Scope& scope);

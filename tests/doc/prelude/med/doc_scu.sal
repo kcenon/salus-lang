@@ -1,0 +1,63 @@
+module med.doc_scu;
+
+// Document-only fixture for docs/06-pacs-3d.md §6.2 SCU query/retrieve example.
+
+export struct Tls {
+    export fn from_env() -> Result<Tls> { ... }
+}
+
+export enum Modality {
+    CT,
+}
+
+export struct ModalitySet {
+    export fn contains(&self, m: Modality) -> bool { ... }
+}
+
+export struct DateTime {
+    export fn cmp(&self, other: &DateTime) -> i32 { ... }
+}
+
+export struct StudyUid;
+export struct Dataset;
+
+export struct Study {
+    export fn modalities(&self) -> ModalitySet { ... }
+    export fn study_datetime(&self) -> DateTime { ... }
+    export fn study_uid(&self) -> StudyUid { ... }
+}
+
+export struct StudyIter {
+    export fn take(self, count: i32) -> Vec<Study> { ... }
+}
+
+export struct StudyList {
+    export fn retain<F: Fn<&Study, bool>>(&mut self, predicate: F) { ... }
+    export fn sort_by<F: Fn<(&Study, &Study), i32>>(&mut self, compare: F) { ... }
+    export fn iter(&self) -> StudyIter { ... }
+}
+
+export struct Query {
+    export fn study() -> Query { ... }
+    export fn patient_id(self, pid: &PatientId) -> Query { ... }
+    export fn modalities_in_study(self, m: Modality) -> Query { ... }
+}
+
+export struct FindStream {
+    export async fn collect(self) -> Result<StudyList> { ... }
+}
+
+export struct DatasetStream {
+    export fn for_each<F: Fn<Dataset>>(self, handler: F) -> Result<void> { ... }
+}
+
+export struct Cache {
+    export fn put(&self, ds: Dataset) { ... }
+}
+
+export struct Association {
+    export async fn connect(addr: str, calling: str, called: str, tls: Tls) -> Result<Association> { ... }
+    export fn find(&self, query: Query) -> FindStream { ... }
+    export fn get(&self, uid: StudyUid) -> DatasetStream { ... }
+    export async fn close(self) -> Result<void> { ... }
+}

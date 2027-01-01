@@ -3176,6 +3176,51 @@ async fn main() {
                          [(162, "E_TYPE", "source")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_3_10_supervisor_callback_bound_checks_closure_body(self):
+        path, line = "docs/03-safety.md", 221
+        full = self.registered_block(path, line)
+        self.assertEqual((full["status"], self.observed(full)), ("accepted", []), full)
+
+        wrong_method = self.registered_block(path, line, replace={226: ("cause.code()", "cause.missing()")})
+        self.assertEqual(wrong_method["status"], "blocked", wrong_method)
+        self.assertEqual([(d["line"], d["code"], d["origin"]) for d in wrong_method["diagnostics"][:1]],
+                         [(226, "E_NAME", "source")])
+
+        wrong_arity = self.registered_block(path, line, replace={224: ("|cause|", "|cause, extra|")})
+        self.assertEqual(wrong_arity["status"], "blocked", wrong_arity)
+        self.assertEqual([(d["line"], d["code"], d["origin"]) for d in wrong_arity["diagnostics"][:1]],
+                         [(224, "E_TYPE", "source")])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_6_3_dicomweb_temp_array_slice_borrow_accepts_and_checks_types(self):
+        path, line = "docs/06-pacs-3d.md", 129
+        full = self.registered_block(path, line)
+        self.assertEqual((full["status"], self.observed(full)), ("accepted", []), full)
+
+        bad_slice_elem = self.registered_block(path, line, replace={133: ("&[ds1, ds2]", "&[1, 2]")})
+        self.assertEqual(bad_slice_elem["status"], "blocked", bad_slice_elem)
+        self.assertEqual([(d["line"], d["code"], d["origin"]) for d in bad_slice_elem["diagnostics"][:1]],
+                         [(133, "E_TYPE", "source")])
+
+        mut_slice = self.registered_block(path, line, replace={133: ("&[ds1, ds2]", "&mut [ds1, ds2]")})
+        self.assertEqual(mut_slice["status"], "blocked", mut_slice)
+        self.assertEqual([(d["line"], d["code"], d["origin"]) for d in mut_slice["diagnostics"][:1]],
+                         [(133, "E_BORROW", "source")])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_6_2_scu_checks_fn_bounds_through_line_117_before_temp_borrow(self):
+        path, line = "docs/06-pacs-3d.md", 110
+        full = self.registered_block(path, line)
+        self.assertEqual(full["status"], "blocked", full)
+        self.assertEqual([(d["line"], d["code"], d["origin"]) for d in full["diagnostics"][:1]],
+                         [(118, "E_BORROW", "source")])
+
+        bad_retain_ret = self.registered_block(path, line, replace={117: ("s.modalities().contains(Modality::CT)", "42")})
+        self.assertEqual(bad_retain_ret["status"], "blocked", bad_retain_ret)
+        self.assertEqual([(d["line"], d["code"], d["origin"]) for d in bad_retain_ret["diagnostics"][:1]],
+                         [(117, "E_TYPE", "source")])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_repository_doc_compiler_non_regression_ratchet(self):
         """Non-regression ratchet across all repository doc examples without mutating frozen snippets."""
         snippets = scan(ROOT)[1]
@@ -3186,8 +3231,8 @@ async fn main() {
         self.assertEqual(statuses["design-invalid"], 0, statuses)
         self.assertEqual(statuses["body-only"], 0, statuses)
         self.assertEqual(statuses["diagnostic-mismatch"], 0, statuses)
-        self.assertLessEqual(statuses["blocked"], 13, statuses)
-        self.assertGreaterEqual(statuses["accepted"], 239, statuses)
+        self.assertLessEqual(statuses["blocked"], 11, statuses)
+        self.assertGreaterEqual(statuses["accepted"], 241, statuses)
         self.assertGreaterEqual(statuses["expected-errors"], 17, statuses)
 
 

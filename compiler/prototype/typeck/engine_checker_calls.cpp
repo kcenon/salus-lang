@@ -1311,7 +1311,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
         const Type t = e.closure_invocation && e.params[i].type.name.empty()
             ? analysis_.exprs.at(&e.args[i]).type
             : i == 0 && checked_receiver ? *checked_receiver :
-            expected.referent().kind == Kind::Closure ? check_callback_argument(e.args[i], scope) :
+            expected.referent().kind == Kind::Closure ? check_callback_argument(e.args[i], scope, &fn) :
             expected.kind == Kind::Slice ? check_expected(e.args[i], scope, expected) :
             expected.is_exclusive_borrow() ? check_exclusive_structure_argument(e.args[i], scope) :
             expected.is_borrowed_value() ? check_shared_structure_argument(e.args[i], scope) :
