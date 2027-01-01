@@ -705,8 +705,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
         std::istringstream input(std::move(input_bytes));
         if (command.input_file || choices) options.input = &input;
         auto lower = [&](bool debug) {
-            auto module = salus::cli::lower_linked(program, files, debug, command.safety_class);
-            if (module.live_io && debug)
+            const bool allow_precise_io = debug && options.precise && !command.record;
+            auto module = salus::cli::lower_linked(program, files, debug, command.safety_class, allow_precise_io);
+            if (module.live_io && debug && !allow_precise_io)
                 throw salus::Diagnostic{module.functions.at(module.entry).pos, "E_RUNTIME",
                     "binary I/O is unavailable in debugging (salus debug runs pure Salus under MIR replay; "
                     "use runMode: \"native\" with noDebug: true, `salus run --engine native`, or `salus build` "
@@ -1105,6 +1106,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
         else if (arg == "--input" && !settings.input_file && i + 1 < argc) settings.input_file = argv[++i];
         else if (arg == "--engine" && !engine && i + 1 < argc) engine = argv[++i];
         else if (arg == "--debug" && !debug) debug = true;
+        else if (arg == "--precise" && !settings.options.precise) settings.options.precise = true;
         else if (arg == "--editor" && !settings.editor) settings.editor = true;
         else if (arg == "--trace-result" && !settings.options.result_trace) settings.options.result_trace = &std::cerr;
         else if (arg == "--trace-tasks" && !settings.options.task_trace) settings.options.task_trace = &std::cerr;
@@ -1124,6 +1126,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
     if (protocol && *protocol != "1") return usage_error("unsupported --debug-sources protocol (this salus supports 1)");
     if (engine && (*engine != "ast" && *engine != "mir")) return usage_error("expected --engine ast or mir");
     if (settings.hits && engine == "ast") return usage_error("--trace-mir requires a MIR backend");
+    if (settings.options.precise && engine == "ast") return usage_error("--precise requires the MIR execution engine");
     if (debug && engine) return usage_error("--debug selects the MIR debugger");
     // 끝난 자리에서 이어 간 세션을 새 기록으로 남긴다. 디버거 재생에서만 이어 갈 수 있으므로 --debug가 필요하고, 기록의 종류는
     // 읽은 뒤에 본다(아래). 어느 쪽이든 소스·입력을 읽기 전에 거부한다.
@@ -2081,6 +2084,8 @@ int main(int argc, char** argv) try {
                 settings.no_runtime = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
                 settings.editor = true;
+            } else if (arg == "--precise" && (command == "run" || command == "debug") && !options.precise) {
+                options.precise = true;
             } else if (arg == "--show-strings" && command == "debug" && !options.debug_show_strings) {
                 options.debug_show_strings = true;
             } else if ((arg == "--show-strings-reason" || arg.starts_with("--show-strings-reason=")) &&
@@ -2173,6 +2178,8 @@ int main(int argc, char** argv) try {
         settings.debug_sources = protocol.has_value();
         if (settings.expected && !settings.schedule_path) return usage_error("--expect-replay requires --schedule-path");
         if (settings.action == Action::RunAst && settings.hits) return usage_error("--trace-mir requires a MIR backend");
+        if (options.precise && (settings.action == Action::RunAst || settings.action == Action::RunNative))
+            return usage_error("--precise requires the MIR execution engine");
         if (settings.action == Action::RunNative && settings.explore)
             return usage_error("--explore-schedules requires ast or mir engine");
         if (settings.action == Action::RunNative && settings.record)

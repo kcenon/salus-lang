@@ -50,17 +50,25 @@ void Machine::step() {
         store(frame, inst.dst, inst.text);
         break;
     case Op::Copy:
-    case Op::Bind:
+    case Op::Bind: {
         if (inst.op == Op::Bind) hit("mir.bind", inst.pos);
+        const auto taint = precision_ ? precision_->get_slot_taint(frame.precise_frame_id, inst.args.at(0)) : std::nullopt;
         store(frame, inst.dst, operand(frame, inst, 0));
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
+    }
     case Op::Unary:
         store(frame, inst.dst, unary(inst, arg(frame, inst, 0)));
         break;
-    case Op::Binary:
+    case Op::Binary: {
+        const auto taint = (precision_ && frame.function->slots.at(inst.dst) == Type::Text)
+                               ? precision_->any_arg_taint(frame, inst)
+                               : std::nullopt;
         store(frame, inst.dst,
               binary(inst, frame.function->slots.at(inst.args.at(0)), arg(frame, inst, 0), arg(frame, inst, 1)));
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
+    }
     case Op::ToFloat: {
         const auto& operand = arg(frame, inst, 0);
         if (frame.function->slots.at(inst.dst) == Type::F32)
@@ -120,6 +128,7 @@ void Machine::step() {
         break;
     case Op::Reveal:
         store(frame, inst.dst, as<Protected>(arg(frame, inst, 0)).bytes);
+        propagate_slot_taint(frame, inst.dst, inst.pos);
         break;
     case Op::MakeRange:
         store(frame, inst.dst, I32Range::bounded(as<std::int32_t>(arg(frame, inst, 0)),
@@ -281,9 +290,13 @@ void Machine::step() {
         break;
     }
     case Op::VecElement: {
-        const auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
-        const auto index = as<std::int32_t>(arg(frame, inst, 1));
-        store(frame, inst.dst, entries.at(static_cast<std::size_t>(index)));
+        const auto& vec = *as<ObjectHandle>(arg(frame, inst, 0));
+        const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
+        const auto taint = (precision_ && index < vec.field_alloc_ids.size())
+                               ? precision_->get_alloc_taint(vec.field_alloc_ids[index])
+                               : std::nullopt;
+        store(frame, inst.dst, vec.children.at(index));
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
     }
     case Op::VecIndex: {
@@ -295,7 +308,12 @@ void Machine::step() {
             hit("panic.index", inst.pos);
             fail("index", inst.pos, std::string(vector_index_error));
         }
-        store(frame, inst.dst, vector.children[static_cast<std::size_t>(index)]);
+        const auto idx_u = static_cast<std::size_t>(index);
+        const auto taint = (precision_ && idx_u < vector.field_alloc_ids.size())
+                               ? precision_->get_alloc_taint(vector.field_alloc_ids[idx_u])
+                               : std::nullopt;
+        store(frame, inst.dst, vector.children[idx_u]);
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
     }
     case Op::VecPush: {
@@ -307,9 +325,18 @@ void Machine::step() {
             fail("vector", inst.pos, std::string(vector_growth_error));
         };
         if (entries.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) growth_failed();
+        const Value* old_data = entries.data();
+        const auto taint = precision_ ? precision_->get_slot_taint(frame.precise_frame_id, inst.args[1]) : std::nullopt;
         // 확장이 성공하기 전에는 원래 프레임의 원소를 비우지 않는다.
         try { entries.push_back(arg(frame, inst, 1)); }
         catch (const std::bad_alloc&) { growth_failed(); }
+        if (precision_) {
+            const Type elem_t = frame.function->slots.at(inst.args[1]);
+            precision_->on_vec_push(vector, elem_t, old_data != nullptr && entries.data() != old_data);
+            if (taint && !vector.field_alloc_ids.empty()) {
+                precision_->set_alloc_taint(vector.field_alloc_ids.back(), *taint);
+            }
+        }
         if (salus::mir::arg_transfers_ownership(*frame.image, *frame.function, inst, 1)) {
             take(frame, inst.args[1]);
         }
@@ -324,9 +351,16 @@ void Machine::step() {
             hit("panic.index", inst.pos);
             fail("index", inst.pos, std::string(vector_index_error));
         }
+        const auto idx_u = static_cast<std::size_t>(index);
+        const auto taint = precision_ ? precision_->get_slot_taint(frame.precise_frame_id, inst.args[2]) : std::nullopt;
         Value value = operand(frame, inst, 2);
         hit("mir.bind", inst.pos);
-        drop_value(std::exchange(entries[static_cast<std::size_t>(index)], std::move(value)));
+        if (precision_ && idx_u < vector.field_alloc_ids.size()) {
+            precision_->on_owner_write(vector.field_alloc_ids[idx_u]);
+            if (taint) precision_->set_alloc_taint(vector.field_alloc_ids[idx_u], *taint);
+            else precision_->clear_alloc_taint(vector.field_alloc_ids[idx_u]);
+        }
+        drop_value(std::exchange(entries[idx_u], std::move(value)));
         break;
     }
     case Op::VecRemove:
@@ -339,6 +373,9 @@ void Machine::step() {
             hit("panic.index", inst.pos);
             fail("index", inst.pos, std::string(vector_index_error));
         }
+        const auto taint = (precision_ && index < vector.field_alloc_ids.size())
+                               ? precision_->get_alloc_taint(vector.field_alloc_ids[index])
+                               : std::nullopt;
         Value value = std::move(entries[index]);
         if (inst.op == Op::VecSwapRemove) {
             if (index + 1 < entries.size()) entries[index] = std::move(entries.back());
@@ -346,14 +383,35 @@ void Machine::step() {
         } else {
             entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
         }
+        if (precision_) {
+            Type elem_t = Type::Unit;
+            if (vector.origin && vector.type.kind == Type::Struct && vector.type.shape < vector.origin->structures.size() &&
+                vector.origin->structures[vector.type.shape].vector_element) {
+                elem_t = *vector.origin->structures[vector.type.shape].vector_element;
+            }
+            precision_->on_vec_invalidate_from(vector, index, elem_t);
+        }
         if (inst.dst == none) drop_value(std::move(value));
-        else store(frame, inst.dst, std::move(value));
+        else {
+            store(frame, inst.dst, std::move(value));
+            propagate_slot_taint(frame, inst.dst, taint);
+        }
         break;
     }
     case Op::VecRetainKeep: case Op::VecRetainReject: case Op::VecRetainFinish: {
         auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
         if (inst.op == Op::VecRetainFinish) {
+            const std::size_t prev_len = vector.children.size();
             vector.retain_gap.finish(vector.children);
+            if (precision_ && vector.children.size() != prev_len) {
+                Type elem_t = Type::Unit;
+                if (vector.origin && vector.type.kind == Type::Struct &&
+                    vector.type.shape < vector.origin->structures.size() &&
+                    vector.origin->structures[vector.type.shape].vector_element) {
+                    elem_t = *vector.origin->structures[vector.type.shape].vector_element;
+                }
+                precision_->on_vec_invalidate_from(vector, 0, elem_t);
+            }
         } else {
             const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
             if (inst.op == Op::VecRetainKeep) {
@@ -374,8 +432,17 @@ void Machine::step() {
         break;
     case Op::StoreField: {
         Object& object = struct_operand(frame, inst);
+        const auto taint = precision_ ? precision_->get_slot_taint(frame.precise_frame_id, inst.args[1]) : std::nullopt;
         Value value = operand(frame, inst, 1);
         hit("mir.bind", inst.pos);
+        if (precision_) {
+            precision_->ensure_object_allocs(object);
+            if (inst.target < object.field_alloc_ids.size()) {
+                precision_->on_owner_write(object.field_alloc_ids[inst.target]);
+                if (taint) precision_->set_alloc_taint(object.field_alloc_ids[inst.target], *taint);
+                else precision_->clear_alloc_taint(object.field_alloc_ids[inst.target]);
+            }
+        }
         drop_value(std::exchange(object.children[inst.target], std::move(value)));
         break;
     }
@@ -443,24 +510,52 @@ void Machine::step() {
         break;
     }
     case Op::RefAddress: {
-        store(frame, inst.dst, RawPtrValue{&frame.slots.at(inst.args.front()), {}, {}, 0, 1});
+        const Index src_slot = inst.args.front();
+        RawPtrValue rp{&frame.slots.at(src_slot), {}, {}, 0, 1};
+        if (precision_) {
+            const Type dst_t = frame.function->slots.at(inst.dst);
+            const bool is_mut = dst_t.kind == Type::Ref && frame.image->refs.at(dst_t.shape).is_mut;
+            if (src_slot < frame.slot_alloc_ids.size()) {
+                rp.alloc_id = frame.slot_alloc_ids[src_slot];
+                rp.borrow_tag = precision_->borrow_from_owner(rp.alloc_id, is_mut);
+            }
+        }
+        store(frame, inst.dst, std::move(rp));
         break;
     }
     case Op::RefField: {
         const Type base_t = frame.function->slots.at(inst.args.front());
+        if (base_t.kind == Type::Ref) {
+            check_precise_access(as<RawPtrValue>(arg(frame, inst, 0)), false, std::nullopt, 1, inst.pos);
+        }
         ObjectHandle obj = base_t.kind == Type::Ref
             ? as<ObjectHandle>(*static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell))
             : as<ObjectHandle>(arg(frame, inst, 0));
-        store(frame, inst.dst, RawPtrValue{&obj->children.at(inst.target), {}, obj, static_cast<std::int32_t>(inst.target), 1});
+        RawPtrValue rp{&obj->children.at(inst.target), {}, obj, static_cast<std::int32_t>(inst.target), 1};
+        if (precision_) {
+            precision_->ensure_object_allocs(*obj);
+            const Type dst_t = frame.function->slots.at(inst.dst);
+            const bool is_mut = dst_t.kind == Type::Ref && frame.image->refs.at(dst_t.shape).is_mut;
+            if (inst.target < obj->field_alloc_ids.size()) {
+                rp.alloc_id = obj->field_alloc_ids[inst.target];
+                rp.borrow_tag = precision_->borrow_from_owner(rp.alloc_id, is_mut);
+            }
+        }
+        store(frame, inst.dst, std::move(rp));
         break;
     }
     case Op::RefIndex: {
         const Type raw_t = frame.function->slots.at(inst.args.front());
         const bool from_ref = raw_t.kind == Type::Ref;
+        if (from_ref) {
+            check_precise_access(as<RawPtrValue>(arg(frame, inst, 0)), false, std::nullopt, 1, inst.pos);
+        }
         Value* container_cell = from_ref ? static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell)
                                          : &frame.slots.at(inst.args.front());
         const Type seq_t = from_ref ? frame.image->refs.at(raw_t.shape).element : raw_t;
         const std::int32_t idx = as<std::int32_t>(arg(frame, inst, 1));
+        const Type dst_t = frame.function->slots.at(inst.dst);
+        const bool is_mut = dst_t.kind == Type::Ref && frame.image->refs.at(dst_t.shape).is_mut;
         if (seq_t.kind == Type::Slice) {
             const auto& sl = as<SliceValue>(*container_cell);
             if (idx < 0 || idx >= sl.length) {
@@ -470,14 +565,32 @@ void Machine::step() {
             const auto pos_idx = static_cast<std::size_t>(sl.offset) + static_cast<std::size_t>(idx);
             const auto rem = static_cast<std::size_t>(sl.length - idx);
             if (sl.single_cell) {
-                store(frame, inst.dst, RawPtrValue{sl.single_cell, {}, {}, 0, 1});
+                RawPtrValue rp{sl.single_cell, {}, {}, 0, 1};
+                if (precision_ && sl.alloc_id != 0) {
+                    rp.alloc_id = sl.alloc_id;
+                    rp.borrow_tag = sl.borrow_tag ? sl.borrow_tag : precision_->borrow_from_owner(sl.alloc_id, is_mut);
+                }
+                store(frame, inst.dst, std::move(rp));
             } else if (sl.object) {
                 sl.object->retain_gap.finish(sl.object->children);
-                store(frame, inst.dst, RawPtrValue{&sl.object->children.at(pos_idx), {}, sl.object, static_cast<std::int32_t>(pos_idx), 1});
+                RawPtrValue rp{&sl.object->children.at(pos_idx), {}, sl.object, static_cast<std::int32_t>(pos_idx), 1};
+                if (precision_) {
+                    precision_->ensure_object_allocs(*sl.object);
+                    if (pos_idx < sl.object->field_alloc_ids.size()) {
+                        rp.alloc_id = sl.object->field_alloc_ids[pos_idx];
+                        rp.borrow_tag = precision_->borrow_from_owner(rp.alloc_id, is_mut);
+                    }
+                }
+                store(frame, inst.dst, std::move(rp));
             } else {
                 const auto& arr = sl.array;
                 const auto phys = arr->elements.size() == 1 ? 0 : pos_idx;
-                store(frame, inst.dst, RawPtrValue{&arr->elements.at(phys), arr, {}, static_cast<std::int32_t>(pos_idx), rem});
+                RawPtrValue rp{&arr->elements.at(phys), arr, {}, static_cast<std::int32_t>(pos_idx), rem};
+                if (precision_ && arr->alloc_id != 0) {
+                    rp.alloc_id = arr->alloc_id;
+                    rp.borrow_tag = precision_->borrow_from_owner(rp.alloc_id, is_mut);
+                }
+                store(frame, inst.dst, std::move(rp));
             }
         } else if (seq_t.kind == Type::Struct) {
             auto& vec_obj = as<ObjectHandle>(*container_cell);
@@ -487,7 +600,16 @@ void Machine::step() {
                 hit("panic.index", inst.pos);
                 fail("index", inst.pos, std::string(vector_index_error));
             }
-            store(frame, inst.dst, RawPtrValue{&vec.children.at(static_cast<std::size_t>(idx)), {}, vec_obj, idx, 1});
+            const auto idx_u = static_cast<std::size_t>(idx);
+            RawPtrValue rp{&vec.children.at(idx_u), {}, vec_obj, idx, 1};
+            if (precision_) {
+                precision_->ensure_object_allocs(vec);
+                if (idx_u < vec.field_alloc_ids.size()) {
+                    rp.alloc_id = vec.field_alloc_ids[idx_u];
+                    rp.borrow_tag = precision_->borrow_from_owner(rp.alloc_id, is_mut);
+                }
+            }
+            store(frame, inst.dst, std::move(rp));
         } else {
             const auto& ash = frame.image->arrays.at(seq_t.shape);
             if (idx < 0 || idx >= ash.length) {
@@ -496,7 +618,16 @@ void Machine::step() {
             }
             const auto rem = static_cast<std::size_t>(ash.length - idx);
             if (auto* obj = std::get_if<ObjectHandle>(container_cell)) {
-                store(frame, inst.dst, RawPtrValue{&(*obj)->children.at(static_cast<std::size_t>(idx)), {}, *obj, idx, rem});
+                const auto idx_u = static_cast<std::size_t>(idx);
+                RawPtrValue rp{&(*obj)->children.at(idx_u), {}, *obj, idx, rem};
+                if (precision_) {
+                    precision_->ensure_object_allocs(**obj);
+                    if (idx_u < (*obj)->field_alloc_ids.size()) {
+                        rp.alloc_id = (*obj)->field_alloc_ids[idx_u];
+                        rp.borrow_tag = precision_->borrow_from_owner(rp.alloc_id, is_mut);
+                    }
+                }
+                store(frame, inst.dst, std::move(rp));
             } else {
                 auto& arr = std::get<ArrayHandle>(*container_cell);
                 if ((inst.integer & 1) != 0 && (arr.use_count() > 1 || (arr->elements.size() == 1 && ash.length > 1))) {
@@ -506,22 +637,36 @@ void Machine::step() {
                     } else {
                         copy->elements = arr->elements;
                     }
+                    if (precision_) precision_->ensure_array_alloc(*copy, ash.element, static_cast<std::size_t>(ash.length));
                     arr = std::move(copy);
                 }
                 const auto phys = arr->elements.size() == 1 ? 0 : static_cast<std::size_t>(idx);
-                store(frame, inst.dst, RawPtrValue{&arr->elements.at(phys), arr, {}, idx, rem});
+                RawPtrValue rp{&arr->elements.at(phys), arr, {}, idx, rem};
+                if (precision_) {
+                    precision_->ensure_array_alloc(*arr, ash.element, static_cast<std::size_t>(ash.length));
+                    rp.alloc_id = arr->alloc_id;
+                    rp.borrow_tag = precision_->borrow_from_owner(rp.alloc_id, is_mut);
+                }
+                store(frame, inst.dst, std::move(rp));
             }
         }
         break;
     }
     case Op::RefRead: {
         const Type src_t = frame.function->slots.at(inst.args.front());
+        std::optional<Position> taint;
+        if (src_t.kind != Type::Struct) {
+            const auto& rp = as<RawPtrValue>(arg(frame, inst, 0));
+            check_precise_access(rp, false, std::nullopt, 1, inst.pos);
+            if (precision_) taint = precision_->get_alloc_taint(rp.alloc_id);
+        }
         const Value& raw = src_t.kind == Type::Struct
             ? arg(frame, inst, 0)
             : *static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell);
         const bool borrow_only = frame.image->owns(frame.function->slots.at(inst.dst)) &&
                                  !salus::mir::is_owner_slot(*frame.function, inst.dst);
         store(frame, inst.dst, borrow_only ? raw : clone_copy_value(raw));
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
     }
     case Op::RefWrite: {
@@ -542,9 +687,16 @@ void Machine::step() {
                 drop_value(Value{std::move(src)});
             }
         } else {
-            Value* cell = static_cast<Value*>(as<RawPtrValue>(arg(frame, inst, 0)).cell);
+            const auto& rp = as<RawPtrValue>(arg(frame, inst, 0));
+            check_precise_access(rp, true, std::nullopt, 1, inst.pos);
+            const auto taint = precision_ ? precision_->get_slot_taint(frame.precise_frame_id, inst.args[1]) : std::nullopt;
+            Value* cell = static_cast<Value*>(rp.cell);
             Value next = operand(frame, inst, 1);
             hit("mir.bind", inst.pos);
+            if (precision_ && rp.alloc_id != 0) {
+                if (taint) precision_->set_alloc_taint(rp.alloc_id, *taint);
+                else precision_->clear_alloc_taint(rp.alloc_id);
+            }
             drop_value(std::exchange(*cell, std::move(next)));
         }
         break;
@@ -559,10 +711,21 @@ void Machine::step() {
                 rp.object = obj;
                 rp.extent = 1;
                 rp.direct_struct = true;
+                if (precision_) {
+                    precision_->ensure_object_allocs(*obj);
+                    rp.alloc_id = obj->alloc_id;
+                    rp.borrow_tag = precision_->borrow_from_owner(rp.alloc_id, true);
+                    precision_->convert_ref_to_raw(rp, true);
+                }
             }
             store(frame, inst.dst, std::move(rp));
         } else {
-            store(frame, inst.dst, as<RawPtrValue>(arg(frame, inst, 0)));
+            RawPtrValue rp = as<RawPtrValue>(arg(frame, inst, 0));
+            if (precision_) {
+                const bool is_mut = src_t.kind == Type::Ref && frame.image->refs.at(src_t.shape).is_mut;
+                precision_->convert_ref_to_raw(rp, is_mut);
+            }
+            store(frame, inst.dst, std::move(rp));
         }
         break;
     }
@@ -578,6 +741,8 @@ void Machine::step() {
             hit("panic.null", inst.pos);
             fail("null", inst.pos, "null pointer dereference");
         }
+        check_precise_access(rp, false, frame.function->slots.at(inst.dst), 1, inst.pos);
+        const auto taint = precision_ ? precision_->get_alloc_taint(rp.alloc_id) : std::nullopt;
         if (rp.direct_struct) {
             ObjectHandle obj = rp.object.lock();
             if (!obj) {
@@ -588,6 +753,7 @@ void Machine::step() {
         } else {
             store(frame, inst.dst, clone_copy_value(*static_cast<const Value*>(rp.cell)));
         }
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
     }
     case Op::RawPtrWrite: {
@@ -596,8 +762,14 @@ void Machine::step() {
             hit("panic.null", inst.pos);
             fail("null", inst.pos, "null pointer dereference");
         }
+        check_precise_access(rp, true, frame.function->slots.at(inst.args.at(1)), 1, inst.pos);
+        const auto taint = precision_ ? precision_->get_slot_taint(frame.precise_frame_id, inst.args[1]) : std::nullopt;
         Value next = operand(frame, inst, 1);
         hit("mir.bind", inst.pos);
+        if (precision_ && rp.alloc_id != 0) {
+            if (taint) precision_->set_alloc_taint(rp.alloc_id, *taint);
+            else precision_->clear_alloc_taint(rp.alloc_id);
+        }
         if (rp.direct_struct) {
             ObjectHandle dst = rp.object.lock();
             if (!dst) {
@@ -636,6 +808,9 @@ void Machine::step() {
             hit("panic.index", inst.pos);
             fail("index", inst.pos, "slice::from_raw_parts length exceeds accessible extent");
         }
+        if (len_u64 > 0) {
+            check_precise_access(rp, false, std::nullopt, static_cast<std::size_t>(len_u64), inst.pos);
+        }
         const auto len = static_cast<std::int32_t>(len_u64);
         if (len == 0) {
             store(frame, inst.dst, SliceValue{});
@@ -653,7 +828,7 @@ void Machine::step() {
         } else if (ArrayHandle arr = rp.array.lock()) {
             store(frame, inst.dst, SliceValue{std::move(arr), {}, nullptr, rp.offset, len});
         } else {
-            store(frame, inst.dst, SliceValue{{}, {}, rp.cell, 0, 1});
+            store(frame, inst.dst, SliceValue{{}, {}, rp.cell, 0, 1, rp.alloc_id, rp.borrow_tag});
         }
         break;
     }
@@ -1074,10 +1249,18 @@ void Machine::step() {
             throw std::logic_error("mir::run: call arity mismatch for `" + callee.name + "`");
         }
         frame.pc = next;
+        std::vector<std::optional<Position>> arg_taints;
+        if (precision_) {
+            arg_taints.reserve(inst.args.size());
+            for (Index a : inst.args) arg_taints.push_back(precision_->get_slot_taint(frame.precise_frame_id, a));
+        }
         push_frame(*frame.image, inst.target, inst.dst, inst.local_closure_call ? frame.retained : nullptr);
         Frame& callee_frame = frames_.back();
         for (std::size_t i = 0; i < inst.args.size(); ++i) {
             callee_frame.slots[i] = operand(frame, inst, i);
+            if (precision_ && i < arg_taints.size() && arg_taints[i].has_value()) {
+                propagate_slot_taint(callee_frame, static_cast<Index>(i), arg_taints[i]);
+            }
         }
         return;
     }
@@ -1098,11 +1281,21 @@ void Machine::step() {
             throw std::logic_error("mir::run: indirect call arity mismatch for `" + callee.name + "`");
         }
         frame.pc = next;
+        std::vector<std::optional<Position>> arg_taints;
+        if (precision_) {
+            arg_taints.reserve(callee.parameters);
+            for (std::size_t i = 0; i < callee.parameters; ++i) {
+                arg_taints.push_back(precision_->get_slot_taint(frame.precise_frame_id, inst.args[1 + i]));
+            }
+        }
         push_frame(callee_image, fn_ref.function, inst.dst, fn_ref.retained);
         Frame& caller_frame = frames_[frames_.size() - 2];
         Frame& callee_frame = frames_.back();
         for (std::size_t i = 0; i < callee.parameters; ++i) {
             callee_frame.slots[i] = operand(caller_frame, inst, 1 + i, &callee);
+            if (precision_ && i < arg_taints.size() && arg_taints[i].has_value()) {
+                propagate_slot_taint(callee_frame, static_cast<Index>(i), arg_taints[i]);
+            }
         }
         return;
     }
@@ -1146,20 +1339,38 @@ void Machine::step() {
     case Op::Audit: {
         const std::string& reason = as<std::string>(arg(frame, inst, 0));
         const bool is_phi = inst.text == "phi_reveal";
+        if (precision_ && !is_phi) {
+            precision_->warn_if_tainted_sink(precision_->get_slot_taint(frame.precise_frame_id, inst.args.at(0)),
+                                             "trace::audit", inst.pos, audit_);
+        }
         if (is_phi) {
             if (const char* err = salus::validate_phi_reveal_reason(reason)) {
                 fail("panic", inst.pos, err);
             }
         }
+        if (precision_ && precision_->timeline()) {
+            auto* tl = precision_->timeline();
+            if (tl->has_recorded_audit()) {
+                const auto rec = tl->next_recorded_audit();
+                if (!rec.ok) fail("panic", inst.pos, rec.error_msg);
+                break;
+            }
+        }
         const std::string masked_label = "<masked>";
         const std::string& recorded = (!is_phi && mask_output_) ? masked_label : reason;
         std::string sink_err;
-        if (!salus::write_structured_audit_sink(is_phi ? "phi_reveal" : "trace_audit", recorded, &sink_err)) {
+        const bool sink_ok = salus::write_structured_audit_sink(is_phi ? "phi_reveal" : "trace_audit", recorded, &sink_err);
+        if (precision_ && precision_->timeline()) {
+            precision_->timeline()->record_audit(RecordedAuditEffect{sink_ok, sink_err});
+        }
+        if (!sink_ok) {
             fail("panic", inst.pos, sink_err);
         }
-        out_.flush();
-        audit_ << salus::audit_line(recorded);
-        audit_.flush();
+        if (!precision_ || !precision_->suppress_output()) {
+            out_.flush();
+            audit_ << salus::audit_line(recorded);
+            audit_.flush();
+        }
         break;
     }
     case Op::DevBreakpointIf:
@@ -1185,6 +1396,52 @@ void Machine::step() {
             }
         }
         const auto op = static_cast<live_io::Op>(inst.integer);
+        if (precision_) {
+            const char* sink_label = nullptr;
+            switch (op) {
+            case live_io::Op::IoEprintln: sink_label = "io::eprintln"; break;
+            case live_io::Op::FileWrite: sink_label = "fs::write_text"; break;
+            case live_io::Op::FileAppend: sink_label = "fs::append_text"; break;
+            case live_io::Op::FilePublishNew: sink_label = "fs::publish"; break;
+            case live_io::Op::Write: sink_label = "net::write"; break;
+            case live_io::Op::TermWrite: sink_label = "term::write"; break;
+            default: break;
+            }
+            if (sink_label != nullptr) {
+                precision_->warn_if_tainted_sink(precision_->any_arg_taint(frame, inst), sink_label, inst.pos, audit_);
+            }
+        }
+        if (precision_ && precision_->timeline()) {
+            auto* tl = precision_->timeline();
+            if (PrecisionTimeline::is_stateful_irreversible_live_io(op)) {
+                tl->mark_irreversible_effect();
+            } else if (PrecisionTimeline::is_recordable_external_live_io(op)) {
+                if (tl->has_recorded_live_io()) {
+                    const auto rec = tl->next_recorded_live_io();
+                    if (!rec.ok) fail("binary_io", inst.pos, rec.error_msg);
+                    live_io::Result replayed;
+                    replayed.integer = rec.integer;
+                    replayed.integer64 = rec.integer64;
+                    replayed.has_i64 = rec.has_i64;
+                    replayed.text = rec.text;
+                    store_live_io_result(frame, inst, std::move(replayed));
+                    break;
+                }
+                if (live_io::may_block(op)) out_.flush();
+                try {
+                    auto result = live_io::call(op, scalars, resources, text, extra);
+                    tl->record_live_io(RecordedLiveIoEffect{
+                        op, true, {}, result.integer, result.integer64, result.has_i64, result.text});
+                    store_live_io_result(frame, inst, std::move(result));
+                } catch (const live_io::Error& error) {
+                    tl->record_live_io(RecordedLiveIoEffect{op, false, error.what(), 0, 0, false, std::nullopt});
+                    fail("binary_io", inst.pos, error.what());
+                } catch (const std::bad_alloc&) {
+                    fail("binary_io", inst.pos, "binary I/O allocation failed");
+                }
+                break;
+            }
+        }
         if (live_io::may_block(op)) out_.flush();
         try {
             auto result = live_io::call(op, scalars, resources, text, extra);
@@ -1197,6 +1454,12 @@ void Machine::step() {
         break;
     }
     case Op::ReadLine: {
+        if (precision_ && precision_->timeline() && precision_->timeline()->has_recorded_stdin()) {
+            auto rec = precision_->timeline()->next_recorded_stdin();
+            if (!rec.ok) fail("input", inst.pos, "cannot read a UTF-8 input line");
+            store(frame, inst.dst, std::move(rec.line));
+            break;
+        }
         out_.flush(); // 블로킹하기 전에 프롬프트가 보이게 한다.
         if (before_input_) (*before_input_)();
         std::string line;
@@ -1215,6 +1478,9 @@ void Machine::step() {
             const Reading scope{*debugger_};
             read = salus::read_text_line(input_stream(), line);
         } else read = salus::read_text_line(input_stream(), line);
+        if (precision_ && precision_->timeline()) {
+            precision_->timeline()->record_stdin(RecordedStdinEffect{read, line});
+        }
         if (!read) {
             fail("input", inst.pos, "cannot read a UTF-8 input line");
         }
@@ -1222,11 +1488,13 @@ void Machine::step() {
         break;
     }
     case Op::TextField: {
+        const auto taint = precision_ ? precision_->any_arg_taint(frame, inst) : std::nullopt;
         // 어떤 슬롯에든 덮어써 저장하기 전에 뷰를 소유 문자열로 복사한다.
         std::string field(salus::text_field(as<std::string>(arg(frame, inst, 0)),
                                             as<std::string>(arg(frame, inst, 1)),
                                             as<std::int32_t>(arg(frame, inst, 2))));
         store(frame, inst.dst, std::move(field));
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
     }
     case Op::TextFieldCount: {
@@ -1247,7 +1515,9 @@ void Machine::step() {
         break;
     }
     case Op::TextTrim: {
+        const auto taint = precision_ ? precision_->any_arg_taint(frame, inst) : std::nullopt;
         store(frame, inst.dst, std::string(salus::text_trim(as<std::string>(arg(frame, inst, 0)))));
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
     }
     case Op::TextContains: {
@@ -1266,9 +1536,11 @@ void Machine::step() {
         break;
     }
     case Op::TextReplace: {
+        const auto taint = precision_ ? precision_->any_arg_taint(frame, inst) : std::nullopt;
         store(frame, inst.dst, salus::text_replace(as<std::string>(arg(frame, inst, 0)),
                                                    as<std::string>(arg(frame, inst, 1)),
                                                    as<std::string>(arg(frame, inst, 2))));
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
     }
     case Op::TextByteAt: {
@@ -1277,9 +1549,11 @@ void Machine::step() {
         break;
     }
     case Op::TextSlice: {
+        const auto taint = precision_ ? precision_->any_arg_taint(frame, inst) : std::nullopt;
         store(frame, inst.dst, salus::text_slice(as<std::string>(arg(frame, inst, 0)),
                                                  as<std::int32_t>(arg(frame, inst, 1)),
                                                  as<std::int32_t>(arg(frame, inst, 2))));
+        propagate_slot_taint(frame, inst.dst, taint);
         break;
     }
     case Op::TextIndexOf: {
@@ -1385,6 +1659,9 @@ void Machine::step() {
         // 취소된 호출은 빈 결과를 담는다. 호출자는 그 슬롯을 읽기 전에 토큰을
         // 검사한다. 정상적인 소유 결과는 호출자에게 이전된다.
         if (inst.op == Op::Return) hit("mir.return", inst.pos);
+        const auto ret_taint = (precision_ && !inst.args.empty())
+                                   ? precision_->get_slot_taint(frame.precise_frame_id, inst.args[0])
+                                   : std::nullopt;
         Value value = inst.args.empty() ? Value{} : operand(frame, inst, 0);
         const Index result_slot = frame.result_slot;
         if (inst.op == Op::Return && frames_.size() == 1 && repl_outputs_ != nullptr) {
@@ -1396,6 +1673,7 @@ void Machine::step() {
             return;
         }
         store(frames_.back(), result_slot, std::move(value));
+        propagate_slot_taint(frames_.back(), result_slot, ret_taint);
         return;
     }
     }
@@ -1488,7 +1766,7 @@ coop::Routine<int> run_mir_task(
 coop::Routine<int> Machine::run_frames_async(std::size_t base) {
     try {
         while (frames_.size() > base) {
-            if (!hits_ && !debugger_) {
+            if (!hits_ && !debugger_ && !precision_) {
                 if (run_fast(base, true)) break;
                 if (frames_.size() <= base) break;
             }
@@ -1794,6 +2072,15 @@ coop::Routine<int> Machine::run_frames_async(std::size_t base) {
                         } else {
                             if (!has_text) { text = as<std::string>(val); has_text = true; }
                             else extra = as<std::string>(val);
+                        }
+                    }
+                    if (precision_) {
+                        if (op == live_io::Op::Write) {
+                            precision_->warn_if_tainted_sink(
+                                precision_->any_arg_taint(frame, inst), "net::write", inst.pos, audit_);
+                        }
+                        if (precision_->timeline()) {
+                            precision_->timeline()->mark_irreversible_effect();
                         }
                     }
                     out_.flush();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mir.hpp"
+#include "mir_precision.hpp"
 #include "mir_verify.hpp"
 #include "arc_storage.hpp"
 #include "vector_retain.hpp"
@@ -83,6 +84,8 @@ struct SliceValue {
     void* single_cell = nullptr;
     std::int32_t offset = 0;
     std::int32_t length = 0;
+    std::uint64_t alloc_id = 0;
+    std::uint64_t borrow_tag = 0;
 };
 
 struct RawPtrValue {
@@ -92,6 +95,9 @@ struct RawPtrValue {
     std::int32_t offset = 0;
     std::size_t extent = 0;
     bool direct_struct = false;
+    std::uint64_t alloc_id = 0;
+    std::uint64_t borrow_tag = 0;
+    bool from_raw_ptr = false;
     bool operator==(const RawPtrValue& other) const noexcept { return cell == other.cell; }
     bool operator!=(const RawPtrValue& other) const noexcept { return cell != other.cell; }
 };
@@ -104,6 +110,7 @@ using Value = std::variant<std::monostate, std::int32_t, double, float, bool, st
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
 struct ArrayValue {
     std::vector<Value> elements;
+    std::uint64_t alloc_id = 0;
 };
 
 struct Object {
@@ -117,6 +124,8 @@ struct Object {
     VectorRetainGap retain_gap{};
     std::shared_ptr<ArcStorage<ObjectHandle>> arc{};
     std::unique_ptr<salus::SyncResource> sync_resource;
+    std::uint64_t alloc_id = 0;
+    std::vector<std::uint64_t> field_alloc_ids{};
     ~Object();
 };
 
@@ -252,6 +261,8 @@ struct Frame {
     Index debug_pc = none;      // 중단된 호출이나 채널 연산을 포함한 활성 명령이다.
     std::shared_ptr<const CallRequirements> call_lease{};
     bool in_phi_map = false;
+    std::uint64_t precise_frame_id = 0;
+    std::vector<std::uint64_t> slot_alloc_ids{};
 };
 
 
@@ -309,6 +320,7 @@ struct MirTaskSession {
     std::int32_t next_handle = 0;
     FastInstCache fast_cache;
     bool mask_output = false;
+    std::shared_ptr<PrecisionState> precision;
     // Destroy scheduler tasks BEFORE channels/groups/atomics/fast_cache (TaskGuard reads them on unwind).
     coop::Scheduler scheduler;
 
@@ -316,6 +328,10 @@ struct MirTaskSession {
                    std::ostream& o, std::ostream& a, std::ostream* h, Debugger* dbg,
                    const std::function<void()>* before)
         : module(mod), options(opts), out(o), audit(a), hits(h), debugger(dbg), before_input(before),
+          precision(opts.precise
+                        ? std::make_shared<PrecisionState>(
+                              mod, static_cast<PrecisionTimeline*>(opts.precise_timeline.get()))
+                        : nullptr),
           scheduler(opts, std::move(observe)) {}
 
     std::int32_t alloc_handle() {
@@ -331,10 +347,12 @@ public:
     Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits,
             Debugger* debugger, const std::function<void()>* before_input = nullptr,
             std::shared_ptr<const CodeRevision> job_image = {}, MirTaskSession* session = nullptr,
-            bool show_strings = false)
+            bool show_strings = false, bool precise = false, PrecisionTimeline* timeline = nullptr)
         : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger),
           before_input_(before_input), job_image_(std::move(job_image)), session_(session),
           show_strings_(show_strings || (session && session->options.debug_show_strings)),
+          owned_precision_((!session && precise) ? std::make_shared<PrecisionState>(module, timeline) : nullptr),
+          precision_(session ? session->precision.get() : owned_precision_.get()),
           fast_cache_ptr_(session ? &session->fast_cache : &local_fast_cache_) {}
 
     // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
@@ -387,6 +405,8 @@ private:
     std::vector<std::int32_t> opened_scopes_;
     bool show_strings_ = false;
     bool mask_output_ = false;
+    std::shared_ptr<PrecisionState> owned_precision_;
+    PrecisionState* precision_ = nullptr;
     std::vector<Value>* repl_outputs_ = nullptr;
     std::vector<std::optional<std::size_t>>* repl_cell_ref_targets_ = nullptr;
     FastInstCache local_fast_cache_;
@@ -454,7 +474,11 @@ private:
 
     static const Value& arg(const Frame& frame, const Instruction& inst, std::size_t i);
 
-    static void store(Frame& frame, Index dst, Value value);
+    void store(Frame& frame, Index dst, Value value);
+
+    void propagate_slot_taint(Frame& frame, Index dst, std::optional<Position> origin);
+    void check_precise_access(const RawPtrValue& rp, bool is_write, std::optional<Type> access_type,
+                              std::size_t count, Position pos);
 
     template <typename T>
     static const T& as(const Value& value) {
@@ -464,7 +488,7 @@ private:
         throw std::logic_error("mir::run: operand has unexpected type");
     }
 
-    static bool try_eval_builtin_crypto_extern(Frame& frame, const Instruction& inst, const Module::ExternDecl& ext);
+    bool try_eval_builtin_crypto_extern(Frame& frame, const Instruction& inst, const Module::ExternDecl& ext);
 
     // -- 소유권: 이동과 비우기 -------------------------------------
 

@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-25",
+  "status": "tested",
+  "scope": "prototype-mir-precision-memory-model: salus run --precise verifies executed paths of safe Salus programs incur zero Salus-specific memory-model UB (provenance, Stacked-Borrows aliasing, and dynamic type invariants) while catching targeted unsafe counterexamples deterministically with [precision-ub] diagnostics (executed paths only; formal soundness proof remains out of scope)",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_mir_precision_mode.py"
+  ],
+  "verified_at": "2027-01-01",
+  "approved_by": "kcenon (prototype self-verification)"
+}

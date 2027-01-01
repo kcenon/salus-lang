@@ -407,9 +407,10 @@ struct Module {
 // 공통 전체 프로그램 검사기를 먼저 실행한다. 디버그 로워링은 모든 문장과 계약 앞에
 // Site를 추가하고, 그것들이 관찰할 수 있는 바인딩도 함께 추가한다.
 Module lower(const salus::Program& program, bool debug = false,
-             std::optional<char> safety_class = std::nullopt);
+             std::optional<char> safety_class = std::nullopt, bool allow_precise_io = false);
 Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false,
-             bool retain_destructors = false, std::optional<char> safety_class = std::nullopt);
+             bool retain_destructors = false, std::optional<char> safety_class = std::nullopt,
+             bool allow_precise_io = false);
 Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& analysis);
 Module lower_mir_repl_cell(const salus::Program& program, const Statement& cell,
                            const std::vector<Parameter>& params,

@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-16",
+  "status": "tested",
+  "scope": "prototype-mir-precision-mode: salus run --precise and salus debug --precise detect Salus unsafe provenance/dangling/aliasing/type-punning UB on executed paths, track post-reveal dynamic PHI taint to plaintext sinks ([W_PHI_PRECISE] and debugger locals annotation), and provide time-travel step-back/rewind with recorded external-effect replay and irreversible native I/O barriers (C/C++ FFI internals remain outside interpreter scope)",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_mir_precision_mode.py"
+  ],
+  "verified_at": "2027-01-01",
+  "approved_by": "kcenon (prototype self-verification)"
+}
