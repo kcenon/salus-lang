@@ -544,6 +544,8 @@ private:
 
     Index integer_unit_convert(const Expr& e, Scope& scope, Type type, const detail::ExprInfo& meta);
 
+    Index checked_div(const Expr& e, Scope& scope, Type type);
+
     Index bounded_range_from_str(const Expr& e, Scope& scope, Type type, const detail::BoundedRange& range);
 
     Index checked_range(const Expr& e, Scope& scope, Type type, const detail::BoundedRange* range);

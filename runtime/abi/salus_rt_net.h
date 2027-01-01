@@ -83,6 +83,9 @@ const char* salus_rt_tls_last_read_str(int32_t stream_handle);
  * arbitrary multibyte UTF-8 scalar values; invalid UTF-8 or truncated EOF clears the buffer. */
 const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms);
 const char* salus_rt_tls_protocol_version(int32_t stream_handle);
+/* Configures a bounded per-connection idle timeout (1..SALUS_NET_MAX_TIMEOUT_MS, CL-09).
+ * Returns SALUS_NET_OK (0), SALUS_NET_ERR_INVALID (-1), or SALUS_NET_ERR_NOT_FOUND (-8). */
+int32_t salus_rt_tls_set_idle_timeout(int32_t stream_handle, int32_t idle_timeout_ms);
 int32_t salus_rt_tls_close(int32_t handle);
 
 /* HTTP/1.1 & HTTPS/mTLS client/server helpers (CL-09 mandatory timeouts).

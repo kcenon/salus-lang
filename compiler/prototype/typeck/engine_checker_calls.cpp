@@ -1771,5 +1771,52 @@ Type Checker::check_float_method(const Expr& e, const Scope& scope, const Type& 
     return record(e, std::move(info));
 }
 
+Type Checker::check_checked_div_method(const Expr& e, const Scope& scope, const Type& receiver) {
+    const std::string path = ".checked_div()";
+    if (e.method_type_argument) {
+        fail(e.method_type_argument->pos, "E_TYPE", "`.checked_div()` does not take a type argument");
+    }
+    require_arity(e, path, 1, e.args.size() - 1);
+    const Expr& argument = e.args[1];
+    const bool is_float = receiver.kind == Kind::Number || receiver.kind == Kind::Float32;
+    Type actual = is_float
+        ? check_expr(argument, scope)
+        : check_expected(argument, scope, receiver);
+    actual = resolve_type_vars(actual);
+    if (actual.is_numeric_var()) {
+        if (is_float) {
+            propagate_float_width(actual, receiver.kind, argument.pos);
+        } else {
+            (void)try_unify(simple_type(receiver.kind), actual, argument.pos);
+        }
+        actual = resolve_type_vars(actual);
+    }
+    if (actual.kind != receiver.kind) {
+        fail(argument.pos, "E_TYPE",
+             "argument of `.checked_div()` expects " + type_text(simple_type(receiver.kind)) +
+                 ", got " + type_text(actual));
+    }
+    Type quotient = receiver;
+    if (is_float) {
+        if (receiver.kind == Kind::Float32 &&
+            ((receiver.quantity && is_affine_unit(receiver.unit)) ||
+             (actual.quantity && is_affine_unit(actual.unit)))) {
+            fail(e.pos, "E_UNIT", "arithmetic on f32 temperature points is not supported");
+        }
+        const bool quantity = receiver.quantity || actual.quantity;
+        if (quantity) {
+            quotient = number_type(combine_units(receiver.unit, actual.unit, true, e.pos), true);
+            quotient.kind = receiver.kind;
+        }
+    } else if (receiver.quantity || actual.quantity) {
+        fail(e.pos, "E_UNIT",
+             "integer `.checked_div()` requires unitless integer operands; convert or strip units explicitly");
+    }
+    ExprInfo info;
+    info.type = struct_type(option_type(quotient, e.pos));
+    info.method = Method::CheckedDiv;
+    return record(e, std::move(info));
+}
+
 
 } // namespace salus::engine_detail

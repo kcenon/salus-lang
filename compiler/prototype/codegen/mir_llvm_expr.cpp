@@ -468,6 +468,12 @@ void FunctionEmitter::float_arithmetic(const Instruction& ins, Type type, const 
     std::string opcode;
     if (ins.text == "%") invalid("`%` requires i32 operands"); // 검사기가 실수 나머지를 거부한다.
     if (ins.text == "/") {
+        if (ins.integer == 1) {
+            const std::string result = temp();
+            line(result + " = fdiv " + floating + " " + a + ", " + b);
+            store(ins.dst, type, result);
+            return;
+        }
         const std::string nonzero = temp();
         line(nonzero + " = fcmp une " + floating + " " + b + ", " +
              (type == Type::F32 ? float32_bits(0.0f) : double_bits(0.0)));

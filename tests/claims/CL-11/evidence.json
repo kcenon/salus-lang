@@ -2,14 +2,15 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-11",
   "status": "evidenced",
-  "scope": "prototype-verified (Point3<Lps>/Point3<Ras> enforced; vector wrappers and DICOM core coordinates P3b)",
+  "scope": "prototype-verified (Point3<Lps>/Point3<Ras>, Vec3<Lps>/Vec3<Ras> coordinate vectors, and typed DICOM core IPP/IOP/PixelSpacing coordinates enforced across salus.clinical.volume and salus.dicom)",
   "ci_workflows": [
     "prototype-units.yml",
     "prototype-regression.yml"
   ],
   "verification_tests": [
-    "tests/claims/CL-11"
+    "tests/claims/CL-11",
+    "tests/prototype/test_wave2_claim_subscopes.py"
   ],
-  "verified_at": "2026-12-13",
+  "verified_at": "2027-01-01",
   "approved_by": "kcenon"
 }

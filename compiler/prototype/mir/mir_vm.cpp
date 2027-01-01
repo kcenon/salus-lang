@@ -273,7 +273,7 @@ const std::vector<FastInst>& Machine::get_fast_code(const Module& image, const F
                     if (op == "+") fi.op = FastOp::AddF64;
                     else if (op == "-") fi.op = FastOp::SubF64;
                     else if (op == "*") fi.op = FastOp::MulF64;
-                    else if (op == "/") fi.op = FastOp::DivF64;
+                    else if (op == "/" && ins.integer == 0) fi.op = FastOp::DivF64;
                     else if (op == "<") fi.op = FastOp::LtF64;
                     else if (op == "<=") fi.op = FastOp::LeF64;
                     else if (op == ">") fi.op = FastOp::GtF64;
@@ -1920,6 +1920,10 @@ Value Machine::binary(const Instruction& inst, Type lhs_type, const Value& left,
         if (c == '%') throw std::logic_error("mir::run: `%` requires integer operands");
         if (const auto* a = std::get_if<float>(&left)) {
             const auto b = as<float>(right);
+            if (c == '/' && inst.integer == 1) {
+                if (b == 0.0f) return std::numeric_limits<float>::quiet_NaN();
+                return float32_arithmetic('/', *a, b);
+            }
             if (c == '/' && b == 0.0f) fail("division", inst.pos, "division by zero");
             const auto result = float32_arithmetic(c, *a, b);
             if (!std::isfinite(result))
@@ -1928,6 +1932,10 @@ Value Machine::binary(const Instruction& inst, Type lhs_type, const Value& left,
         }
         const double a = as<double>(left);
         const double b = as<double>(right);
+        if (c == '/' && inst.integer == 1) {
+            if (b == 0.0) return std::numeric_limits<double>::quiet_NaN();
+            return a / b;
+        }
         double r = 0;
         switch (c) {
         case '+': r = a + b; break;

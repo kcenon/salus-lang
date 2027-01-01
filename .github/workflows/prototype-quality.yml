@@ -21,6 +21,7 @@ on:
       - "tests/prototype/test_ast_freeze.py"
       - "tests/prototype/test_phase4_tcb_coverage.py"
       - "tests/prototype/test_mir_precision_mode.py"
+      - "tests/prototype/test_wave2_claim_subscopes.py"
       - "tests/prototype/shim_sanitizer_harness.c"
       - "tests/prototype/shim_cov_*.inc"
       - "tests/fuzz/differential/**"
@@ -73,7 +74,7 @@ jobs:
           mkdir -p /tmp/salus-cov
           python3 -IB tools/coverage.py \
             --with-shims \
-            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,pkg-lock-imports,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics,cli-lint-safety-class,cli-extern-bindgen,declarative-sal-runner,scoped-async-borrow,local-disjoint-borrows,mut-borrow-params,nll-cross-feature,ref-returns,build-autolink,filesystem-io,process-env-time-io,ergonomics-text-dx,general-net-and-stdlib,map-and-json,stdlib-crypto-and-doc,phase2c-box-vec-ptr-json,phase3-secret-phi-dogfooding,cli-record-resume,stdlib-tui,phase4-tcb-coverage,mir-precision-mode \
+            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,pkg-lock-imports,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics,cli-lint-safety-class,cli-extern-bindgen,declarative-sal-runner,scoped-async-borrow,local-disjoint-borrows,mut-borrow-params,nll-cross-feature,ref-returns,build-autolink,filesystem-io,process-env-time-io,ergonomics-text-dx,general-net-and-stdlib,map-and-json,stdlib-crypto-and-doc,phase2c-box-vec-ptr-json,phase3-secret-phi-dogfooding,cli-record-resume,stdlib-tui,phase4-tcb-coverage,mir-precision-mode,wave2-claim-subscopes \
             --jobs "$(nproc)" \
             --json /tmp/salus-cov/coverage-default.json \
             | tee /tmp/salus-cov/coverage-report.txt

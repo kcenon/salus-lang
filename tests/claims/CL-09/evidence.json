@@ -2,15 +2,16 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-09",
   "status": "evidenced",
-  "scope": "prototype-verified",
+  "scope": "prototype-verified (bounded per-op connect/write/read timeouts, monotonic bounded synchronous DNS deadlines across C99/kcenon/live_io, and bounded TLS idle-connection timeouts with no infinite option)",
   "ci_workflows": [
     "prototype-regression.yml",
     "kcenon-live-link.yml"
   ],
   "verification_tests": [
     "tests/prototype/test_rt_tls_http_abi.py",
-    "tests/backends/test_c99_vs_kcenon_parity.py"
+    "tests/backends/test_c99_vs_kcenon_parity.py",
+    "tests/prototype/test_wave2_claim_subscopes.py"
   ],
-  "verified_at": "2026-12-18",
+  "verified_at": "2027-01-01",
   "approved_by": "kcenon"
 }

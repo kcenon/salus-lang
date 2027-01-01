@@ -130,6 +130,17 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             recv_val = materialize_default(recv_val, e.args[0].pos);
         }
     }
+    if (recv_val.is_numeric_var() && name == "checked_div") {
+        recv_val = materialize_default(recv_val, e.args[0].pos);
+    }
+    if (name == "checked_div" &&
+        (recv_val.kind == Kind::Number || recv_val.kind == Kind::Float32 ||
+         recv_val.kind == Kind::Int8 || recv_val.kind == Kind::Int16 ||
+         recv_val.kind == Kind::Int32 || recv_val.kind == Kind::Int64 ||
+         recv_val.kind == Kind::UInt8 || recv_val.kind == Kind::UInt16 ||
+         recv_val.kind == Kind::UInt32 || recv_val.kind == Kind::UInt64 ||
+         recv_val.kind == Kind::USize))
+        return check_checked_div_method(e, scope, recv_val);
     if (recv_val.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
         return check_float_method(e, scope, recv_val);
     if (recv_val.kind == Kind::Slice)

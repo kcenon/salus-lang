@@ -745,6 +745,111 @@ Index Lowerer::integer_unit_convert(const Expr& e, Scope& scope, Type type, cons
     return result;
 }
 
+Index Lowerer::checked_div(const Expr& e, Scope& scope, Type type) {
+    const Index lhs = expression(e.args[0], scope);
+    if (!live_) return none;
+    const Index rhs = expression(e.args[1], scope);
+    if (!live_) return none;
+    const Type scalar = fn_.slots.at(lhs);
+    const Index result = slot(type);
+    const Index mark = active_.size();
+
+    if (scalar == Type::F64 || scalar == Type::F32) {
+        Index zero = none;
+        if (scalar == Type::F32) {
+            zero = float32(0.0f, e.pos);
+        } else {
+            zero = slot(Type::F64);
+            fn_.code[append(Op::Float, e.pos, zero)].number = 0.0;
+        }
+        const Index lt = slot(Type::Bool);
+        fn_.code[append(Op::Binary, e.pos, lt, {rhs, zero})].text = "<";
+        const Index br_lt = append(Op::Branch, e.pos, none, {lt});
+
+        fn_.code[br_lt].otherwise = fn_.code.size();
+        const Index gt = slot(Type::Bool);
+        fn_.code[append(Op::Binary, e.pos, gt, {rhs, zero})].text = ">";
+        const Index br_gt = append(Op::Branch, e.pos, none, {gt});
+
+        const Index div_pc = fn_.code.size();
+        fn_.code[br_lt].target = div_pc;
+        fn_.code[br_gt].target = div_pc;
+        const Index q = slot(scalar);
+        auto& d_inst = fn_.code[append(Op::Binary, e.pos, q, {lhs, rhs})];
+        d_inst.text = "/";
+        d_inst.integer = 1;
+        Index q64 = q;
+        if (scalar == Type::F32) {
+            q64 = slot(Type::F64);
+            append(Op::ToFloat, e.pos, q64, {q});
+        }
+        const Index fin = slot(Type::Bool);
+        append(Op::FloatIsFinite, e.pos, fin, {q64});
+        const Index br_fin = append(Op::Branch, e.pos, none, {fin});
+
+        fn_.code[br_fin].target = fn_.code.size();
+        copy(result, make_variant(type, 0, {q}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end_some = append(Op::Jump, e.pos);
+
+        const Index none_pc = fn_.code.size();
+        fn_.code[br_gt].otherwise = none_pc;
+        fn_.code[br_fin].otherwise = none_pc;
+        copy(result, make_variant(type, 1, {}, e.pos), e.pos);
+        close(mark, e.pos);
+        fn_.code[end_some].target = fn_.code.size();
+        return result;
+    }
+
+    const Index zero = integer(scalar, 0, e.pos);
+    const Index nz = slot(Type::Bool);
+    fn_.code[append(Op::Binary, e.pos, nz, {rhs, zero})].text = "!=";
+    const Index br_nz = append(Op::Branch, e.pos, none, {nz});
+
+    Index br_ov = none;
+    const bool is_signed =
+        scalar == Type::I8 || scalar == Type::I16 || scalar == Type::I32 || scalar == Type::I64;
+    if (is_signed) {
+        std::int64_t min_val = 0;
+        if (scalar == Type::I8) min_val = -128;
+        else if (scalar == Type::I16) min_val = -32768;
+        else if (scalar == Type::I32) min_val = -2147483648LL;
+        else min_val = std::numeric_limits<std::int64_t>::min();
+
+        fn_.code[br_nz].target = fn_.code.size();
+        const Index min_slot = integer(scalar, min_val, e.pos);
+        const Index is_min = slot(Type::Bool);
+        fn_.code[append(Op::Binary, e.pos, is_min, {lhs, min_slot})].text = "==";
+        const Index br_min = append(Op::Branch, e.pos, none, {is_min});
+
+        fn_.code[br_min].target = fn_.code.size();
+        const Index neg1 = integer(scalar, -1, e.pos);
+        const Index is_neg1 = slot(Type::Bool);
+        fn_.code[append(Op::Binary, e.pos, is_neg1, {rhs, neg1})].text = "==";
+        br_ov = append(Op::Branch, e.pos, none, {is_neg1});
+
+        const Index div_pc = fn_.code.size();
+        fn_.code[br_min].otherwise = div_pc;
+        fn_.code[br_ov].otherwise = div_pc;
+    } else {
+        fn_.code[br_nz].target = fn_.code.size();
+    }
+
+    const Index q = slot(scalar);
+    fn_.code[append(Op::Binary, e.pos, q, {lhs, rhs})].text = "/";
+    copy(result, make_variant(type, 0, {q}, e.pos), e.pos);
+    close(mark, e.pos);
+    const Index end_some = append(Op::Jump, e.pos);
+
+    const Index none_pc = fn_.code.size();
+    fn_.code[br_nz].otherwise = none_pc;
+    if (br_ov != none) fn_.code[br_ov].target = none_pc;
+    copy(result, make_variant(type, 1, {}, e.pos), e.pos);
+    close(mark, e.pos);
+    fn_.code[end_some].target = fn_.code.size();
+    return result;
+}
+
 Index Lowerer::bounded_range_from_str(const Expr& e, Scope& scope, Type type, const detail::BoundedRange& range) {
     const Index text = expression(e.args.front(), scope);
     if (!live_) return none;
@@ -1736,6 +1841,8 @@ Index Lowerer::expression(const Expr& e, Scope& scope, bool borrow) {
     if (meta.method == detail::Method::VecAll) return vector_quantifier(e, scope, meta, false);
     if (meta.method == detail::Method::CheckedConvert || meta.method == detail::Method::RoundConvert)
         return integer_unit_convert(e, scope, type, meta);
+    if (meta.method == detail::Method::CheckedDiv)
+        return checked_div(e, scope, type);
     if (meta.method == detail::Method::SecretIsEmpty) {
         const Index recv = lower_method_receiver(e, scope, true);
         if (!live_) return none;
@@ -2060,7 +2167,8 @@ Index Lowerer::expression(const Expr& e, Scope& scope, bool borrow) {
         case detail::Method::SliceFirst:
         case detail::Method::SliceLast:
         case detail::Method::CheckedConvert:
-        case detail::Method::RoundConvert: return none; // Handled before operand lowering.
+        case detail::Method::RoundConvert:
+        case detail::Method::CheckedDiv: return none; // Handled before operand lowering.
         case detail::Method::PhiReveal: {
             fn_.code[append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)})].text = "phi_reveal";
             if (fn_.slots.at(args.front()) == Type::Phi) {

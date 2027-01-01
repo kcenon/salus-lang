@@ -1423,12 +1423,14 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
         push("max", 2, "fn max(self, other: " + sp + ") -> " + sp);
         push("is_nan", 2, "fn is_nan(self) -> bool");
         push("is_finite", 2, "fn is_finite(self) -> bool");
+        push("checked_div", 2, "fn checked_div(self, rhs: " + sp + ") -> Option");
         break;
     }
     case Kind::Int32:
     case Kind::Int64:
         push("checked_convert", 2, "fn checked_convert(self) -> Option");
         push("round_convert", 2, "fn round_convert(self, mode: RoundingMode)");
+        push("checked_div", 2, "fn checked_div(self, rhs) -> Option");
         break;
     case Kind::Array:
         push("len", 2, "fn len(&self) -> i32");
