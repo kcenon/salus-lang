@@ -1,0 +1,11 @@
+module cl19_reject_inferred_payload_match;
+// claim: CL-19
+// rule: 페이로드 타입을 추론하는 Option에서 `Some(0)`과 `None`만 쓴 match는 나머지 Some 값을 덮지 않으므로 완전하지 않다. 추론 중인 정수의 범위를 [0, 0]으로 보아 통과시키고 마지막 갈래를 실행하는 검사기를 가려낸다
+
+fn main() {
+    let code = Some(5);
+    match code { // reject: E_MATCH
+        Some(0) => io::println("zero"),
+        None => io::println("none"),
+    }
+}
