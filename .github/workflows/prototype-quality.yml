@@ -17,7 +17,13 @@ on:
       - "tools/suite_runner.py"
       - "tools/mutate.py"
       - "tests/g2/test_engine_parity.py"
+      - "tests/unit/**"
+      - "tests/prototype/test_ast_freeze.py"
       - "tests/prototype/test_phase4_tcb_coverage.py"
+      - "tests/prototype/test_mir_precision_mode.py"
+      - "tests/prototype/test_wave2_claim_subscopes.py"
+      - "tests/prototype/shim_sanitizer_harness.c"
+      - "tests/prototype/shim_cov_*.inc"
       - "tests/fuzz/differential/**"
       - "tests/backends/**"
       - ".github/workflows/prototype-quality.yml"
@@ -68,7 +74,7 @@ jobs:
           mkdir -p /tmp/salus-cov
           python3 -IB tools/coverage.py \
             --with-shims \
-            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,pkg-lock-imports,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics,cli-lint-safety-class,cli-extern-bindgen,declarative-sal-runner,scoped-async-borrow,local-disjoint-borrows,mut-borrow-params,nll-cross-feature,ref-returns,build-autolink,filesystem-io,process-env-time-io,ergonomics-text-dx,general-net-and-stdlib,map-and-json,stdlib-crypto-and-doc,phase2c-box-vec-ptr-json,phase3-secret-phi-dogfooding,cli-record-resume,stdlib-tui,phase4-tcb-coverage \
+            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,pkg-lock-imports,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics,cli-lint-safety-class,cli-extern-bindgen,declarative-sal-runner,scoped-async-borrow,local-disjoint-borrows,mut-borrow-params,nll-cross-feature,ref-returns,build-autolink,filesystem-io,process-env-time-io,ergonomics-text-dx,general-net-and-stdlib,map-and-json,stdlib-crypto-and-doc,phase2c-box-vec-ptr-json,phase3-secret-phi-dogfooding,cli-record-resume,stdlib-tui,phase4-tcb-coverage,mir-precision-mode,wave2-claim-subscopes \
             --jobs "$(nproc)" \
             --json /tmp/salus-cov/coverage-default.json \
             | tee /tmp/salus-cov/coverage-report.txt
@@ -81,18 +87,42 @@ jobs:
           python3 -IB tools/quality.py --gate \
             --coverage-json /tmp/salus-cov/coverage-default.json \
             --require-full-tcb \
-            --min-line-coverage 72 \
-            --min-branch-coverage 58 \
+            --min-line-coverage 78 \
+            --min-branch-coverage 62 \
             --min-file-line cli_pkg.cpp=75 \
             --min-file-line native_build.cpp=75 \
             --min-file-line recording_file.cpp=75 \
             --min-file-line native_text.cpp=75 \
             --min-file-line live_io.cpp=75 \
+            --min-file-line mir_repl.cpp=75 \
+            --min-file-line native_rt_pool.cpp=75 \
+            --min-file-line cpu_job_pool.cpp=75 \
+            --min-file-line mir_breakpoints.cpp=75 \
+            --min-file-line mir_debug.cpp=75 \
+            --min-file-line mir_precision.cpp=75 \
+            --min-file-line lsp_index.cpp=75 \
+            --min-file-line repl.cpp=75 \
+            --min-file-line obs_redaction.c=75 \
+            --min-file-line obs_redaction_rules.c=75 \
+            --min-file-line tls_http_http.c=75 \
+            --min-file-line tls_http_tls.c=75 \
             --min-file-branch cli_pkg.cpp=60 \
             --min-file-branch native_build.cpp=60 \
             --min-file-branch recording_file.cpp=60 \
             --min-file-branch native_text.cpp=60 \
             --min-file-branch live_io.cpp=60 \
+            --min-file-branch mir_repl.cpp=60 \
+            --min-file-branch native_rt_pool.cpp=60 \
+            --min-file-branch cpu_job_pool.cpp=60 \
+            --min-file-branch mir_breakpoints.cpp=60 \
+            --min-file-branch mir_debug.cpp=60 \
+            --min-file-branch mir_precision.cpp=60 \
+            --min-file-branch lsp_index.cpp=60 \
+            --min-file-branch repl.cpp=60 \
+            --min-file-branch obs_redaction.c=60 \
+            --min-file-branch obs_redaction_rules.c=60 \
+            --min-file-branch tls_http_http.c=60 \
+            --min-file-branch tls_http_tls.c=60 \
             --min-file-branch ownership.cpp=80 \
             --min-file-branch ownership_liveness.cpp=80 \
             --format text \

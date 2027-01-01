@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-51",
+  "status": "tested",
+  "scope": "salus-clinical-hl7-schema: nominal Hl7V231Message/Hl7V251Message prevent compile-time version mixing, Hl7InterfaceProfile records permitted deviations in Hl7ParseReport while strict mode rejects them, original ACK separates AA/AE/AR, and strict MSH-18 charset validation fails closed without silent substitution",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/test_claims.py",
+    "tests/prototype/test_stdlib_medical_modules.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

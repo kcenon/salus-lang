@@ -10,6 +10,8 @@
 - `// audit: 문자열`  허용 사례의 감사 출력(표준 오류의 `audit:` 줄) 한 줄. 하나라도 적으면 감사 줄 전체를 대조한다.
 - `// fails: 코드`    검사는 통과하지만 실행 중 이 줄에서 이 진단으로 멈춘다. `out`은 멈추기 전의 출력이다.
 - `// release`        허용·실패 사례의 네이티브 실행에 `--release` 프로파일 검증을 추가한다.
+- `// engines: mir, native`  동결된 AST 실행기를 제외하고 MIR과 네이티브에서만 실행한다(AST는 `E_AST`를 확인).
+- `// engines: native`       `extern "C"` C99 런타임 심에 의존하는 허용 사례를 `check`와 네이티브에서만 실행한다.
 
 거부 사례는 `check`와 AST·MIR 실행이 모두 표지와 같은 정적 진단만 내고, 표준 출력이 없으며, 네이티브 빌드가
 실행 파일을 만들지 않아야 한다. 실행기가 프로그램에 들어간 뒤 실패한 것은 거부로 치지 않는다.
@@ -19,6 +21,7 @@
 네이티브 확인은 `clang++`가 없으면 건너뛴다.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
 import re
@@ -32,7 +35,16 @@ ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).resolve().parent
 SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 # 대장에서 "시험함"으로 올린 주장이다. 주장마다 거부 사례와 허용 사례가 모두 있어야 한다.
-PROMOTED = ("CL-03", "CL-04", "CL-06", "CL-07", "CL-08", "CL-11", "CL-12", "CL-19", "CL-27", "CL-31", "CL-32", "CL-35", "CL-41", "CL-43", "CL-44", "CL-62", "CL-70", "CL-72")
+PROMOTED = (
+    "CL-02", "CL-03", "CL-04", "CL-05", "CL-06", "CL-07", "CL-08", "CL-10",
+    "CL-11", "CL-12", "CL-13", "CL-14", "CL-15", "CL-17", "CL-18", "CL-19",
+    "CL-20", "CL-21", "CL-22", "CL-23", "CL-24", "CL-26", "CL-27", "CL-28",
+    "CL-29", "CL-30", "CL-31", "CL-32", "CL-33", "CL-34", "CL-35", "CL-36",
+    "CL-37", "CL-38", "CL-39", "CL-40", "CL-41", "CL-42", "CL-43", "CL-44",
+    "CL-49", "CL-50", "CL-51", "CL-52", "CL-53", "CL-54", "CL-55", "CL-56",
+    "CL-57", "CL-58", "CL-61", "CL-62", "CL-66", "CL-67", "CL-68", "CL-69",
+    "CL-70", "CL-71", "CL-72", "CL-73", "CL-76", "CL-77", "CL-78",
+)
 # 사례는 통과하지만 올리지 않은 주장을 둔다.
 # CL-08은 여기 있다가 ANO-006을 고친 뒤 올렸다. CL-11·CL-35·CL-70은 시험 단계가 P1a 밖(P2·P3b)까지 걸쳐 여기 있었고,
 # 2026-11-30에 소유자가 관제의 권고대로 진행을 지시해 판정 기준을 바꿔 범위를 적은 "시험함"으로 올렸다.
@@ -44,7 +56,18 @@ OBSERVED = ()
 # 주장에는 fails를 더한다. CL-35(거짓 계약의 패닉과 부작용 계약식의 거부)와 CL-62(정적 거부와 실행 중 오류의
 # 구분)는 셋을 모두, 음성 사례가 실행 중 패닉뿐인 CL-70은 정적 거부 대신 fails를 요구한다.
 REQUIRED = {claim: ("reject", "accept") for claim in PROMOTED + OBSERVED}
-REQUIRED.update({"CL-06": ("reject", "fails", "accept"), "CL-35": ("reject", "fails", "accept"), "CL-62": ("reject", "fails", "accept"), "CL-70": ("fails", "accept")})
+REQUIRED.update({
+    "CL-02": ("fails", "accept"),
+    "CL-05": ("reject", "fails", "accept"),
+    "CL-06": ("reject", "fails", "accept"),
+    "CL-34": ("reject", "fails", "accept"),
+    "CL-35": ("reject", "fails", "accept"),
+    "CL-37": ("reject", "fails", "accept"),
+    "CL-62": ("reject", "fails", "accept"),
+    "CL-69": ("fails", "accept"),
+    "CL-70": ("fails", "accept"),
+    "CL-73": ("fails", "accept"),
+})
 MISSING = {"reject": "거부 사례가 없다", "fails": "실행 중 실패 사례가 없다", "accept": "허용 사례가 없다"}
 DIAGNOSTIC = re.compile(r"^(?P<path>.*?):(?P<line>\d+):(?P<column>\d+): \[(?P<code>E_[A-Z_]+)\] ")
 REJECT = re.compile(r"//\s*reject:\s*(E_[A-Z_]+)\s*$")
@@ -55,7 +78,9 @@ CLAIM = re.compile(r"^//\s*claim:\s*(CL-\d+)\s*$")
 RULE = re.compile(r"^//\s*rule:\s*\S")
 RELEASE = re.compile(r"^//\s*release\s*$")
 ENGINES_MIR_NATIVE = re.compile(r"^//\s*engines:\s*mir,\s*native\s*$")
+ENGINES_NATIVE_ONLY = re.compile(r"^//\s*engines:\s*native\s*$")
 TIMEOUT = 60
+WORKERS = min(os.cpu_count() or 4, 8)
 
 
 class Case:
@@ -69,6 +94,7 @@ class Case:
         self.has_rule = any(RULE.match(row) for row in rows)
         self.release = any(RELEASE.match(row) for row in rows)
         self.mir_native_only = any(ENGINES_MIR_NATIVE.match(row) for row in rows)
+        self.native_only = any(ENGINES_NATIVE_ONLY.match(row) for row in rows)
         self.out = "".join(found.group(1) + "\n" for found in map(OUT.match, rows) if found)
         self.audit = [found.group(1) for found in map(AUDIT.match, rows) if found]
         self.rejects, self.fails = [], []
@@ -121,6 +147,7 @@ class ClaimCases(unittest.TestCase):
                 self.assertLessEqual(len(case.rejects) + len(case.fails), 1, "사례는 위반이나 실행 중 오류를 하나만 담는다")
                 self.assertFalse(case.rejects and (case.out or case.audit), "거부 사례에는 기대 출력을 적지 않는다")
                 self.assertTrue(case.rejects or case.out, "허용 사례는 기대 출력을 적는다")
+                self.assertFalse(case.mir_native_only and case.native_only, "engines 표지는 하나만 적는다")
         self.assertEqual(sorted(REQUIRED), sorted(PROMOTED + OBSERVED), "주장마다 요구하는 사례 종류를 적는다")
         for claim in PROMOTED + OBSERVED:
             kinds = {"reject" if case.rejects else "fails" if case.fails else "accept"
@@ -129,21 +156,29 @@ class ClaimCases(unittest.TestCase):
                 self.assertIn(kind, kinds, f"{claim}: {MISSING[kind]}")
 
     def test_rejected_programs_are_diagnosed_and_never_run(self):
-        for case in (case for case in collect() if case.rejects):
+        reject_cases = [case for case in collect() if case.rejects]
+
+        def run_reject(case):
+            checked = invoke("check", "--max-errors", "20", case.entry)
+            engine_runs = tuple((engine, invoke("run", "--engine", engine, case.entry)) for engine in ("ast", "mir"))
+            with tempfile.TemporaryDirectory() as work:
+                binary = Path(work) / "program"
+                built = invoke("build", "-o", binary, case.entry)
+                exists = binary.exists()
+            return case, checked, engine_runs, built, exists
+
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            results = list(pool.map(run_reject, reject_cases))
+        for case, checked, engine_runs, built, exists in results:
             with self.subTest(case=case.name):
-                checked = invoke("check", "--max-errors", "20", case.entry)
                 self.assertEqual((checked.returncode, checked.stdout, diagnostics(checked.stderr)),
                                  (1, "", (case.rejects, [])), checked.stderr)
                 # 실행기도 같은 정적 진단으로 끝나야 한다. 프로그램에 들어간 뒤의 실패(E_RUNTIME 등)는 거부가 아니다.
-                for engine in ("ast", "mir"):
-                    ran = invoke("run", "--engine", engine, case.entry)
+                for engine, ran in engine_runs:
                     self.assertEqual((ran.returncode, ran.stdout, diagnostics(ran.stderr)),
                                      (1, "", (case.rejects, [])), (engine, ran.stderr))
-                with tempfile.TemporaryDirectory() as work:
-                    binary = Path(work) / "program"
-                    built = invoke("build", "-o", binary, case.entry)
-                    self.assertEqual((built.returncode, built.stdout, diagnostics(built.stderr), binary.exists()),
-                                     (1, "", (case.rejects, []), False), built.stderr)
+                self.assertEqual((built.returncode, built.stdout, diagnostics(built.stderr), exists),
+                                 (1, "", (case.rejects, []), False), built.stderr)
 
     def check_run(self, case, engine, ran):
         seen, other = diagnostics(ran.stderr)
@@ -156,36 +191,71 @@ class ClaimCases(unittest.TestCase):
 
     def test_accepted_programs_print_the_derived_output(self):
         cases = [case for case in collect() if not case.rejects]
-        for case in cases:
-            with self.subTest(case=case.name):
-                checked = invoke("check", case.entry)
-                self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
-                if case.mir_native_only:
-                    self.check_run(case, "mir", invoke("run", "--engine", "mir", case.entry))
-                    ast_ran = invoke("run", "--engine", "ast", case.entry)
-                    ast_diags, _ = diagnostics(ast_ran.stderr)
-                    self.assertEqual(ast_ran.returncode, 1, ("ast-freeze", ast_ran.stderr))
-                    self.assertEqual(ast_ran.stdout, "", ("ast-freeze", ast_ran.stderr))
-                    self.assertTrue(any(code == "E_AST" for _, _, code in ast_diags), ("ast-freeze", ast_ran.stderr))
-                else:
-                    for engine in ("ast", "mir"):
-                        self.check_run(case, engine, invoke("run", "--engine", engine, case.entry))
-        if native_compiler() is None:
-            self.skipTest("clang++가 없어 네이티브 실행은 대조하지 않았다")
+        has_native = native_compiler() is not None
         with tempfile.TemporaryDirectory() as work:
-            for index, case in enumerate(cases):
-                with self.subTest(case=case.name, engine="native"):
-                    binary = Path(work) / f"case{index}"
+            work_path = Path(work)
+
+            def run_accept(item):
+                index, case = item
+                checked = invoke("check", case.entry)
+                interp_runs = ()
+                ast_ran = None
+                if checked.returncode == 0 and checked.stdout == "" and checked.stderr == "":
+                    if case.native_only:
+                        interp_runs = ()
+                    elif case.mir_native_only:
+                        interp_runs = (("mir", invoke("run", "--engine", "mir", case.entry)),)
+                        ast_ran = invoke("run", "--engine", "ast", case.entry)
+                    else:
+                        interp_runs = tuple((engine, invoke("run", "--engine", engine, case.entry))
+                                            for engine in ("ast", "mir"))
+                native_res = None
+                release_res = None
+                if has_native:
+                    binary = work_path / f"case{index}"
+                    run_dir = work_path / f"run{index}"
+                    run_dir.mkdir()
                     built = invoke("build", "-o", binary, case.entry)
+                    ran = (subprocess.run([str(binary)], capture_output=True, text=True,
+                                          timeout=TIMEOUT, cwd=run_dir)
+                           if built.returncode == 0 else None)
+                    native_res = (built, ran)
+                    if case.release and built.returncode == 0:
+                        rel_binary = work_path / f"case{index}_release"
+                        rel_dir = work_path / f"run{index}_release"
+                        rel_dir.mkdir()
+                        built_rel = invoke("build", "--release", "-o", rel_binary, case.entry)
+                        ran_rel = (subprocess.run([str(rel_binary)], capture_output=True, text=True,
+                                                  timeout=TIMEOUT, cwd=rel_dir)
+                                   if built_rel.returncode == 0 else None)
+                        release_res = (built_rel, ran_rel)
+                return case, checked, interp_runs, ast_ran, native_res, release_res
+
+            with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+                results = list(pool.map(run_accept, enumerate(cases)))
+
+            for case, checked, interp_runs, ast_ran, _, _ in results:
+                with self.subTest(case=case.name):
+                    self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+                    for engine, ran in interp_runs:
+                        self.check_run(case, engine, ran)
+                    if ast_ran is not None:
+                        ast_diags, _ = diagnostics(ast_ran.stderr)
+                        self.assertEqual(ast_ran.returncode, 1, ("ast-freeze", ast_ran.stderr))
+                        self.assertEqual(ast_ran.stdout, "", ("ast-freeze", ast_ran.stderr))
+                        self.assertTrue(any(code == "E_AST" for _, _, code in ast_diags), ("ast-freeze", ast_ran.stderr))
+            if not has_native:
+                self.skipTest("clang++가 없어 네이티브 실행은 대조하지 않았다")
+            for case, _, _, _, native_res, release_res in results:
+                with self.subTest(case=case.name, engine="native"):
+                    built, ran = native_res
                     self.assertEqual(built.returncode, 0, built.stderr)
-                    self.check_run(case, "native", subprocess.run([str(binary)], capture_output=True, text=True, timeout=TIMEOUT))
+                    self.check_run(case, "native", ran)
                     if case.release:
                         with self.subTest(case=case.name, engine="native-release"):
-                            rel_binary = Path(work) / f"case{index}_release"
-                            built_rel = invoke("build", "--release", "-o", rel_binary, case.entry)
+                            built_rel, ran_rel = release_res
                             self.assertEqual(built_rel.returncode, 0, built_rel.stderr)
-                            self.check_run(case, "native-release",
-                                           subprocess.run([str(rel_binary)], capture_output=True, text=True, timeout=TIMEOUT))
+                            self.check_run(case, "native-release", ran_rel)
 
     def test_cl62_default_run_executes_checked_mir_only(self):
         cl62_cases = [case for case in collect() if case.claim == "CL-62"]

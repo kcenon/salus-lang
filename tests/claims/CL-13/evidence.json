@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-13",
+  "status": "tested",
+  "scope": "prototype-compiler-rules: static Class A/B/C profile enforcement, lower-tier module import rejection, Class C post-init allocation ban, and mixed-class lint warning; procedural reviews and SMT proofs out of scope",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-13",
+    "tests/prototype/test_cli_lint_and_safety_class.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

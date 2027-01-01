@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-36",
+  "status": "tested",
+  "scope": "prototype-init-and-temp-drop: static rejection of uninitialized local bindings and missing struct fields, reverse-order drop of already-constructed fields on '?' error propagation, and statement/tail temporary drop ordering across engines and --release",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-36"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

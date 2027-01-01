@@ -79,7 +79,7 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Borrowing | `fn f(series: &Series)` → `f(&series)` |
 | Shared ownership | `Arc::new(v)` · `handle.clone()` |
 
-Supported units (31 curated atoms + unitless `1`): `ug` (`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `mGy`, `Gy`, `uSv`, `mSv`, `Sv`, `Bq`, `kBq`, `MBq`, `Hz`, `kHz`, `HU`, `%` (`1`). [Types for Safety](safety.md)
+Supported units (33 curated atoms + unitless `1`): `ug` (`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `mGy`, `Gy`, `uSv`, `mSv`, `Sv`, `Bq`, `kBq`, `MBq`, `Hz`, `kHz`, `HU`, `SUV`, `Z_EFF`, `%` (`1`). [Types for Safety](safety.md)
 
 ## Concurrency
 

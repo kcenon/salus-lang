@@ -140,7 +140,8 @@ class VerificationCLI(unittest.TestCase):
                     "while-stream", "while-eof", "while-repeated-move",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "optional-chain", "channel-ready",
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
-                    "local-modules", "hl7-required-fields-ack", "order-version-effects", "hl7-lenient-profile", "literal-range", "div-zero", "overflow-add",
+                    "local-modules", "hl7-required-fields-ack", "order-version-effects", "hl7-lenient-profile",
+                    "units-display-entry", "net-bounded-timeouts", "idempotent-archive", "audit-fail-closed", "journal-restart", "correction-task-lock", "archive-coercion", "literal-range", "div-zero", "overflow-add",
                     "unit", "unit-alias", "forbidden-unit", "range-boundaries", "range-constant", "f32-range-boundaries", "f32-range-constant", "integer-unit-loss", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed",
                     "explicit-discard", "unused-result", "unused-owned-future", "unused-async-call", "nan-min-max"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
@@ -158,12 +159,26 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(rows["HZ-P0-11"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-12"]["cases"], ["integer-unit-loss"])
         self.assertEqual(rows["HZ-P0-12"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-14"]["cases"], ["units-display-entry"])
+        self.assertEqual(rows["HZ-P0-14"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-15"]["cases"], ["audit-fail-closed"])
+        self.assertEqual(rows["HZ-P0-15"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-16"]["cases"], ["net-bounded-timeouts"])
+        self.assertEqual(rows["HZ-P0-16"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-17"]["cases"], ["hl7-required-fields-ack"])
         self.assertEqual(rows["HZ-P0-17"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-18"]["cases"], ["journal-restart"])
+        self.assertEqual(rows["HZ-P0-18"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-19"]["cases"], ["order-version-effects"])
         self.assertEqual(rows["HZ-P0-19"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-20"]["cases"], ["hl7-lenient-profile"])
         self.assertEqual(rows["HZ-P0-20"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-21"]["cases"], ["idempotent-archive"])
+        self.assertEqual(rows["HZ-P0-21"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-22"]["cases"], ["correction-task-lock"])
+        self.assertEqual(rows["HZ-P0-22"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-23"]["cases"], ["archive-coercion"])
+        self.assertEqual(rows["HZ-P0-23"]["planned_fixtures"], [])
         self.assertTrue(all(row["status"] == ("passed" if row["cases"] else "design_only") for row in rows.values()))
         fixtures = {path for row in rows.values() for path in row["fixtures"]}
         self.assertEqual({item["path"] for item in result["hazard_syntax"]["items"]}, fixtures)
@@ -282,9 +297,16 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(rep_unit["hazards"][0]["status"], "passed")
         for case in rep_unit["cases"]:
             self.assertLessEqual({"check", "run", "mir", "native"}, {o["phase"] for o in case["observations"]})
-        for hid, cid in (("HZ-P0-17", "hl7-required-fields-ack"),
+        for hid, cid in (("HZ-P0-14", "units-display-entry"),
+                         ("HZ-P0-15", "audit-fail-closed"),
+                         ("HZ-P0-16", "net-bounded-timeouts"),
+                         ("HZ-P0-17", "hl7-required-fields-ack"),
+                         ("HZ-P0-18", "journal-restart"),
                          ("HZ-P0-19", "order-version-effects"),
-                         ("HZ-P0-20", "hl7-lenient-profile")):
+                         ("HZ-P0-20", "hl7-lenient-profile"),
+                         ("HZ-P0-21", "idempotent-archive"),
+                         ("HZ-P0-22", "correction-task-lock"),
+                         ("HZ-P0-23", "archive-coercion")):
             rep = self.report("--hazard", hid)
             row, = rep["hazards"]
             self.assertEqual((row["id"], row["status"]), (hid, "passed"))
@@ -299,7 +321,10 @@ class VerificationCLI(unittest.TestCase):
         (self.compiler / "Makefile").write_text("all:\n\t@false\n", encoding="utf-8")
         target = "`case:integer-unit-loss`, `tests/ui/p0-integer-unit.sal`"
         path = "`tests/ui/p0-integer-unit.sal`"
+        target14 = "`CL-23`, `case:units-display-entry`, `tests/run/p0-units-display-entry.sal`"
+        path14 = "`CL-23`"
         self.replace("spec/p0-hazards.md", target, path)
+        self.replace("spec/p0-hazards.md", target14, path14)
         for selected, count in (("HZ-P0-12", 1), ("HZ-P0-14", 0)):
             rep = self.report("--hazard", selected, status="design_only")
             self.assertEqual((rep["cases"], rep["stages"], rep["hazards"][0]["status"]), ([], [], "design_only"))
@@ -307,6 +332,7 @@ class VerificationCLI(unittest.TestCase):
         rep = self.report("--hazard", "HZ-P0-06", code=2)
         self.assertEqual((rep["cases"], rep["hazards"][0]["status"]), ([], "not_run"))
         self.replace("spec/p0-hazards.md", path, target)
+        self.replace("spec/p0-hazards.md", path14, target14)
         self.assertEqual(self.report("--full", "--hazard", "HZ-P0-12", code=2)["stages"][0]["id"], "build")
         for selected in ("HZ-P0-999", ""):
             self.assertEqual(self.report("--hazard", selected, code=2)["stages"][0]["id"], "hazard-links")
@@ -339,7 +365,8 @@ class VerificationCLI(unittest.TestCase):
         text = path.read_text(encoding="utf-8")
         row = next(line for line in text.splitlines() if line.startswith("| HZ-P0-01 |"))
         samples = f"\n```text\n{row}\n```\n\n<!--\n{row}\n-->\n"
-        path.write_text(text + samples, encoding="utf-8")
+        text_d = text.replace("`CL-23`, `case:units-display-entry`, `tests/run/p0-units-display-entry.sal`", "`CL-23`", 1)
+        path.write_text(text_d + samples, encoding="utf-8")
         self.report("--hazard", "HZ-P0-14", status="design_only")
         path.write_text(text + samples + f"\n| Notes | Ref |\n|---|---|\n{row}\n", encoding="utf-8")
         error = self.report(code=2)["stages"][0]
@@ -549,7 +576,7 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_editor_formatter_contract.py", "tests/prototype/test_cli_extern_bindgen.py",
                      "tests/prototype/test_coding_parse.py", "tests/prototype/test_cli_sbom_provenance.py",
                      "tests/prototype/test_cli_seal_diagnostics.py", "tests/prototype/test_cli_evidence_coverage.py",
-                     "tests/prototype/test_units_display_entry.py", "tests/prototype/test_scoped_async_borrow.py",
+                     "tests/prototype/test_units_display_entry.py", "tests/prototype/test_release_output_channels.py", "tests/prototype/test_gateway_product_claims.py", "tests/prototype/test_scoped_async_borrow.py",
                      "tests/prototype/test_multiplatform_docker.py", "tests/prototype/test_devcontainer_contract.py",
                      "tests/prototype/test_cli_cross_target.py", "tests/prototype/test_semantic_units.py",
                      "tests/prototype/test_release_security.py", "tests/prototype/test_mir_verify.py", "tests/prototype/test_ast_freeze.py",
@@ -575,6 +602,8 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_integer_unit_convert.py",
                      "tests/prototype/test_lang_core_completeness.py",
                      "tests/prototype/test_lang_ergonomics_and_combinators.py",
+                     "tests/prototype/test_mir_precision_mode.py",
+                     "tests/prototype/test_wave2_claim_subscopes.py",
                      "tests/prototype/test_local_and_disjoint_borrows.py",
                      "tests/prototype/test_multi_param_generics.py",
                      "tests/prototype/test_mut_borrow_params.py",
@@ -582,6 +611,8 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_opus55_compiler_soundness.py",
                      "tests/prototype/test_opus55_runtime_systems.py",
                      "tests/prototype/test_opus55_stdlib_pure.py",
+                     "tests/prototype/test_pacs_v2_decoder.py",
+                     "tests/prototype/test_pacs_v2_client.py",
                      "tests/prototype/test_ref_returns_and_concept_check.py",
                      "tests/prototype/test_safety_class_and_phi_map.py",
                      "tests/prototype/test_stdlib_core_modules.py",
@@ -639,7 +670,7 @@ class VerificationCLI(unittest.TestCase):
             "m2", "g2-audit", "g2-prototype", "g2-engines", "g2-parity", "claims", "claims-evidence", "perf-guarantees",
             "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class",
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
-            "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
+            "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "release-output-channels", "gateway-product-claims", "scoped-async-borrow",
             "multiplatform-docker", "devcontainer-contract",
             "cli-cross-target", "semantic-units", "release-security", "mir-verify", "ast-freeze", "native-runtime", "native-lifecycle-asan",
             "g2-linux-evidence-contract", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract",
@@ -650,9 +681,9 @@ class VerificationCLI(unittest.TestCase):
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
             "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-destructor-debug-repl", "generic-enums-and-impls",
             "integer-unit-convert",
-            "lang-core-completeness", "lang-ergonomics-and-combinators", "local-and-disjoint-borrows",
+            "lang-core-completeness", "lang-ergonomics-and-combinators", "mir-precision-mode", "wave2-claim-subscopes", "local-and-disjoint-borrows",
             "multi-param-generics", "mut-borrow-params", "nll-and-cross-feature",
-            "opus55-compiler-soundness", "opus55-runtime-systems", "opus55-stdlib-pure",
+            "opus55-compiler-soundness", "opus55-runtime-systems", "opus55-stdlib-pure", "pacs-v2-decoder", "pacs-v2-client",
             "ref-returns-and-concept-check", "safety-class-and-phi-map", "stdlib-core-modules",
             "stdlib-medical-modules", "stdlib-tui", "sync-collections", "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref",
             "acceptance", "claims-harness", "g1-comparison", "suite-registry",
@@ -803,7 +834,7 @@ class VerificationCLI(unittest.TestCase):
             "m2", "g2-audit", "g2-prototype", "g2-engines", "g2-parity", "claims", "claims-evidence", "perf-guarantees",
             "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class",
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
-            "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
+            "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "release-output-channels", "gateway-product-claims", "scoped-async-borrow",
             "multiplatform-docker", "devcontainer-contract",
             "cli-cross-target", "semantic-units", "release-security", "mir-verify", "ast-freeze", "native-runtime", "native-lifecycle-asan",
             "g2-linux-evidence-contract", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract",
@@ -814,9 +845,9 @@ class VerificationCLI(unittest.TestCase):
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
             "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-destructor-debug-repl", "generic-enums-and-impls",
             "integer-unit-convert",
-            "lang-core-completeness", "lang-ergonomics-and-combinators", "local-and-disjoint-borrows",
+            "lang-core-completeness", "lang-ergonomics-and-combinators", "mir-precision-mode", "wave2-claim-subscopes", "local-and-disjoint-borrows",
             "multi-param-generics", "mut-borrow-params", "nll-and-cross-feature",
-            "opus55-compiler-soundness", "opus55-runtime-systems", "opus55-stdlib-pure",
+            "opus55-compiler-soundness", "opus55-runtime-systems", "opus55-stdlib-pure", "pacs-v2-decoder", "pacs-v2-client",
             "ref-returns-and-concept-check", "safety-class-and-phi-map", "stdlib-core-modules",
             "stdlib-medical-modules", "stdlib-tui", "sync-collections", "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref",
             "acceptance", "claims-harness", "g1-comparison", "suite-registry",
@@ -1387,7 +1418,7 @@ class StageInputsCoverReads(unittest.TestCase):
         ("verify-tests", "runtime/adapters/kcenon_ecosystem.json"): "위와 같다",
         **{("verify-tests", path): "가져온 tools/doccheck/parity.py 또는 anchors.py가 받은 root 아래에서 확인하는 문서/경로다(가짜 체크아웃)"
            for path in (
-               "CLAUDE.md",
+               "AGENTS.md",
                "SECURITY.md",
                "SECURITY.ko.md",
                "docs/04-dual-execution.md",
@@ -1422,8 +1453,10 @@ class StageInputsCoverReads(unittest.TestCase):
            )},
         **{("verify-tests", path): "ChangeSelection이 select_for_changes·path_matches에 넘기는 가상의 경로다(읽지 않는다)"
            for path in ("docs/usage.md", "docs/07-regulatory.md", "docs/guide")},
-        **{(sid, "tests/prototype"): "문자열 리터럴 '.'(구두점 접미사 또는 DICOM OID 바이트)이 here='tests/prototype'와 합쳐진 것이며 디렉터리를 읽지 않는다"
-           for sid in ("kcenon-live-link", "rt-observability-abi", "rt-pacs-bridge-abi")},
+        **{(sid, "tests/prototype"): "문자열 리터럴 '.'(구두점 접미사, LSP 트리거 문자 또는 DICOM OID 바이트)이 here='tests/prototype'와 합쳐진 것이며 디렉터리를 읽지 않는다"
+           for sid in ("kcenon-live-link", "rt-observability-abi", "rt-pacs-bridge-abi", "phase4-tcb-coverage")},
+        ("*", "tests/prototype/shim_cov_obs_extra.inc"): "shim_sanitizer_harness.c(tools/coverage.py 및 prototype-regression.yml 전용 독립 C99 하네스)의 #include 조각이며 개별 Python 시험 단계가 읽지 않는다",
+        ("*", "tests/prototype/shim_cov_net_extra.inc"): "위와 같다",
     }
 
     @classmethod

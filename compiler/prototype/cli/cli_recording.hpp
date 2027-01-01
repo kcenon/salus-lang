@@ -14,7 +14,7 @@ namespace salus::cli {
 // 로더가 연결한 프로그램을 MIR로 낮춘다. 파일이 둘 이상이면 원본 경로 표를 채워 --trace-mir 적중과
 // 런타임 진단이 각 파일을 가리키게 한다. 일반 실행과 기록·재생 실행이 같은 표를 쓴다.
 mir::Module lower_linked(const Program& program, const std::vector<modules::File>& files, bool debug,
-                         std::optional<char> safety_class = std::nullopt);
+                         std::optional<char> safety_class = std::nullopt, bool allow_precise_io = false);
 
 // 로더가 import 선언을 따라 읽은 파일이 기록한 프로그램과 같은지 본다. 파일 수, 번호별 논리 이름과 원래
 // 바이트의 해시, 전체 지문을 모두 비교한다. 하나라도 다르면 RecordError("replay source has changed")다.
@@ -61,7 +61,8 @@ int recorded_run(const Program& program, const std::vector<modules::File>& files
                   const std::optional<std::filesystem::path>& keep = {},
                   const replay::SourceReader* sources_from = nullptr,
                   ResumedRecordNotice* notice = nullptr, bool authenticate = false,
-                  std::optional<char> safety_class = std::nullopt);
+                  std::optional<char> safety_class = std::nullopt,
+                  bool pseudonymize_phi = false);
 
 // replay --sources-from에서 판 revision의 file번 파일 원문이다. 일반 경로 path가 읽을 수 있는 정규 파일이고(FIFO 등 특수
 // 파일은 기다리지 않고 건너뛴다, replay::regular_file) 그 바이트가 digest와 같으면 그것을,

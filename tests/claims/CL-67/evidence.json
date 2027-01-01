@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-67",
+  "status": "tested",
+  "scope": "salus-release-output-channels: release binary operational log/metric/audit output stays strictly within declared allowlist paths with zero synthetic PHI canaries, undeclared rogue output paths are flagged by the verification harness, and passing Phi/PatientId to general ops logs/metrics is statically rejected with E_PHI",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_release_output_channels.py",
+    "tests/claims/CL-67"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

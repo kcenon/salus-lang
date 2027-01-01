@@ -1,0 +1,12 @@
+#![safety_class(B)]
+module cl24_reject_direct_private_alert_state;
+// claim: CL-24
+// rule: TechnicalAlert internal lifecycle state field state_val is private so external code cannot silently mark an alert acknowledged or closed (E_MODULE_PRIVATE).
+
+import salus.clinical.alert;
+
+fn main() {
+    var hub = alert::hub_new();
+    let _ = alert::raise_alert(&mut hub, "a1", "STUDY-24", "grp", "c1", alert::AlertPriority::High, "fault", 5000, 1000);
+    let _s = hub.alerts[0].state_val; // reject: E_MODULE_PRIVATE
+}

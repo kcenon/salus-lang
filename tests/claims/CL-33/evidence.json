@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-33",
+  "status": "tested",
+  "scope": "prototype-3d-display-measure-boundary: salus.clinical.measure separates private-field Displayed/DisplayedFrame tone-mapped pixels from diagnostic CPU Volume3D measurement APIs (sample_hu, roi_mean_hu, distance_3d_mm), statically rejecting Displayed inputs with E_TYPE across AST, MIR, and LLVM native (GPU shader/display screen calibration outside type scope)",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/test_claims.py",
+    "tests/prototype/test_volume_3d_acceptance.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-46",
+  "status": "tested",
+  "scope": "salus-debugger-masking-and-audit: default MIR debugger masks non-allowlisted strings/bytes and PHI/PatientId values; --show-strings requires explicit opt-in, keeps Phi/PatientId masked, rejects blank --show-strings-reason and --record combination, and emits audit:debug.show_strings on session start; post-reveal dynamic tracking remains CL-16",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_ergonomics_text_dx.py",
+    "tests/prototype/test_cli_debug_reload.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

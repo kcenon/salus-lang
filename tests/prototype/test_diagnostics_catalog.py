@@ -1339,13 +1339,13 @@ PROJECT_CASES = (
     Case("E_PROJECT-unknown-key", "오타 키는 모든 명령에서 선언 위치를 가리킨다(종료 코드 1)",
          "spec/diagnostics.md:38, :40 (선언의 문법 오류는 1)", 'entry "app.sal";\nentyr "x.sal";\n',
          (1, "", "$SRC:2:1: [E_PROJECT] unknown manifest key 'entyr'; expected 'entry', 'checks', 'requirements', "
-                 "'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'\n"),
+                 "'runtime_backend', 'kcenon_adapters', 'report', 'report_format', or 'data'\n"),
          ("project --check", "project", "check", "run", "run --engine mir", "build", "verify"),
          files=(APP_OK,), name="app.salproj"),
     Case("E_PROJECT-not-a-key", "키 자리의 문자열 리터럴",
          "compiler/prototype/parse.cpp:2748", '"app.sal";\n',
          (1, "", "$SRC:1:1: [E_PROJECT] expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', "
-                 "'kcenon_adapters', 'report', or 'report_format'), found a string literal\n"),
+                 "'kcenon_adapters', 'report', 'report_format', or 'data'), found a string literal\n"),
          PROJECT, name="app.salproj"),
     Case("E_PROJECT-duplicate-key", "같은 지시어를 두 번 쓰면 두 번째를 가리킨다",
          "spec/diagnostics.md:38 (같은 지시어를 두 번 쓰면)", 'entry "app.sal";\nentry "app.sal";\n',
@@ -2133,6 +2133,16 @@ MIR_CASES = (
          mir=(("type.kind", "Secret"),
               ("meta.builtin", "SecretNew PatientIdNew PatientIdFromPhi PhiAggregateCount PhiAggregateSumI32"),
               ("meta.method", "SecretCtEq SecretByteLen SecretIsEmpty SecretTryMlock PatientIdMatches PatientIdIsEmpty CodeAsStr"))),
+    Case("OK-mir-checked-div", "실수·단위 수량·정수의 .checked_div()를 MIR·네이티브 두 엔진이 실행한다",
+         f"{MIR_BASIS}; tests/prototype/test_wave2_claim_subscopes.py",
+         "module m;\nfn main() {\n"
+         "    let a = 7.5.checked_div(2.5).unwrap_or(-1.0);\n"
+         "    let b = 1.0.checked_div(0.0).is_none();\n"
+         "    let c = 10.checked_div(3).unwrap_or(-1);\n"
+         "    io::println(f\"{a}:{b}:{c}\");\n"
+         "}\n",
+         (0, "3:true:3\n", ""), RUNTIME,
+         mir=(("meta.method", "CheckedDiv"),)),
 )
 
 DOCUMENTATION_CASES = (

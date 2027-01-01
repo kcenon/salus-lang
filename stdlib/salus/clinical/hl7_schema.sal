@@ -1,0 +1,429 @@
+#![safety_class(B)]
+module salus.clinical.hl7_schema;
+
+import salus.hl7;
+import salus.strings;
+
+/// Nominal HL7 v2.3.1 message wrapper preventing compile-time mixing with v2.5.1 messages (`CL-51`).
+export struct Hl7V231Message {
+    export raw: str;
+    export msg_type: str;
+    export control_id: str;
+}
+
+/// Nominal HL7 v2.5.1 message wrapper preventing compile-time mixing with v2.3.1 messages (`CL-51`).
+export struct Hl7V251Message {
+    export raw: str;
+    export msg_type: str;
+    export control_id: str;
+}
+
+/// Explicit interface-profile syntax deviation allowance policy (`CL-51`).
+export struct Hl7InterfaceProfile {
+    export allow_missing_msh12: bool;
+    export allow_missing_msh7: bool;
+    export allow_z_segments: bool;
+    export configured_charsets: str;
+}
+
+/// Recorded exceptional syntax deviation allowed by an active interface profile (`CL-51`).
+export struct Hl7ParseReport {
+    export version: str;
+    export allowed_deviations: Vec<str>;
+    export has_warnings: bool;
+}
+
+/// Structured HL7 conformance or outbound generation error (`CL-51`, `CL-71`).
+export struct Hl7SchemaError {
+    export ack_code: str;
+    export code: str;
+    export message: str;
+}
+
+/// Parsed HL7 v2.5.1 message paired with its `Hl7ParseReport` (`CL-51`).
+export struct Hl7ParsedV251 {
+    export message: Hl7V251Message;
+    export report: Hl7ParseReport;
+}
+
+/// Original-mode ACK decision separating `AA` (accepted), `AE` (content error), and `AR` (transient inability) (`CL-51`).
+export struct OriginalAckOutcome {
+    export code: str;
+    export reason: str;
+    export ack_wire: str;
+}
+
+/// Strict HL7 v2.5.1 interface profile (no syntax deviations allowed; ASCII and UNICODE UTF-8 configured).
+#[req("REQ-CL51-HL7-SCHEMA")]
+export fn strict_profile() -> Hl7InterfaceProfile {
+    Hl7InterfaceProfile {
+        allow_missing_msh12: false,
+        allow_missing_msh7: false,
+        allow_z_segments: false,
+        configured_charsets: "ASCII,UNICODE UTF-8",
+    }
+}
+
+fn is_supported_v251_type(mt: str) -> bool {
+    mt == "ADT^A01" || mt == "ADT^A08" || mt == "ADT^A40" || mt == "ORM^O01"
+}
+
+fn is_allowed_segment_for_type(mt: str, seg: str, allow_z: bool) -> bool {
+    if seg == "MSH" || seg == "PID" { return true; }
+    if mt == "ADT^A01" || mt == "ADT^A08" {
+        if seg == "EVN" || seg == "PV1" { return true; }
+    } else if mt == "ADT^A40" {
+        if seg == "EVN" || seg == "MRG" { return true; }
+    } else if mt == "ORM^O01" {
+        if seg == "PV1" || seg == "ORC" || seg == "OBR" { return true; }
+    }
+    if allow_z && text::byte_len(seg) == 3 && text::byte_at(seg, 0) == 90 {
+        return true;
+    }
+    return false;
+}
+
+fn has_raw_delimiter(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b < 32 || b == 127 || b == 124 || b == 126 || b == 92 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Parses an HL7 v2.3.1 message into nominal `Hl7V231Message` (rejecting v2.5.1 or malformed inputs) (`CL-51`).
+#[req("REQ-CL51-HL7-SCHEMA")]
+export fn parse_v231(raw: str) -> Result<Hl7V231Message, Hl7SchemaError> {
+    let msg = match hl7::parse(raw) {
+        Ok(m) => m,
+        Err(_) => return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_PARSE", message: "malformed HL7 v2.3.1 message" }),
+    };
+    let ver = msg.field("MSH", 12).unwrap_or("");
+    if ver != "2.3.1" {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_VERSION", message: f"expected HL7 2.3.1, got '{ver}'" });
+    }
+    return Ok(Hl7V231Message {
+        raw: raw,
+        msg_type: msg.message_type(),
+        control_id: msg.control_id(),
+    });
+}
+
+/// Parses and validates an HL7 v2.5.1 message under `profile`, recording any profile-permitted deviations
+/// in `Hl7ParseReport` and rejecting unconfigured deviations (`CL-51`).
+#[req("REQ-CL51-HL7-SCHEMA")]
+export fn parse_v251_with_profile(raw: str, profile: &Hl7InterfaceProfile) -> Result<Hl7ParsedV251, Hl7SchemaError> {
+    let norm = strings::replace(raw, "\r\n", "\r");
+    let lines = strings::split(norm, "\r");
+    var deviations: Vec<str> = Vec::<str>::new();
+    if lines.len() == 0 || !strings::starts_with(lines[0], "MSH|") {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_MSH", message: "missing MSH segment" });
+    }
+    let msh_fields = strings::split(lines[0], "|");
+    let msh7 = if msh_fields.len() > 6 { strings::trim(msh_fields[6]) } else { "" };
+    let msh9 = if msh_fields.len() > 8 { strings::trim(msh_fields[8]) } else { "" };
+    let msh10 = if msh_fields.len() > 9 { strings::trim(msh_fields[9]) } else { "" };
+    let msh12 = if msh_fields.len() > 11 { strings::trim(msh_fields[11]) } else { "" };
+    let msh18 = if msh_fields.len() > 17 { strings::trim(msh_fields[17]) } else { "" };
+
+    if !is_supported_v251_type(msh9) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_TYPE", message: f"unsupported message type '{msh9}'" });
+    }
+    if strings::is_empty(msh10) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_CTRL", message: "missing MSH-10 control ID" });
+    }
+    if strings::is_empty(msh7) {
+        if !profile.allow_missing_msh7 {
+            return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_MSH7", message: "missing MSH-7 timestamp" });
+        }
+        deviations.push("missing_msh7");
+    }
+    if strings::is_empty(msh12) {
+        if !profile.allow_missing_msh12 {
+            return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_MSH12", message: "missing MSH-12 version" });
+        }
+        deviations.push("missing_msh12");
+    } else if msh12 != "2.5.1" {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_VERSION", message: f"expected HL7 2.5.1, got '{msh12}'" });
+    }
+    if !strings::is_empty(msh18) && !strings::contains(profile.configured_charsets, msh18) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_CHARSET", message: f"unconfigured MSH-18 charset '{msh18}'" });
+    }
+
+    var has_pid: bool = false;
+    var pid3_ok: bool = false;
+    var has_mrg: bool = false;
+    var has_orc: bool = false;
+    var orc2_ok: bool = false;
+    var i: i32 = 0;
+    while i < lines.len() {
+        let ln = lines[i];
+        if !strings::is_empty(ln) {
+            let flds = strings::split(ln, "|");
+            let seg = flds[0];
+            if !is_allowed_segment_for_type(msh9, seg, profile.allow_z_segments) {
+                return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_SEGMENT", message: f"disallowed segment '{seg}' for {msh9}" });
+            }
+            if text::byte_len(seg) == 3 && text::byte_at(seg, 0) == 90 {
+                deviations.push(f"z_segment:{seg}");
+            }
+            if seg == "PID" {
+                has_pid = true;
+                if flds.len() > 3 && !strings::is_empty(strings::trim(flds[3])) {
+                    pid3_ok = true;
+                }
+            } else if seg == "MRG" {
+                if flds.len() > 1 && !strings::is_empty(strings::trim(flds[1])) {
+                    has_mrg = true;
+                }
+            } else if seg == "ORC" {
+                has_orc = true;
+                if flds.len() > 2 && !strings::is_empty(strings::trim(flds[2])) {
+                    orc2_ok = true;
+                }
+            }
+        }
+        i += 1;
+    }
+    if !has_pid || !pid3_ok {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_PID3", message: "missing mandatory PID-3 identifier" });
+    }
+    if msh9 == "ADT^A40" && !has_mrg {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_MRG1", message: "ADT^A40 requires MRG-1 prior patient identifier" });
+    }
+    if msh9 == "ORM^O01" && (!has_orc || !orc2_ok) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_HL7_ORC2", message: "ORM^O01 requires ORC-2 placer order number" });
+    }
+
+    let warn = deviations.len() > 0;
+    return Ok(Hl7ParsedV251 {
+        message: Hl7V251Message { raw: raw, msg_type: msh9, control_id: msh10 },
+        report: Hl7ParseReport { version: "2.5.1", allowed_deviations: deviations, has_warnings: warn },
+    });
+}
+
+/// Processes a v2.5.1 message (accepting ONLY `Hl7V251Message`, statically rejecting `Hl7V231Message`) (`CL-51`).
+#[req("REQ-CL51-HL7-SCHEMA")]
+export fn v251_control_id(msg: &Hl7V251Message) -> str {
+    msg.control_id
+}
+
+/// Produces an original-mode HL7 ACK classifying valid input (`AA`), content/schema errors (`AE`),
+/// and transient inability to process (`AR`, e.g. audit or DB outage) (`CL-51`).
+#[req("REQ-CL51-HL7-SCHEMA")]
+export fn classify_original_ack(
+    raw: str,
+    profile: &Hl7InterfaceProfile,
+    downstream_ready: bool,
+) -> OriginalAckOutcome {
+    match parse_v251_with_profile(raw, profile) {
+        Err(e) => OriginalAckOutcome {
+            code: e.ack_code,
+            reason: e.code,
+            ack_wire: f"MSH|^~\\&|GW|HOSP|HIS|HOSP|20261231000000||ACK|ACK-ERR|P|2.5.1\rMSA|{e.ack_code}|UNKNOWN|{e.code}\r",
+        },
+        Ok(parsed) => {
+            if !downstream_ready {
+                return OriginalAckOutcome {
+                    code: "AR",
+                    reason: "E_TRANSIENT_UNAVAILABLE",
+                    ack_wire: f"MSH|^~\\&|GW|HOSP|HIS|HOSP|20261231000000||ACK|ACK-{parsed.message.control_id}|P|2.5.1\rMSA|AR|{parsed.message.control_id}|E_TRANSIENT_UNAVAILABLE\r",
+                };
+            }
+            return OriginalAckOutcome {
+                code: "AA",
+                reason: "ACCEPTED",
+                ack_wire: f"MSH|^~\\&|GW|HOSP|HIS|HOSP|20261231000000||ACK|ACK-{parsed.message.control_id}|P|2.5.1\rMSA|AA|{parsed.message.control_id}|ACCEPTED\r",
+            };
+        },
+    }
+}
+
+fn hex_nibble(b: i32) -> i32 {
+    if b >= 48 && b <= 57 { return b - 48; }
+    if b >= 65 && b <= 70 { return b - 55; }
+    if b >= 97 && b <= 102 { return b - 87; }
+    return -1;
+}
+
+/// Strictly validates raw payload hex bytes against configured `MSH-18` character set (`ASCII`, `8859/1`,
+/// `UNICODE UTF-8`, `KS X 1001` / `ISO IR 149`), failing closed without substituting `?` or `U+FFFD` (`CL-51`).
+#[req("REQ-CL51-HL7-SCHEMA")]
+export fn validate_msh18_payload_hex(
+    msh18: str,
+    payload_hex: str,
+    profile: &Hl7InterfaceProfile,
+) -> Result<bool, Hl7SchemaError> {
+    let cs = if strings::is_empty(strings::trim(msh18)) { "ASCII" } else { strings::trim(msh18) };
+    if !strings::contains(profile.configured_charsets, cs) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_UNCONFIGURED", message: f"unconfigured charset {cs}" });
+    }
+    let hlen = text::byte_len(payload_hex);
+    if hlen % 2 != 0 {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_HEX", message: "odd hex length" });
+    }
+    var bytes: Vec<i32> = Vec::<i32>::new();
+    var i: i32 = 0;
+    while i < hlen {
+        let hi = hex_nibble(text::byte_at(payload_hex, i));
+        let lo = hex_nibble(text::byte_at(payload_hex, i + 1));
+        if hi < 0 || lo < 0 {
+            return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_HEX", message: "invalid hex digit" });
+        }
+        let b = hi * 16 + lo;
+        if b == 0 {
+            return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_NUL", message: "embedded NUL byte rejected" });
+        }
+        bytes.push(b);
+        i += 2;
+    }
+
+    let n = bytes.len();
+    var pos: i32 = 0;
+    if cs == "ASCII" {
+        while pos < n {
+            if bytes[pos] >= 128 {
+                return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_DECODE", message: "non-ASCII byte in ASCII payload" });
+            }
+            pos += 1;
+        }
+        return Ok(true);
+    }
+    if cs == "8859/1" {
+        while pos < n {
+            let b = bytes[pos];
+            if b >= 128 && b <= 159 {
+                return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_DECODE", message: "invalid C1 control byte in 8859/1" });
+            }
+            pos += 1;
+        }
+        return Ok(true);
+    }
+    if cs == "UNICODE UTF-8" {
+        while pos < n {
+            let b0 = bytes[pos];
+            if b0 < 128 {
+                pos += 1;
+            } else if b0 >= 194 && b0 <= 223 {
+                if pos + 1 >= n || bytes[pos + 1] < 128 || bytes[pos + 1] >= 192 {
+                    return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_DECODE", message: "invalid 2-byte UTF-8" });
+                }
+                pos += 2;
+            } else if b0 >= 224 && b0 <= 239 {
+                if pos + 2 >= n || bytes[pos + 1] < 128 || bytes[pos + 1] >= 192 || bytes[pos + 2] < 128 || bytes[pos + 2] >= 192 {
+                    return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_DECODE", message: "invalid 3-byte UTF-8" });
+                }
+                // Reject overlong & UTF-16 surrogate & U+FFFD replacement char (EF BF BD)
+                if (b0 == 224 && bytes[pos + 1] < 160) || (b0 == 237 && bytes[pos + 1] >= 160) ||
+                   (b0 == 239 && bytes[pos + 1] == 191 && bytes[pos + 2] == 189) {
+                    return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_DECODE", message: "disallowed UTF-8 sequence" });
+                }
+                pos += 3;
+            } else {
+                return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_DECODE", message: "invalid UTF-8 lead byte" });
+            }
+        }
+        return Ok(true);
+    }
+    if cs == "KS X 1001" || cs == "ISO IR 149" {
+        while pos < n {
+            let b0 = bytes[pos];
+            if b0 < 128 {
+                pos += 1;
+            } else if b0 >= 161 && b0 <= 254 {
+                if pos + 1 >= n || bytes[pos + 1] < 161 || bytes[pos + 1] > 254 {
+                    return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_DECODE", message: "truncated or out-of-range KS X 1001 double byte" });
+                }
+                pos += 2;
+            } else {
+                return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_DECODE", message: "unmapped KS X 1001 lead byte" });
+            }
+        }
+        return Ok(true);
+    }
+    return Err(Hl7SchemaError { ack_code: "AE", code: "E_CHARSET_UNSUPPORTED", message: "unsupported charset" });
+}
+
+/// Outbound HL7 v2.5.1 `ADT^A01`/`ADT^A08`/`ADT^A40` schema-locked generator (`CL-71`).
+/// Rejects missing required elements, delimiter injection, or extra disallowed segments.
+#[req("REQ-CL71-HL7-GEN")]
+export fn generate_adt_v251(
+    trigger: str,
+    sending_app: str,
+    receiving_app: str,
+    timestamp: str,
+    control_id: str,
+    patient_id: str,
+    prior_patient_id: str,
+    extra_segment_id: str,
+) -> Result<Hl7V251Message, Hl7SchemaError> {
+    if trigger != "A01" && trigger != "A08" && trigger != "A40" {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_GEN_TRIGGER", message: "unsupported ADT trigger" });
+    }
+    if strings::is_empty(strings::trim(sending_app)) || strings::is_empty(strings::trim(receiving_app)) ||
+       strings::is_empty(strings::trim(timestamp)) || strings::is_empty(strings::trim(control_id)) ||
+       strings::is_empty(strings::trim(patient_id)) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_GEN_REQUIRED", message: "missing required HL7 v2.5.1 element" });
+    }
+    if has_raw_delimiter(sending_app) || has_raw_delimiter(receiving_app) ||
+       has_raw_delimiter(timestamp) || has_raw_delimiter(control_id) ||
+       has_raw_delimiter(patient_id) || has_raw_delimiter(prior_patient_id) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_GEN_DELIM", message: "raw HL7 delimiter rejected in field" });
+    }
+    let mt = f"ADT^{trigger}";
+    if !strings::is_empty(extra_segment_id) && !is_allowed_segment_for_type(mt, extra_segment_id, false) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_GEN_SEGMENT", message: f"disallowed outbound segment '{extra_segment_id}'" });
+    }
+    if trigger == "A40" && strings::is_empty(strings::trim(prior_patient_id)) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_GEN_MRG1", message: "ADT^A40 requires prior_patient_id for MRG-1" });
+    }
+    var wire = f"MSH|^~\\&|{sending_app}|HOSP|{receiving_app}|HOSP|{timestamp}||{mt}|{control_id}|P|2.5.1\rPID|1||{patient_id}\r";
+    if trigger == "A40" {
+        wire = f"{wire}MRG|{prior_patient_id}\r";
+    }
+    let strict = strict_profile();
+    match parse_v251_with_profile(wire, &strict) {
+        Ok(p) => Ok(p.message),
+        Err(e) => Err(e),
+    }
+}
+
+/// Outbound HL7 v2.5.1 `ORM^O01` schema-locked generator (`CL-71`).
+#[req("REQ-CL71-HL7-GEN")]
+export fn generate_orm_o01_v251(
+    sending_app: str,
+    receiving_app: str,
+    timestamp: str,
+    control_id: str,
+    patient_id: str,
+    order_control: str,
+    placer_order_num: str,
+    procedure_code: str,
+) -> Result<Hl7V251Message, Hl7SchemaError> {
+    if order_control != "NW" && order_control != "XO" && order_control != "CA" && order_control != "DC" {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_GEN_ORC1", message: "invalid ORC-1 order control code" });
+    }
+    if strings::is_empty(strings::trim(sending_app)) || strings::is_empty(strings::trim(receiving_app)) ||
+       strings::is_empty(strings::trim(timestamp)) || strings::is_empty(strings::trim(control_id)) ||
+       strings::is_empty(strings::trim(patient_id)) || strings::is_empty(strings::trim(placer_order_num)) ||
+       strings::is_empty(strings::trim(procedure_code)) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_GEN_REQUIRED", message: "missing required ORM^O01 field" });
+    }
+    if has_raw_delimiter(sending_app) || has_raw_delimiter(receiving_app) ||
+       has_raw_delimiter(timestamp) || has_raw_delimiter(control_id) ||
+       has_raw_delimiter(patient_id) || has_raw_delimiter(placer_order_num) ||
+       has_raw_delimiter(procedure_code) {
+        return Err(Hl7SchemaError { ack_code: "AE", code: "E_GEN_DELIM", message: "raw HL7 delimiter rejected in field" });
+    }
+    let wire = f"MSH|^~\\&|{sending_app}|HOSP|{receiving_app}|HOSP|{timestamp}||ORM^O01|{control_id}|P|2.5.1\rPID|1||{patient_id}\rORC|{order_control}|{placer_order_num}\rOBR|1|{placer_order_num}||{procedure_code}\r";
+    let strict = strict_profile();
+    match parse_v251_with_profile(wire, &strict) {
+        Ok(p) => Ok(p.message),
+        Err(e) => Err(e),
+    }
+}

@@ -555,10 +555,15 @@ class Phase3SecretPhiDogfoodingTests(unittest.TestCase):
             self.assertIn("[E_AST]", ast_res.stderr)
 
             repl_in = "let _s = Secret::new(\"abc\");\n1 + 2\n:quit\n"
-            repl_res = self.run_salus("repl", input_text=repl_in, cwd=tmp)
-            self.assertEqual(repl_res.returncode, 0, repl_res.stderr)
-            self.assertIn("[E_AST]", repl_res.stderr)
-            self.assertIn("3", repl_res.stdout)
+            repl_ast = self.run_salus("repl", "--engine", "ast", input_text=repl_in, cwd=tmp)
+            self.assertEqual(repl_ast.returncode, 0, repl_ast.stderr)
+            self.assertIn("[E_AST]", repl_ast.stderr)
+            self.assertIn("3", repl_ast.stdout)
+
+            repl_mir = self.run_salus("repl", input_text=repl_in, cwd=tmp)
+            self.assertEqual(repl_mir.returncode, 0, repl_mir.stderr)
+            self.assertEqual(repl_mir.stderr, "", repl_mir.stderr)
+            self.assertIn("3", repl_mir.stdout)
 
 
 if __name__ == "__main__":

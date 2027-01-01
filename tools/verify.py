@@ -41,7 +41,7 @@ CLANG_STAGES = (
     "lint", "cli", "diagnostics", "cli-contract", "examples", "examples-e2e", "frontend-unit", "guide-examples", "compiler-examples",
     "m1", "m1-hu-two-paths", "g2-engines", "g2-parity", "claims", "perf-guarantees", "supervisor-dev",
     "compiler-audit-allow", "phi-generic", "editor-formatter-contract", "coding-parse", "cli-sbom-provenance",
-    "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
+    "cli-evidence-coverage", "gateway-product-claims", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
     "mir-verify", "ast-freeze",
     "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "sbom-sealed-integrity", "m5-evidence", "cvd-drill",
     "qualification-kit", "g4-review-dossier",
@@ -81,6 +81,8 @@ STAGE_PREREQUISITES = {
     "stage7-phi-ownership": ("native-runtime",),
     "phase2c-box-vec-ptr-json": ("native-runtime",),
     "phase3-secret-phi-dogfooding": ("native-runtime",),
+    "pacs-v2-decoder": ("native-runtime",),
+    "pacs-v2-client": ("native-runtime",),
     **{sid: ("sanitizer-build",) for sid in
        ("sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend", "sanitizer-engines")},
 }
@@ -131,7 +133,7 @@ _KO_TERMINOLOGY_SCAN = (
     "tools/doccheck/README.ko.md",
 )
 _PARITY_INPUTS = (
-    "CLAUDE.md",
+    "AGENTS.md",
     "compiler/prototype/Makefile",
     "compiler/prototype/frontend/units.cpp",
     "runtime/adapters/kcenon_ecosystem.json",
@@ -152,8 +154,8 @@ _PARITY_INPUTS = (
 _VERIFY_IMPORT = ("tools/verify.py", "tools/doccheck/", "spec/p0-hazards.md", "spec/p0-hazards.ko.md", "spec/claims.md")
 _CLI = (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "review/g2-coverage/linked/", "review/g2-coverage/sources/")
 _DIAGNOSTICS = (PROCESSOR, _PROTO_TESTS, "spec/diagnostics.md", "tests/ui/")
-# tests/unit/frontend.cpp가 tests/fuzz/valid_programs.hpp를 #include 한다.
-_FRONTEND_UNIT = (PROCESSOR, "tests/unit/", "tests/fuzz/")
+# tests/unit/frontend.cpp가 tests/fuzz/valid_programs.hpp와 cpu_job_pool.hpp(-> runtime/abi/salus_rt_pool.h)를 #include 한다.
+_FRONTEND_UNIT = (PROCESSOR, "runtime/abi/", "tests/unit/", "tests/fuzz/")
 _ENGINES = (PROCESSOR, "tests/g2/", "review/g2-coverage/", _EXAMPLES, "tests/run/")
 _M2 = (PROCESSOR, "tests/m2/", "review/m2-equivalence/")
 # debug.test.cjs는 review/g2-coverage/linked의 연결 프로그램을, 시험 도우미 editor.cjs는 review 아래 두 파일을 쓴다.
@@ -194,6 +196,8 @@ REGRESSION_SUITES = {
     "integer-unit-convert": ("tests/prototype/test_integer_unit_convert.py", PROCESSOR),
     "lang-core-completeness": ("tests/prototype/test_lang_core_completeness.py", PROCESSOR),
     "lang-ergonomics-and-combinators": ("tests/prototype/test_lang_ergonomics_and_combinators.py", PROCESSOR),
+    "mir-precision-mode": ("tests/prototype/test_mir_precision_mode.py", PROCESSOR, "stdlib/"),
+    "wave2-claim-subscopes": ("tests/prototype/test_wave2_claim_subscopes.py", PROCESSOR, "stdlib/", "runtime/"),
     "local-and-disjoint-borrows": ("tests/prototype/test_local_and_disjoint_borrows.py", PROCESSOR),
     "multi-param-generics": ("tests/prototype/test_multi_param_generics.py", PROCESSOR),
     "mut-borrow-params": ("tests/prototype/test_mut_borrow_params.py", PROCESSOR),
@@ -201,6 +205,19 @@ REGRESSION_SUITES = {
     "opus55-compiler-soundness": ("tests/prototype/test_opus55_compiler_soundness.py", PROCESSOR, "stdlib/", "tests/fuzz/"),
     "opus55-runtime-systems": ("tests/prototype/test_opus55_runtime_systems.py", PROCESSOR, "stdlib/", "runtime/"),
     "opus55-stdlib-pure": ("tests/prototype/test_opus55_stdlib_pure.py", PROCESSOR, "stdlib/", "runtime/"),
+    "pacs-v2-decoder": (
+        "tests/prototype/test_pacs_v2_decoder.py",
+        PROCESSOR,
+        "stdlib/",
+        "tests/run/declarative/",
+        "tests/ui/declarative/",
+    ),
+    "pacs-v2-client": (
+        "tests/prototype/test_pacs_v2_client.py",
+        PROCESSOR,
+        "stdlib/",
+        "runtime/abi/",
+    ),
     "ref-returns-and-concept-check": ("tests/prototype/test_ref_returns_and_concept_check.py", PROCESSOR),
     "safety-class-and-phi-map": ("tests/prototype/test_safety_class_and_phi_map.py", PROCESSOR),
     "stdlib-core-modules": ("tests/prototype/test_stdlib_core_modules.py", PROCESSOR, "stdlib/", "runtime/"),
@@ -319,7 +336,9 @@ STAGE_INPUTS = {
         "stdlib/",
         "tests/prototype/test_cli_evidence_coverage.py",
     ),
-    "units-display-entry": (PROCESSOR, "tests/prototype/test_units_display_entry.py"),
+    "units-display-entry": (PROCESSOR, "stdlib/salus/clinical/units.sal", "tests/run/p0-units-display-entry.sal", "tests/prototype/test_units_display_entry.py"),
+    "release-output-channels": (PROCESSOR, "stdlib/salus/", "tests/prototype/test_release_output_channels.py"),
+    "gateway-product-claims": (PROCESSOR, "runtime/", "stdlib/", "review/m4-gateway/", "tests/prototype/test_gateway_product_claims.py"),
     "scoped-async-borrow": (PROCESSOR, "tests/prototype/test_scoped_async_borrow.py"),
     "multiplatform-docker": (
         "Dockerfile",
@@ -362,7 +381,6 @@ STAGE_INPUTS = {
         "docs/adr/adr-017-execution-engine-consolidation.ko.md",
         "CONTRIBUTING.md",
         "AGENTS.md",
-        "CLAUDE.md",
         "tests/ui/declarative/README.md",
         "tests/prototype/test_ast_freeze.py",
     ),
@@ -466,8 +484,8 @@ STAGE_INPUTS = {
                              "tests/prototype/support/imaging_recovery.sal",
                              "tests/prototype/support/pacs_before_ack.c", "examples/dicom/"),
     "rt-observability-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_observability_abi.py"),
-    "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py"),
-    "kcenon-live-link": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py"),
+    "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "review/m1-dicom/corpus/", "tests/ui/declarative/dicom_typed_tag_reject.sal", "tests/prototype/test_rt_pacs_bridge_abi.py"),
+    "kcenon-live-link": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py", "tests/prototype/test_pacs_v2_client.py"),
     "build-autolink": (PROCESSOR, "stdlib/", "runtime/", "tools/kcenon_deps.py", "tests/prototype/test_build_autolink.py"),
     "i64-arithmetic": (PROCESSOR, "tests/prototype/test_i64_arithmetic.py"),
     "pkg-lock-imports": (PROCESSOR, "stdlib/salus/", "tests/prototype/test_pkg_lock_imports.py"),
@@ -567,6 +585,8 @@ CI_PROFILES = {
         "volume-3d-acceptance", "dicom-mpps-acceptance", "fhirpath-subset-acceptance",
         "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io",
         "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib",
+        "release-output-channels",
+        "gateway-product-claims",
         "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
         "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
         "build-autolink", "i64-arithmetic", "pkg-lock-imports",
@@ -574,9 +594,9 @@ CI_PROFILES = {
         "stdlib-path-cli", "array-assign-and-float-range", "boundary-guardrails",
         "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner",
         "generic-destructor-debug-repl", "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
-        "lang-ergonomics-and-combinators", "local-and-disjoint-borrows", "multi-param-generics",
+        "lang-ergonomics-and-combinators", "mir-precision-mode", "wave2-claim-subscopes", "local-and-disjoint-borrows", "multi-param-generics",
         "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
-        "opus55-runtime-systems", "opus55-stdlib-pure", "ref-returns-and-concept-check",
+        "opus55-runtime-systems", "opus55-stdlib-pure", "pacs-v2-decoder", "pacs-v2-client", "ref-returns-and-concept-check",
         "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules", "stdlib-tui", "sync-collections",
         "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref", "g1-comparison", "suite-registry",
         "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
@@ -879,6 +899,20 @@ CASES = (
     Case("hl7-lenient-profile", "tests/run/p0-hl7-lenient-profile.sal", merge=True,
          check=(0, "", None), run=(0, "", None),
          effects=("audit:hl7.lenient.warn deviation=missing_msh12",)),
+    Case("units-display-entry", "tests/run/p0-units-display-entry.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("net-bounded-timeouts", "tests/run/p0-net-bounded-timeouts.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("idempotent-archive", "tests/run/p0-idempotent-archive.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("audit-fail-closed", "tests/run/p0-audit-fail-closed.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("journal-restart", "tests/run/p0-journal-restart.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("correction-task-lock", "tests/run/p0-correction-task-lock.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("archive-coercion", "tests/run/p0-archive-coercion.sal",
+         check=(0, "", None), run=(0, "", None)),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,
@@ -1342,6 +1376,8 @@ def full_stages(binary):
     yield "cli-seal-diagnostics", "unittest", py + ["tests/prototype/test_cli_seal_diagnostics.py"], None
     yield "cli-evidence-coverage", "unittest", py + ["tests/prototype/test_cli_evidence_coverage.py"], None
     yield "units-display-entry", "unittest", py + ["tests/prototype/test_units_display_entry.py"], None
+    yield "release-output-channels", "unittest", py + ["tests/prototype/test_release_output_channels.py", str(binary)], None
+    yield "gateway-product-claims", "unittest", py + ["tests/prototype/test_gateway_product_claims.py"], binary
     yield "scoped-async-borrow", "unittest", py + ["tests/prototype/test_scoped_async_borrow.py"], None
     yield "multiplatform-docker", "unittest", py + ["tests/prototype/test_multiplatform_docker.py"], None
     yield "devcontainer-contract", "unittest", py + ["tests/prototype/test_devcontainer_contract.py"], None

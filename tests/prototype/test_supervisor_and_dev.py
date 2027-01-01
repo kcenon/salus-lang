@@ -682,15 +682,6 @@ fn main() {
                 "fn main() {}\n",
             ),
             (
-                "spawn_borrowed_str",
-                "module ns_spawn_ref_str;\n"
-                "async fn w(_s: &str) {}\n"
-                "async fn run_it() {\n"
-                "    task::scope(async |s| { s.spawn(w(\"lit\")); }).await;\n"
-                "}\n"
-                "fn main() {}\n",
-            ),
-            (
                 "supervise_borrowed_str",
                 "module ns_sup_ref_str;\n"
                 "fn on_fail(_attempt: i32) {}\n"
@@ -713,6 +704,38 @@ fn main() {
                     self.assertIn("non-Send", res.stderr, f"{label}: {res.stderr}")
                     if label.endswith("borrowed_str"):
                         self.assertIn("&str", res.stderr, f"{label}: {res.stderr}")
+
+            # CL-15: outer/literal &str is permitted in same-thread task::scope s.spawn,
+            # while scope-local &str escapes are rejected with E_BORROW.
+            p_lit = tdp / "spawn_borrowed_str_lit_ok.sal"
+            p_lit.write_text(
+                "module cl15_spawn_ref_str_ok;\n"
+                "async fn w(_s: &str) {}\n"
+                "async fn run_it() {\n"
+                "    task::scope(async |s| { s.spawn(w(\"lit\")); }).await;\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            res_lit = subprocess.run([str(SALUS), "check", str(p_lit)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res_lit.returncode, 0, res_lit.stderr)
+
+            p_loc = tdp / "spawn_borrowed_str_local_reject.sal"
+            p_loc.write_text(
+                "module cl15_spawn_ref_str_local_reject;\n"
+                "async fn w(_s: &str) {}\n"
+                "async fn run_it() {\n"
+                "    task::scope(async |s| {\n"
+                "        let local = String::from(\"lit\");\n"
+                "        s.spawn(w(&local));\n"
+                "    }).await;\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            res_loc = subprocess.run([str(SALUS), "check", str(p_loc)], capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(res_loc.returncode, 0, res_loc.stderr)
+            self.assertIn("[E_BORROW]", res_loc.stderr, res_loc.stderr)
 
             # Cooperative captures (str + AtomicI32) on s.spawn and local &Cell<i32> succeed across all 3 engines.
             ok_code = """module coop_local_cell_and_atomic_spawn;

@@ -1,0 +1,41 @@
+// claim: CL-14
+// rule: Same-dimension clinical units (Gy/Sv, Bq/Hz, HU/SUV/Z_EFF) and substance-parameterized Iu<Substance> operate safely within each semantic kind.
+// out: gy=2 Gy
+// out: sv=1.5 mSv
+// out: bq=10 MBq
+// out: hz=60 Hz
+// out: hu=40 HU
+// out: suv=4.5 SUV
+// out: zeff=7.4 Z_EFF
+// out: insulin_iu=15
+// out: heparin_iu=5000
+module cl14.accept;
+
+import salus.clinical.units;
+
+fn main() {
+    let gy: f64[Gy] = 1.25[Gy] + 0.75[Gy];
+    let sv: f64[mSv] = 1.0[mSv] + 0.5[mSv];
+    let bq: f64[MBq] = 4.0[MBq] + 6.0[MBq];
+    let hz: f64[Hz] = 50.0[Hz] + 10.0[Hz];
+    let hu: f64[HU] = 25.0[HU] + 15.0[HU];
+    let suv: f64[SUV] = 2.0[SUV] + 2.5[SUV];
+    let zeff: f64[Z_EFF] = 7.4[Z_EFF];
+    io::println(f"gy={gy}");
+    io::println(f"sv={sv}");
+    io::println(f"bq={bq}");
+    io::println(f"hz={hz}");
+    io::println(f"hu={hu}");
+    io::println(f"suv={suv}");
+    io::println(f"zeff={zeff}");
+    if let Ok(a) = units::insulin_iu(10.0) {
+        if let Ok(b) = units::insulin_iu(5.0) {
+            if let Ok(total) = a.checked_add(&b) {
+                io::println(f"insulin_iu={total.amount()}");
+            }
+        }
+    }
+    if let Ok(h) = units::heparin_iu(5000.0) {
+        io::println(f"heparin_iu={h.amount()}");
+    }
+}

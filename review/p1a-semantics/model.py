@@ -51,10 +51,12 @@ def pure(expression, functions, active=frozenset()):
 
 
 class Model:
-    def __init__(self, phase, functions, *, recording):
+    def __init__(self, phase, functions, *, recording, precise=False):
         self.phase = phase
         self.functions = functions
         self.recording = recording
+        self.precise = precise
+        self.tainted = set()
         self.frames = []
         self.loans = []
         self.events = []
@@ -122,7 +124,10 @@ class Model:
         if isinstance(value, Loan):
             self.loans.remove(value)
         elif isinstance(value, Owner):
-            self.event(f"drop:{value.label}")
+            if value.kind == "secret":
+                self.event(f"zeroize:{value.label}")
+            if value.kind != "plain_str":
+                self.event(f"drop:{value.label}")
             for loan in reversed(value.held):
                 self.release(loan)
         elif isinstance(value, Future):
@@ -147,7 +152,7 @@ class Model:
         return captures
 
     def task(self, kind, items, body, end):
-        if kind not in ("local", "parallel") or end not in ("join", "drop", "leak"):
+        if kind not in ("local", "parallel") or end not in ("join", "drop", "leak", "timeout"):
             raise ValueError("unknown model task or ending")
         if kind == "parallel" and any(
             mode != "move" or self.live(name).kind == "ui_cell" for mode, name in items
@@ -168,10 +173,13 @@ class Model:
                 self.bind(name, value)
             try:
                 self.walk(body)
-                self.event(f"task:{end}")
+                if end != "timeout":
+                    self.event(f"task:{end}")
             except Panic:
                 # 자식의 언와인드는 부모의 스코프를 끝내지 않는다.
                 pass
+        if end == "timeout":
+            self.event("task:timeout")
 
     def walk(self, term):
         for operation, *args in term:
@@ -188,6 +196,56 @@ class Model:
                        for loan in self.loans):
                     raise Rejected("E_BORROW")
                 self.event(f"use:{name}")
+            elif operation == "mutate":
+                name, = args
+                value = self.live(name)
+                if not isinstance(value, Owner) or any(loan.owner is value for loan in self.loans):
+                    raise Rejected("E_BORROW")
+                self.event(f"mutate:{name}")
+            elif operation == "secret_sink":
+                name, = args
+                value = self.live(name)
+                if not isinstance(value, Owner) or value.kind != "secret":
+                    raise ValueError(f"secret_sink expects secret owner at {name}")
+                raise Rejected("E_PHI")
+            elif operation == "phi_reveal":
+                target, audit_tag = args
+                self.bind(target, Owner(target, "plain_str"))
+                self.event(audit_tag)
+                if self.precise:
+                    self.tainted.add(target)
+            elif operation == "derive_str":
+                target, source = args
+                self.live(source)
+                self.bind(target, Owner(target, "plain_str"))
+                if self.precise and source in self.tainted:
+                    self.tainted.add(target)
+            elif operation == "plaintext_sink":
+                source, = args
+                self.live(source)
+                self.event(f"sink:{source}")
+                if self.precise and source in self.tainted:
+                    self.event("warn:W_PHI_PRECISE")
+            elif operation == "div":
+                operands, = args
+                (left_label, left_val), (right_label, right_val) = operands
+                self.event(f"arg:{left_label}")
+                self.event(f"arg:{right_label}")
+                if right_val == 0:
+                    if self.recording:
+                        self.event("panic:notify")
+                        raise Panic()
+                else:
+                    self.event(f"quot:{left_val // right_val}")
+            elif operation == "checked_div":
+                operands, = args
+                (left_label, left_val), (right_label, right_val) = operands
+                self.event(f"arg:{left_label}")
+                self.event(f"arg:{right_label}")
+                if right_val == 0:
+                    self.event("checked:none")
+                else:
+                    self.event(f"checked:some:{left_val // right_val}")
             elif operation == "borrow":
                 reference, owner, mode = args
                 self.bind(reference, self.loan(owner, mode))
@@ -249,17 +307,17 @@ class Model:
                 raise ValueError(f"unknown model operation {operation}")
 
 
-def analyze(term, *, phase=1, functions=None):
+def analyze(term, *, phase=1, functions=None, precise=False):
     """정적 진단 또는 모형에서 관찰할 이벤트. 진단이 나면 평가하지 않는다."""
     if phase not in (1, 2):
         raise ValueError(f"unknown borrow-checking phase {phase}")
-    checker = Model(phase, functions or {}, recording=False)
+    checker = Model(phase, functions or {}, recording=False, precise=precise)
     try:
         with checker.scope():
             checker.walk(term)
     except Rejected as diagnostic:
         return str(diagnostic), ()
-    evaluator = Model(phase, functions or {}, recording=True)
+    evaluator = Model(phase, functions or {}, recording=True, precise=precise)
     try:
         with evaluator.scope():
             evaluator.walk(term)

@@ -1,0 +1,9 @@
+#![safety_class(B)]
+module main;
+// claim: CL-13
+// rule: 높은 안전 등급(Class B) 모듈은 더 낮은 안전 등급(Class A) 모듈을 가져올 수 없으며 정적 진단(E_PROFILE)으로 거부해야 한다. 등급 계층 import 검사를 생략하는 결함을 가려낸다
+import low; // reject: E_PROFILE
+
+fn main() {
+    io::println(low::raw_reading());
+}

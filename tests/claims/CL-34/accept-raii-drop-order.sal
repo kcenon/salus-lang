@@ -1,0 +1,26 @@
+module cl34_accept_raii_drop_order;
+// claim: CL-34
+// rule: 정상 스코프 종료 시 살아 있는 소유 값의 소멸자는 선언 역순으로 한 번씩 실행되며, 이미 이동된 슬롯에서는 중복 실행되지 않아야 한다. 역순 해제 누락이나 이동 후 이중 해제를 가려낸다
+// release
+// out: moved=2
+// audit: drop-b
+// audit: drop-c
+// audit: drop-a
+
+struct Token {
+    label: str;
+    id: i32;
+    ~Token() { trace::audit(self.label); }
+}
+
+fn consume(t: Token) -> i32 {
+    t.id
+}
+
+fn main() {
+    let a = Token { label: "drop-a", id: 1 };
+    let b = Token { label: "drop-b", id: 2 };
+    let c = Token { label: "drop-c", id: 3 };
+    let moved_id = consume(b);
+    io::println(f"moved={moved_id}");
+}

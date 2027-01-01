@@ -2,8 +2,8 @@
 
 > **Language**: [English](adr-017-execution-engine-consolidation.md) | **한국어**
 
-- **상태**: 채택됨 ([#611](https://github.com/kcenon/salus-lang/issues/611)에서 개정 — 제한적 선택지 B2: AST 인터프리터를 `#590` 완료 기능 집합에서 동결; Phase 4 [#593](https://github.com/kcenon/salus-lang/issues/593) 평가 **판정: 동결 유지(Keep Frozen)**)
-- **일자**: 2026-12-27 (초기 타당성 실사); 2026-12-28 개정 ([#611](https://github.com/kcenon/salus-lang/issues/611)); 2026-12-28 Phase 4 판정 기록 ([#593](https://github.com/kcenon/salus-lang/issues/593))
+- **상태**: 채택됨 ([#611](https://github.com/kcenon/salus-lang/issues/611)에서 개정 — 제한적 선택지 B2: AST 인터프리터를 `#590` 완료 기능 집합에서 동결; Phase 4 [#593](https://github.com/kcenon/salus-lang/issues/593) 평가 **판정: 동결 유지(Keep Frozen)**; 게이트 2 `MirReplSession` 기본 REPL 전환 완료)
+- **일자**: 2026-12-27 (초기 타당성 실사); 2026-12-28 개정 ([#611](https://github.com/kcenon/salus-lang/issues/611)); 2026-12-28 Phase 4 판정 기록 ([#593](https://github.com/kcenon/salus-lang/issues/593)); 2026-12-31 게이트 2 기본 MIR REPL 기록
 - **기준 리비전**: 초기 실사 `develop @ cc6e047f`; 개정 기준 `develop @ 8bfbbea4`; Phase 4 `#593` 평가 기준 `develop @ d8cfa678` (`#611`, `#608`, `#591`, `#592` 반영 후)
 - **추적 이슈**: [#585](https://github.com/kcenon/salus-lang/issues/585), [#590](https://github.com/kcenon/salus-lang/issues/590), [#591](https://github.com/kcenon/salus-lang/issues/591), [#592](https://github.com/kcenon/salus-lang/issues/592), [#593](https://github.com/kcenon/salus-lang/issues/593), [#606](https://github.com/kcenon/salus-lang/issues/606), [#607](https://github.com/kcenon/salus-lang/issues/607), [#609](https://github.com/kcenon/salus-lang/issues/609), [#610](https://github.com/kcenon/salus-lang/issues/610), [#611](https://github.com/kcenon/salus-lang/issues/611)
 - **번호 부여 참고**: 초기 계획 노트에서는 ADR-016으로 지칭되었으나, ADR-016은 이미 2026-12-21 스택리스 코루틴 런타임 표준화([#524](https://github.com/kcenon/salus-lang/issues/524))에 할당되었으므로 본 결정 기록에는 **ADR-017**을 부여합니다.
@@ -18,11 +18,11 @@ Phase 2B(`#590`: `i32` 기본 로컬 정수 추론, 통합 `&T`/`&mut T`, `fn` �
 
 | 구성 요소 | 경로 | `cc6e047f` LOC | `8bfbbea4` LOC | `#610` / `#611` 이후 역할 |
 |---|---|---:|---:|---|
-| AST 참조 인터프리터 | `compiler/prototype/typeck/engine_interpreter.cpp` | 4,016 | 4,422 (+406) | 동결된 비교 엔진(`--engine ast`, `--engines=both`, `salus verify`, 기본 `salus repl`, AST 재생) |
+| AST 참조 인터프리터 | `compiler/prototype/typeck/engine_interpreter.cpp` | 4,016 | 4,422 (+406) | 동결된 비교 엔진(`--engine ast`, `salus repl --engine ast`, `--engines=both`, `salus verify`, AST 재생) |
 | AST 인터프리터 헤더 | `compiler/prototype/typeck/engine_interpreter.hpp` | 34 | 34 | `ReplInterpreter` Pimpl 선언 |
 | MIR lowering | `compiler/prototype/mir/mir_lower.cpp` | 3,523 | 3,865 | 검사 완료 AST/Sema 공통 lowering (`salus::mir::lower` 및 `lower_repl_cell`) |
 | MIR 검증기 | `compiler/prototype/mir/mir_verify.cpp` | — | 1,651 | VM·LLVM 실행 전 구조·CFG·슬롯·소유권 전이 검증 (`#606`, `#609`) |
-| MIR VM | `compiler/prototype/mir/mir_vm.cpp` | 3,807 | 4,098 | 기본 `salus run`, 기본 `salus test`, `--trace-mir`, `salus debug`, 핫 리로드, MIR·네이티브 재생 (`#610`) |
+| MIR VM | `compiler/prototype/mir/mir_vm.cpp` | 3,807 | 4,098 | 기본 `salus run`, 기본 `salus test`, 기본 `salus repl`(`mir_repl.cpp`), `--trace-mir`, `salus debug`, 핫 리로드, MIR·네이티브 재생 (`#610`, 게이트 2) |
 | LLVM 백엔드 | `compiler/prototype/codegen/mir_llvm.cpp` | 6,916 | 7,268 | `salus build`, `salus run --engine native`, `emit-llvm`, 네이티브 REPL JIT 헬퍼 |
 
 `#590` 한 단계에서만 핵심 실행 계층 4개 파일(`engine_interpreter.cpp`, `mir_lower.cpp`, `mir_vm.cpp`, `mir_llvm.cpp`)이 **1,391줄** 늘어났고 그중 **406줄**이 `engine_interpreter.cpp`에 추가되었습니다. `#591`(`Box<T>`, 중첩 `Vec<T>`, 원시 포인터, `JsonValue`)과 `#592`(`Secret<T>`, 기본 `Phi<T>`)에서 같은 3중 구현을 반복하는 것은 기본 실행기가 아닌 엔진에 중복 비용을 쌓는 결과를 낳습니다.
@@ -45,7 +45,7 @@ Phase 2B(`#590`: `i32` 기본 로컬 정수 추론, 통합 `&T`/`&mut T`, `fn` �
 | 영역 | 실측 위치 | `engine_interpreter.cpp` 결합 내용 |
 |---|---|---|
 | CLI `salus run` 및 `replay` | `compiler/prototype/cli/main.cpp` | `salus run` 기본값은 `Action::RunMir`(`#610`); 명시적 `--engine ast`는 실행 전 `check_ast_program_supported`를 거쳐 `detail::execute_checked` 호출; `salus replay`는 기존 AST 기록 또는 `--engine ast`에서만 사용 |
-| CLI `salus repl` 및 세션 호스트 | `compiler/prototype/cli/repl.cpp`, `compiler/prototype/typeck/engine.cpp`(`ReplSession::Impl`), `engine_interpreter.cpp`(`ReplInterpreter`) | 기본 대화형·파이프 REPL은 동결 기능 집합을 `ReplInterpreter`로 실행하며, 미지원 신규 기능은 셀 커밋 전 `check_ast_repl_cell_supported`로 거부해 이전 바인딩을 보존; `--engine native`는 `lower_repl_cell` 사용 |
+| CLI `salus repl` 및 세션 호스트 | `compiler/prototype/cli/repl.cpp`, `compiler/prototype/typeck/engine.cpp`(`ReplSession::Impl`), `mir/mir_repl.cpp`(`MirReplInterpreter`), `engine_interpreter.cpp`(`ReplInterpreter`) | 기본 대화형·파이프 REPL(`--engine mir`)은 지속형 `MirReplInterpreter`로 동결 이후 기능까지 실행; 명시적 `salus repl --engine ast`는 동결 기능 집합을 `ReplInterpreter`로 실행하며 미지원 신규 기능은 셀 커밋 전 `check_ast_repl_cell_supported`로 거부해 이전 바인딩을 보존; `--engine native`는 `lower_repl_cell` 사용 |
 | CLI `salus test` 및 `--engines=both` | `compiler/prototype/cli/cli_test.cpp`, `cli_report.cpp` | `salus test` 기본값은 `mir`(`#610`); `--engines=both`와 `salus verify`는 동결 기능 집합에서 `{ast, mir, native}`를 비교하고 `// engines: mir, native` 지시어와 교집합을 취해 `without_ast`를 보고(`#607`) |
 | 기록 드라이버 | `compiler/prototype/cli/cli_recording.cpp` | 명시적 `--engine ast` 요청 시에만 `detail::execute_checked` 호출 |
 | C++ 단위 테스트 | `tests/unit/frontend.cpp` | 동결 기능 집합에서 `salus::execute` / `detail::execute_checked`와 MIR VM 결과를 직접 대조 |
@@ -85,7 +85,7 @@ Phase 2B(`#590`: `i32` 기본 로컬 정수 추론, 통합 `&T`/`&mut T`, `fn` �
 
 1. **`engine_interpreter.cpp` 기능 추가 중단**: `#591`, `#592` 및 이후 새 언어 기능은 `typeck`, `mir_lower`, `mir_vm`, `mir_llvm`에만 구현합니다. `engine_interpreter.cpp`에는 보안·크래시 수정과 동결 게이트 유지보수 외에 새 언어 기능을 넣지 않습니다.
 2. **실행 전 `E_AST` 거부**: 진입 함수에서 도달 가능한 동결 이후 기능은 `--engine ast`(`salus run --engine ast`, `--explore-schedules`, `replay --engine ast`, `salus test --engines=ast`)에서 **프로그램 출력이 나오기 전에** `[E_AST]` 진단으로 정적 거부하고 사용할 엔진(`--engine mir` / 기본 `salus run` 또는 `salus build`)을 안내합니다.
-3. **기본 `salus repl` 커밋 전 거부**: 기본 `salus repl`은 동결 기능 집합을 위해 `ReplInterpreter`를 계속 사용합니다. 미지원 신규 기능 셀은 **셀을 커밋하거나 실행하기 전에** `[E_AST]`로 거부하고 `salus run`(`--engine mir`) 또는 `salus repl --engine native`를 안내하므로, `ReplCellRollback`이 셀 메타데이터를 되돌리고 이전 바인딩(소멸자가 있는 소유 값 포함)이 그대로 유지됩니다.
+3. **지속형 MIR 기본 `salus repl` 및 `--engine ast` 커밋 전 거부**: 기본 `salus repl`(`--engine mir`)은 지속형 MIR VM 세션(`mir/mir_repl.cpp`)에서 실행되어 동결 이전·이후 기능(`#591`, `#592`, `#629`)을 모두 대화형으로 평가하며 RAII 소멸자, 협력 비동기 스케줄링, 보호 마스킹(`<masked>` / `<secret>`)을 유지합니다. 명시적 `salus repl --engine ast`는 동결 기능 집합을 위해 `ReplInterpreter`를 유지하며, 미지원 신규 기능 셀은 **셀을 커밋하거나 실행하기 전에** `[E_AST]`로 거부하고 `salus run`(`--engine mir`), 기본 `salus repl`, 또는 `salus repl --engine native`를 안내하므로 `ReplCellRollback`이 셀 메타데이터를 되돌리고 이전 바인딩(소멸자가 있는 소유 값 포함)이 그대로 유지됩니다.
 4. **2-엔진 테스트 및 손으로 계산한 기대 출력 필수화**: 동결 이후 기능을 검증하는 테스트는 `// engines: mir, native` 지시어를 선언하고, AST 비교가 없는 만큼 **손으로 직접 계산한 기대 출력**(`// expect-stdout:`, `// expect-audit:` 또는 명시적 기대값 단언)을 반드시 포함해야 합니다. `salus test`와 `salus verify`는 케이스별 실행 엔진과 `without_ast` 건수를 사실대로 보고합니다(`#607`).
 5. **동결 기능 집합의 3-엔진 비교 유지**: `--engines=both`, `salus verify`, G2 교차 검증 스위트, `ast_vs_mir_fuzz`는 동결 기능 집합에 속하는 모든 프로그램에서 `ast`·`mir`·`native` 3개 엔진을 계속 비교합니다.
 
@@ -118,11 +118,11 @@ AST 출력을 복사해 만든 골든 파일은 대체 오라클 근거로 인�
 | 1 | 사용자 정의 열거형·`async` 코드·분기/반복문 소유권 이동까지 포함하는 독립 외부 오라클 | **미충족** | `tests/fuzz/differential/mir_vs_llvm_fuzz.cc`와 `tests/fuzz/differential/test_three_engine_fuzz.py`가 단일 템플릿 하네스에 머물러 사용자 정의 열거형·`async`·분기/반복문 이동 합성을 다루지 못함 |
 | 2 | 오라클 제작·조정에 쓰지 않은 분리 평가(held-out) 프로그램 검출 실적 | **미충족** | 조건 1을 만족하는 외부 오라클이 부재하여 분리 평가 검출 실적을 산출할 수 없음 |
 | 3 | 대상 기간·`mir_lower.cpp` 변경량을 포함한 AST 단독 검출 lowering 결함 기록 | **기록 완료** | `8bfbbea4..d8cfa678` 기간 `mir_lower.cpp` 3건(`+669 / -189` LOC)에서 동결 집합 AST 단독 결함 `0`건 기록; 조건 1·2·4 미충족 상태에서는 단독으로 제거 근거가 되지 않음 |
-| 4 | 동작하는 MIR 기반 `salus repl`(`MirReplSession`, 게이트 2) 및 기존 AST `.salrec` 재생 지원 | **미충족** | 기본 `salus repl`이 여전히 동결 집합에서 `ReplInterpreter`와 커밋 전 `E_AST` 롤백을 사용하며 `MirReplSession`(추정 `600–900` LOC)이 구현되지 않음 |
+| 4 | 동작하는 MIR 기반 `salus repl`(`MirReplSession`, 게이트 2) 및 기존 AST `.salrec` 재생 지원 | **충족 (게이트 2 완료)** | 기본 `salus repl`(`--engine mir`)이 지속형 MIR VM 세션(`mir/mir_repl.cpp`)에서 동결 이후 기능(`#591`, `#592`, `#629`)까지 실행하며, `salus repl --engine ast`와 `salus replay --engine ast`는 동결 집합 및 기존 AST 기록 재생을 계속 지원함 |
 
-**Phase 4 (`#593`) 판정 — 동결 유지(Keep Frozen)**: 조건 1·2·4가 미충족이므로(`#593` 기준상 하나라도 빠지면 동결 유지) `compiler/prototype/typeck/engine_interpreter.cpp`(`4,702` LOC)는 제거 일정을 두지 않고 **동결 상태를 유지**합니다.
+**Phase 4 (`#593`) 판정 — 동결 유지(Keep Frozen)**: 게이트 2(`MirReplSession`) 완료로 조건 4가 충족되었으나 조건 1·2가 여전히 **미충족**이므로(`#593` 기준상 하나라도 빠지면 동결 유지) `compiler/prototype/typeck/engine_interpreter.cpp`(`4,702` LOC)는 제거 일정을 두지 않고 **동결 상태를 유지**합니다.
 
-- `CL-62`는 이미 `#610`에서 `salus run`과 `salus test`의 기본 엔진을 MIR VM으로 반영했으며, `--engines=both`, `salus verify`, 기본 `salus repl`은 동결 이전 기능 집합에 대해 동결된 AST 엔진을 계속 사용합니다.
+- `CL-62`는 `salus run`, `salus test`, `salus repl`의 기본 엔진을 MIR VM으로 반영하며(`#610`, 게이트 2), `--engines=both`, `salus verify`, 명시적 `salus repl --engine ast`는 동결 이전 기능 집합에 대해 동결된 AST 엔진을 계속 사용합니다.
 - 동결 코드에 불필요한 기계적 변경을 넣지 않기 위해 `tools/check_boundary.py`(`TCB_SOURCE_LINE_EXEMPTIONS`)에 `compiler/prototype/typeck/engine_interpreter.cpp`의 `#593` `2,500` LOC 모놀리스 상한 예외를 명시적으로 기록합니다.
 
 ## 5. 결과 및 알려진 한계
@@ -134,5 +134,5 @@ AST 출력을 복사해 만든 골든 파일은 대체 오라클 근거로 인�
 
 ### 5.2 알려진 한계
 
-- **기본 REPL의 신규 기능 미지원**: `#591`과 `#592`에서 추가되는 새 기능은 `#591`·`#592` 이후 `MirReplSession`(게이트 2, 예상 600–900 LOC)이 구축되기 전까지 기본 `salus repl`에서 실행할 수 없습니다.
+- **명시적 `--engine ast` REPL의 동결 유지**: `#591`, `#592`, `#629` 등 동결 이후 기능은 기본 `salus repl`(`--engine mir`)에서 대화형으로 실행할 수 있으며, 명시적 `salus repl --engine ast`는 비교용 동결 기능 집합으로 유지되어 커밋 전 `[E_AST]` 롤백으로 거부합니다.
 - **lowering 이전 공유 계층의 공통 모드 한계**: AST 인터프리터는 **MIR lowering(`mir_lower.cpp`)에 대해서만** 독립적입니다. 파싱, 타입 검사, 상수 접기, 단위 환산, 협력 스케줄러는 MIR 경로와 공유하므로 그 공유 계층의 결함은 AST 비교로 드러나지 않습니다.

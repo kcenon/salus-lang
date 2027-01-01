@@ -3179,6 +3179,8 @@ private:
             Value elem = read_slice_element(e, sl, sl.length - 1);
             co_return make_variant(meta.type.structure, 0, {std::move(elem)});
         }
+        case Method::CheckedDiv:
+            fail(e.pos, "E_AST", "unsupported post-freeze method in frozen AST interpreter");
         case Method::CheckedConvert:
         case Method::RoundConvert: {
             const bool round = meta.method == Method::RoundConvert;
@@ -4426,7 +4428,7 @@ struct AstFreezeChecker {
             throw Diagnostic{
                 pos, "E_AST",
                 std::string("the frozen AST REPL does not support ") + std::string(feature) +
-                    "; run with `salus run` (`--engine mir`) or `salus repl --engine native`"};
+                    "; run with default `salus repl` (`--engine mir`), `salus run`, or `salus repl --engine native`"};
         }
         throw Diagnostic{
             pos, "E_AST",
@@ -4572,6 +4574,9 @@ struct AstFreezeChecker {
     }
 
     void check_expr(const Expr& e) {
+        if (e.kind == Expr::Kind::CodeLiteral && e.text == "include_data") {
+            reject(e.pos, "manifest-pinned compile-time data macro (`include_data!`, `CL-40`)");
+        }
         if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
             const detail::ExprInfo& info = it->second;
             if (info.builtin == detail::Builtin::BoxNew || info.method == detail::Method::BoxClone) {
@@ -4605,6 +4610,20 @@ struct AstFreezeChecker {
             }
             if (info.method == detail::Method::CodeAsStr) {
                 reject(e.pos, "terminology `Code::as_str()`");
+            }
+            if (info.method == detail::Method::CheckedDiv) {
+                reject(e.pos, "numeric `.checked_div()` (`03 3.3`)");
+            }
+            if (info.method == detail::Method::Spawn && e.args.size() >= 2) {
+                if (const auto cit = analysis.exprs.find(&e.args[1]);
+                    cit != analysis.exprs.end() && cit->second.callee != nullptr) {
+                    const auto& sig = analysis.signatures.at(cit->second.callee);
+                    for (const auto& pt : sig.params) {
+                        if (pt.is_borrowed_value() || pt.is_str_ref()) {
+                            reject(e.pos, "scoped child-task outer shared borrows (`CL-15`)");
+                        }
+                    }
+                }
             }
             check_type(info.type, e.pos);
             enqueue_fn(info.callee);

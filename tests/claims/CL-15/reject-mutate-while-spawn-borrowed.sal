@@ -1,0 +1,19 @@
+// claim: CL-15
+// rule: An outer binding borrowed by a child task in task::scope cannot be mutated or moved until task::scope joins (E_BORROW).
+module cl15.reject_mutate_while_borrowed;
+
+struct Config {
+    port: i32;
+}
+
+async fn read_port(cfg: &Config) {
+    io::println(f"{cfg.port}");
+}
+
+async fn main() {
+    var cfg = Config { port: 104 };
+    task::scope(async |s| {
+        s.spawn(read_port(&cfg));
+        cfg = Config { port: 11112 }; // reject: E_BORROW
+    }).await;
+}

@@ -1,0 +1,9 @@
+module cl37_reject_lossy_int_unit_as;
+// claim: CL-37
+// rule: 정수 단위에서 나머지를 잃을 수 있는 큰 단위로의 단순 as 환산은 E_UNIT으로 거부해야 한다. 정수 단위 축소 환산의 조용한 절삭을 허용하는 결함을 가려낸다
+
+fn main() {
+    let d: i32[ms] = 1500[ms];
+    let secs: i32[s] = d as i32[s]; // reject: E_UNIT
+    io::println(secs);
+}

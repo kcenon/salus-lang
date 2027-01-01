@@ -1,0 +1,25 @@
+module p0_correction_task_lock;
+import salus.clinical.hazard_models;
+
+fn main() {
+    var st = hazard_models::correction_state_new("study-22", "ORD-22", 30);
+    let n1 = hazard_models::initiate_reflection(&mut st, "DEC-1", "PAT-A", "MAY_HAVE_APPLIED").unwrap_or(0);
+    let n2 = hazard_models::initiate_reflection(&mut st, "DEC-2", "PAT-B", "INITIATED").unwrap_or(0);
+    assert(n1 == 1 && n2 == 2);
+    assert(st.reflections[0].decision_id == "DEC-1" && st.reflections[0].status == "MAY_HAVE_APPLIED");
+
+    hazard_models::open_correction_task(&mut st, "TASK-22", "DEC-CORR");
+    let blocked_other = hazard_models::initiate_reflection(&mut st, "DEC-OTHER", "PAT-C", "INITIATED").is_err();
+    assert(blocked_other);
+    let n3 = hazard_models::initiate_reflection(&mut st, "DEC-CORR", "PAT-A", "CORRECTION_APPLIED").unwrap_or(0);
+    assert(n3 == 3);
+    let purge_open = hazard_models::try_purge_reflections(&mut st, 999).is_err();
+    let exp_open = hazard_models::try_expire_order(&mut st, 999, 14).is_err();
+    assert(purge_open);
+    assert(exp_open);
+
+    hazard_models::close_correction_task(&mut st);
+    let expired = hazard_models::try_expire_order(&mut st, 20, 14).unwrap_or(false);
+    let purged = hazard_models::try_purge_reflections(&mut st, 40).unwrap_or(0);
+    assert(expired && purged == 3);
+}

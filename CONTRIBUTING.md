@@ -68,7 +68,7 @@ The Linux job checks the latest owner-issued `salus/macos-isolated` result again
 
 The AST reference interpreter (`compiler/prototype/typeck/engine_interpreter.cpp`) is **frozen** at its bounded comparison feature set with no scheduled removal:
 
-- **Two-engine implementation rule**: Implement new language features only in `typeck`, `mir_lower`, `mir_vm`, and `mir_llvm`. Do not extend `engine_interpreter.cpp` with new language semantics; instead register post-freeze constructs in the pre-execution `E_AST` gate (`check_ast_program_supported` / `check_ast_repl_cell_supported`) so `--engine ast` rejects them before any program output and default `salus repl` rejects them before committing the cell.
+- **Two-engine implementation rule**: Implement new language features only in `typeck`, `mir_lower`, `mir_vm`, and `mir_llvm`. Do not extend `engine_interpreter.cpp` with new language semantics; instead register post-freeze constructs in the pre-execution `E_AST` gate (`check_ast_program_supported` / `check_ast_repl_cell_supported`) so `--engine ast` rejects them before any program output and `salus repl --engine ast` rejects them before committing the cell.
 - **Expected-output requirement**: Tests for post-freeze features must declare `// engines: mir, native` and **must include hand-derived expected output** (`// expect-stdout:`, `// expect-audit:`, or explicit hand-computed value assertions) because they are no longer cross-checked against the AST interpreter.
 - **Three-engine comparison on the frozen subset**: Keep `--engines=both` and `salus verify` passing across all three engines (`ast`, `mir`, `native`) for existing frozen-subset features.
 - **Lowering defect ledger**: Whenever AST-vs-MIR comparison catches a `mir_lower.cpp` defect that passed `typeck`, `mir::verify`, and MIR-vs-native comparison, record it in [ADR-017 §4.3](docs/adr/adr-017-execution-engine-consolidation.md#43-ast-only-lowering-defect-ledger-evidence-for-593) as evidence for `#593`.
@@ -95,8 +95,7 @@ python3 -IB tools/audit_action_pins.py --check-sha
 
 ## References
 
-- [AGENTS.md](AGENTS.md) -- Authoritative project and merge rules
-- [CLAUDE.md](CLAUDE.md) -- Repository overview and constraints
+- [AGENTS.md](AGENTS.md) -- Authoritative project rules, repository overview, and merge policy
 - [README.md](README.md) -- Project introduction and architecture tour
 - [docs/08-roadmap.md](docs/08-roadmap.md) -- Track L/M phases and gate criteria
 - [SECURITY.md](SECURITY.md) -- Security support policy and Coordinated Vulnerability Disclosure

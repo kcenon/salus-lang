@@ -1,0 +1,12 @@
+module cl11_reject_vec3_frame_mix;
+// claim: CL-11
+// rule: Mixing Vec3<Lps> and Vec3<Ras> vectors or DicomOrientation<Lps> and DicomOrientation<Ras> fails to compile without explicit coordinate-frame conversion.
+
+import med.geometry.{Lps, Ras};
+import salus.clinical.volume;
+
+fn main() {
+    let v_lps = volume::Vec3::<Lps> { x: 1.0, y: 0.0, z: 0.0 };
+    let v_ras = volume::Vec3::<Ras> { x: -1.0, y: 0.0, z: 0.0 };
+    let _bad = v_lps.dot(&v_ras); // reject: E_TYPE
+}

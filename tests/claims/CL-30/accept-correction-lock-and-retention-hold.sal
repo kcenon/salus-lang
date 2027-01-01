@@ -1,0 +1,39 @@
+#![safety_class(B)]
+module cl30_accept_correction_lock_and_retention_hold;
+// claim: CL-30
+// rule: An open correction task blocks competing initiations, preserves additive reflection records, prevents reflection purge and order expiry while open, and allows purge once closed.
+// out: init_len=1
+// out: stale_blocked=E_CORRECTION_LOCKED
+// out: corr_len=2
+// out: purge_blocked=E_OPEN_TASK_NO_PURGE
+// out: expire_blocked=E_WAITING_JOB_NO_EXPIRE
+// out: purged_after_close=2
+
+import salus.clinical.hazard_models;
+
+fn main() {
+    var st = hazard_models::correction_state_new("1.2.30", "ORD-30", 365);
+    let n1 = hazard_models::initiate_reflection(&mut st, "DEC-INIT", "PAT-A", "possible").unwrap_or(0);
+    io::println(f"init_len={n1}");
+
+    hazard_models::open_correction_task(&mut st, "TASK-1", "DEC-CORR");
+    match hazard_models::initiate_reflection(&mut st, "DEC-OLD", "PAT-A", "stale") {
+        Ok(_) => io::println("stale_blocked=UNEXPECTED_OK"),
+        Err(e) => io::println(f"stale_blocked={e.code}"),
+    }
+    let n2 = hazard_models::initiate_reflection(&mut st, "DEC-CORR", "PAT-B", "correction").unwrap_or(0);
+    io::println(f"corr_len={n2}");
+
+    match hazard_models::try_purge_reflections(&mut st, 400) {
+        Ok(_) => io::println("purge_blocked=UNEXPECTED_OK"),
+        Err(e) => io::println(f"purge_blocked={e.code}"),
+    }
+    match hazard_models::try_expire_order(&mut st, 400, 30) {
+        Ok(_) => io::println("expire_blocked=UNEXPECTED_OK"),
+        Err(e) => io::println(f"expire_blocked={e.code}"),
+    }
+
+    hazard_models::close_correction_task(&mut st);
+    let purged = hazard_models::try_purge_reflections(&mut st, 400).unwrap_or(-1);
+    io::println(f"purged_after_close={purged}");
+}

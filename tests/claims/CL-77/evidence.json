@@ -1,0 +1,17 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-77",
+  "status": "tested",
+  "scope": "salus-dicom-classic-ct-hu: salus.dicom::classic_ct_hu_from_meta and DicomDataset::extract_classic_ct_hu match all 42 independent M1 classic CT HU oracle cells across MIR and Native plus Part 10 .dcm extraction with atomic rejection on invalid/outside-scope conditions; Enhanced CT, Modality LUT Sequence, and rendering remain out of scope",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "linux-x86-64-g3b.yml"
+  ],
+  "verification_tests": [
+    "tests/m1/test_hu_two_paths.py",
+    "tests/prototype/test_rt_pacs_bridge_abi.py",
+    "tests/claims/CL-77"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

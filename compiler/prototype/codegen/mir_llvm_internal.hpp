@@ -249,7 +249,9 @@ private:
     bool is_unboxed_borrowed_slot(Index s) const;
     std::string val_llvm_type(Type t) const;
     std::string slot_llvm_type(Index s) const;
+public:
     static bool has_owner_param(const Function& fn, Index p);
+private:
     bool is_unboxed_param_borrowed(const Function& fn, Index p) const;
     bool is_unboxed_indirect(Type t) const;
     bool is_unboxed_indirect_param(const Function& fn, Index p) const;

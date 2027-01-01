@@ -50,11 +50,11 @@ Salus embeds clinical domain invariants directly into the type system and pairs 
 1. **Dimensional & Clinical Types (Layer 1 — Zero Runtime Cost)**:
    - **UCUM Units** (`f64[mg]`, `f64[mL/h]`): Incompatible dimensions or implicit scale coercion (`mg` ↔ `g`) fail with `E_UNIT`; hazardous `cc` notation is rejected (`CL-03`, `CL-17`).
    - **Coordinate Frames** (`Point3<Lps>` vs. `Point3<Ras>`): Mixing DICOM LPS and NIfTI/3D RAS frames triggers `E_SPACE`; conversion requires explicit `Affine::<Ras, Lps>` transforms (`CL-11`).
-   - **PHI Isolation (`Phi<T>`)**: Plaintext logging or network sinks trigger `E_PHI`; pure transformations (`Phi::map`) preserve protection, while explicit `reveal(reason)` requires a non-empty reason and emits mandatory audit entries (`CL-04`, `CL-10`, see prototype ceiling in [safety-manual.md](safety-manual.md)). (Design-only `Secret<T>` zero-on-drop is tracked in `CL-43` and is not yet implemented.)
+   - **PHI Isolation (`Phi<T>`) & Pinned Secrets (`Secret<T>`)**: Plaintext logging or network sinks trigger `E_PHI`; pure transformations (`Phi::map`) preserve protection, while explicit `reveal(reason)` requires a non-empty reason and emits mandatory audit entries (`CL-04`, `CL-10`, see prototype ceiling in [safety-manual.md](safety-manual.md)). Heap-pinned move-only `Secret<T>` zero-on-drop and constant-time comparison are `Tested` (scope stated, `CL-43`).
    - **Nominal Ranges & Terminologies**: `HeartRate`, `loinc!`, `snomed!`, and `kcd!` enforce value domains and distinct code-system types at compile time (`CL-12`).
 2. **Ownership, NLL Borrowing & Deterministic Unwind (Layers 1–4)**:
    - Single ownership with non-lexical lifetimes (`&T` / `&mut T`) and disjoint struct field borrows prevent aliasing bugs and data races (`CL-05`, `CL-07`).
-   - On normal scope exit or catchable task panic, destructors (`~T()`) execute in reverse order after notifying supervisors first (`CL-34`, `CL-76`; `Secret<T>` buffer zeroization remains `Design only`).
+   - On normal scope exit or catchable task panic, destructors (`~T()`) execute in reverse order after notifying supervisors first (`CL-34`, `CL-76`; `Secret<T>` `-O3` drop/unwind zeroization is `Tested` with scope limits in `CL-43`).
 
 ![PHI Information Flow & Ownership Destruction Lifecycle](images/diagrams/phi-ownership-flow.svg)
 

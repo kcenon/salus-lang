@@ -1,0 +1,18 @@
+#![safety_class(B)]
+module cl53_reject_non_exhaustive_write_outcome;
+// claim: CL-53
+// rule: Matching fhir::WriteOutcome without handling the Uncertain branch fails statically with E_MATCH so unknown application outcomes cannot be omitted.
+
+import salus.fhir;
+
+fn label(o: fhir::WriteOutcome) -> str {
+    match o { // reject: E_MATCH
+        fhir::WriteOutcome::Committed(_) => "ok",
+        fhir::WriteOutcome::Rejected(_) => "fail",
+    }
+}
+
+fn main() {
+    let out = fhir::classify_http_write_attempt(true, 503, true, "unavailable");
+    io::println(label(out));
+}

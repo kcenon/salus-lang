@@ -59,7 +59,7 @@ def live_link_enabled(archive_name):
 
 
 def _deps_build_cmd(adapter_name):
-    cmd = [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", adapter_name]
+    cmd = [sys.executable, "-B", str(DEPS_TOOL), "--build", "--cached", "--adapter", adapter_name]
     if SANITIZERS_ENABLED:
         cmd.extend(["--sanitizers", "--build-dir", str(KCENON_BUILD_DIR)])
     return cmd
@@ -2379,6 +2379,31 @@ int main(int argc, char** argv) {
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_kcenon_pacs_v2_client_v41_v46_linked(self):
+        if not live_link_enabled("libsalus_rt_kcenon_net.a"):
+            self.skipTest("kcenon network static library not built (run tools/kcenon_deps.py --fetch --build --adapter network)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        subprocess.run(_deps_build_cmd("network"), capture_output=True, text=True, check=True)
+
+        env = dict(os.environ)
+        env["SALUS_TEST_BACKEND"] = "kcenon"
+        env["SALUS_KCENON_PREFIX"] = str(KCENON_BUILD_DIR)
+        if SANITIZERS_ENABLED:
+            env["SALUS_TEST_SANITIZERS"] = "1"
+        res = subprocess.run(
+            [sys.executable, "-IB", str(ROOT / "tests/prototype/test_pacs_v2_client.py"), str(BINARY), "-v"],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        self.assertEqual(res.returncode, 0, f"linked V41-V46 test_pacs_v2_client failed:\n{res.stdout}\n{res.stderr}")
+        self.assertIn("Ran 5 tests", res.stderr + res.stdout)
+        self.assertIn("OK", res.stderr + res.stdout)
 
     def test_kcenon_pacs_dicom_and_bridge_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_pacs.a"):

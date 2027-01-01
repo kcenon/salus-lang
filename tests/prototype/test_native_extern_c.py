@@ -558,6 +558,162 @@ fn main() {
             run_fma = subprocess.run([str(fma_exe)], capture_output=True, text=True, check=False)
             self.assertEqual((run_fma.returncode, run_fma.stdout, run_fma.stderr), (0, "true\n", ""))
 
+    def test_cl69_ir_no_fast_math_nan_canonicalization_and_ano007_release(self) -> None:
+        salus = self._salus_bin()
+        c_src = r"""
+#include <fenv.h>
+#include <stdint.h>
+#include <string.h>
+
+double c_nan_from_bits(uint64_t bits) {
+    double out = 0.0;
+    memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+int32_t c_alter_round_and_ftz(void) {
+    fesetround(FE_TOWARDZERO);
+#if defined(__aarch64__)
+    uint64_t fpcr = 0;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    fpcr |= (1ULL << 24);
+    __asm__ __volatile__("msr fpcr, %0" :: "r"(fpcr));
+#elif defined(__x86_64__)
+    unsigned int mxcsr = __builtin_ia32_stmxcsr();
+    mxcsr |= (1U << 15) | (1U << 6);
+    __builtin_ia32_ldmxcsr(mxcsr);
+#endif
+    return 1;
+}
+"""
+        sal_nan_and_fp = """module cl69_nan_and_fp;
+extern "C" {
+    fn c_alter_round_and_ftz() -> i32;
+}
+fn main() {
+    let a = 1.0 + 1.0 / 134217728.0;
+    let b = 1.0 - 1.0 / 134217728.0;
+    let diff = a * b - 1.0;
+    let n_pos = f64::NAN;
+    let n_neg = -f64::NAN;
+    let n_min = f64::NAN.min(1.0);
+    let n_max = (-f64::NAN).max(-1.0);
+    io::println(f"diff={diff == 0.0}");
+    io::println(f"ser={n_pos}|{n_neg}|{n_min}|{n_max}");
+    io::println(f"ieee={n_pos == n_pos}|{n_pos != n_neg}|{n_neg.is_nan()}");
+    let _ = #[safety("alter fp env")] unsafe { c_alter_round_and_ftz() };
+    let after_restore = 1.0 + 3.0 / 18014398509481984.0;
+    io::println(f"restored={after_restore > 1.0}");
+}
+"""
+        sal_ffi_nan_reject = """module cl69_ffi_nan_reject;
+extern "C" {
+    fn c_nan_from_bits(bits: u64) -> f64;
+}
+fn main() {
+    let x = #[safety("nonfinite return")] unsafe { c_nan_from_bits(18444492273895866434) };
+    io::println(x);
+}
+"""
+        sal_ir = """module cl69_ir_check;
+export fn fma_sensitive(a: f64, b: f64, c: f64) -> f64 {
+    a * b + c
+}
+fn main() {
+    let a = 1.0 + 1.0 / 134217728.0;
+    let b = 1.0 - 1.0 / 134217728.0;
+    io::println(fma_sensitive(a, b, -1.0) == 0.0);
+    let neg_nan = -f64::NAN;
+    io::println(f"{f64::NAN}|{neg_nan}|{neg_nan == neg_nan}");
+}
+"""
+        sal_ano007_div = """module ano007_div;
+fn div_f(a: f64, b: f64) -> f64 { a / b }
+fn main() {
+    io::println(div_f(1.0, -0.0));
+}
+"""
+        sal_ano007_ovf = """module ano007_ovf;
+fn mul_f(a: f64, b: f64) -> f64 { a * b }
+fn main() {
+    io::println(mul_f(1.0e308, 10.0));
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            # 1. Verify emitted LLVM IR disables fast-math and FMA contraction.
+            ir_src = tmp / "ir.sal"
+            ir_src.write_text(sal_ir, encoding="utf-8")
+            ir_emit = subprocess.run([str(salus), "emit-llvm", str(ir_src)], cwd=ROOT, capture_output=True, text=True, check=False)
+            self.assertEqual(ir_emit.returncode, 0, ir_emit.stderr)
+            for forbidden in ("fmul fast", "fadd fast", "fsub fast", "fmul contract", "fadd contract", "fmul reassoc", "@llvm.fmuladd"):
+                self.assertNotIn(forbidden, ir_emit.stdout)
+            mir_ir = subprocess.run([str(salus), "run", "--engine", "mir", str(ir_src)], cwd=ROOT, capture_output=True, text=True, check=False)
+            self.assertEqual((mir_ir.returncode, mir_ir.stdout, mir_ir.stderr), (0, "true\nnan|nan|false\n", ""))
+            for label, extra in (("debug", []), ("release", ["--release"])):
+                exe = tmp / f"ir_{label}"
+                b = subprocess.run([str(salus), "build", *extra, "-o", str(exe), str(ir_src)], cwd=ROOT, capture_output=True, text=True, check=False)
+                self.assertEqual(b.returncode, 0, b.stderr)
+                r = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, mir_ir.stdout, ""), label)
+
+            # 2. Verify multi-payload/signed NaN canonicalization and FFI rounding/FTZ restoration in Debug & Release.
+            sf = tmp / "nan_fp.sal"
+            sf.write_text(sal_nan_and_fp, encoding="utf-8")
+            obj = self._compile_c(tmp, c_src, sanitize=False)
+            for label, extra in (("debug", []), ("release", ["--release"])):
+                exe = tmp / f"nan_fp_{label}"
+                b = subprocess.run(
+                    [str(salus), "build", *extra, "-o", str(exe), "--link-arg", str(obj), str(sf)],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(b.returncode, 0, b.stderr)
+                r = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(
+                    r.stdout,
+                    "diff=true\nser=nan|nan|nan|nan\nieee=false|true|true\nrestored=true\n",
+                    label,
+                )
+                self.assertIn("[W_FP_ENV]", r.stderr, label)
+                self.assertIn("c_alter_round_and_ftz", r.stderr, label)
+
+            # Verify FFI non-finite NaN return is blocked fail-closed at boundary.
+            sf_nan = tmp / "ffi_nan.sal"
+            sf_nan.write_text(sal_ffi_nan_reject, encoding="utf-8")
+            exe_nan = tmp / "ffi_nan_bin"
+            bn = subprocess.run(
+                [str(salus), "build", "--release", "-o", str(exe_nan), "--link-arg", str(obj), str(sf_nan)],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(bn.returncode, 0, bn.stderr)
+            rn = subprocess.run([str(exe_nan)], capture_output=True, text=True, check=False)
+            self.assertEqual(rn.returncode, 1)
+            self.assertIn("[E_RUNTIME]", rn.stderr)
+
+            # 3. Verify ANO-007 float div-by-zero (-0.0) and non-finite arithmetic overflow across MIR, Debug, and --release (-O3).
+            for name, src_text, expect_msg in (
+                ("div_zero", sal_ano007_div, "division by zero"),
+                ("ovf", sal_ano007_ovf, "numeric overflow"),
+            ):
+                p = tmp / f"{name}.sal"
+                p.write_text(src_text, encoding="utf-8")
+                mir_r = subprocess.run([str(salus), "run", "--engine", "mir", str(p)], cwd=ROOT, capture_output=True, text=True, check=False)
+                self.assertEqual(mir_r.returncode, 1, mir_r.stderr)
+                self.assertIn("[E_RUNTIME]", mir_r.stderr)
+                self.assertIn(expect_msg, mir_r.stderr)
+                for label, extra in (("debug", []), ("release", ["--release"])):
+                    exe = tmp / f"{name}_{label}"
+                    b = subprocess.run([str(salus), "build", *extra, "-o", str(exe), str(p)], cwd=ROOT, capture_output=True, text=True, check=False)
+                    self.assertEqual(b.returncode, 0, b.stderr)
+                    nr = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+                    self.assertEqual(nr.returncode, 1, (name, label, nr.stderr))
+                    self.assertIn("[E_RUNTIME]", nr.stderr, (name, label))
+                    self.assertIn(expect_msg, nr.stderr, (name, label))
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

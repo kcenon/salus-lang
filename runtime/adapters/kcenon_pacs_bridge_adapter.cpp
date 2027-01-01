@@ -65,10 +65,15 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -1653,6 +1658,7 @@ struct DimseServerSlot {
     std::string store_dir;
     bool has_store = false;
     bool tls_enabled = false;
+    bool require_ae_cert_match = false;
     int listen_fd = -1;
     int wake_pipe[2]{-1, -1};
     int32_t port = 0;
@@ -1867,6 +1873,60 @@ bool validate_raw_assoc_rq(std::span<const uint8_t> raw_pdu) noexcept {
     return pos == raw_pdu.size() && app_ctx_count == 1u;
 }
 
+#ifdef PACS_WITH_TLS
+bool peer_cert_matches_ae(SSL* ssl, std::string_view calling_ae) noexcept {
+    if (!ssl || calling_ae.empty()) return false;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    X509* cert = SSL_get1_peer_certificate(ssl);
+#else
+    X509* cert = SSL_get_peer_certificate(ssl);
+#endif
+    if (!cert) return false;
+    bool matched = false;
+    if (GENERAL_NAMES* sans = static_cast<GENERAL_NAMES*>(
+            X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr))) {
+        const int n = sk_GENERAL_NAME_num(sans);
+        for (int i = 0; i < n && !matched; ++i) {
+            const GENERAL_NAME* gn = sk_GENERAL_NAME_value(sans, i);
+            if (!gn) continue;
+            const ASN1_STRING* astr = nullptr;
+            if (gn->type == GEN_DNS) astr = gn->d.dNSName;
+            else if (gn->type == GEN_URI) astr = gn->d.uniformResourceIdentifier;
+            if (astr) {
+                const unsigned char* data = ASN1_STRING_get0_data(astr);
+                const int len = ASN1_STRING_length(astr);
+                if (data && len == static_cast<int>(calling_ae.size()) &&
+                    std::memchr(data, 0, static_cast<std::size_t>(len)) == nullptr &&
+                    std::memcmp(data, calling_ae.data(), calling_ae.size()) == 0) {
+                    matched = true;
+                }
+            }
+        }
+        GENERAL_NAMES_free(sans);
+    }
+    if (!matched) {
+        if (const X509_NAME* subj = X509_get_subject_name(cert)) {
+            int pos = -1;
+            while (!matched && (pos = X509_NAME_get_index_by_NID(subj, NID_commonName, pos)) >= 0) {
+                const X509_NAME_ENTRY* entry = X509_NAME_get_entry(subj, pos);
+                const ASN1_STRING* astr = entry ? X509_NAME_ENTRY_get_data(entry) : nullptr;
+                if (astr) {
+                    const unsigned char* data = ASN1_STRING_get0_data(astr);
+                    const int len = ASN1_STRING_length(astr);
+                    if (data && len == static_cast<int>(calling_ae.size()) &&
+                        std::memchr(data, 0, static_cast<std::size_t>(len)) == nullptr &&
+                        std::memcmp(data, calling_ae.data(), calling_ae.size()) == 0) {
+                        matched = true;
+                    }
+                }
+            }
+        }
+    }
+    X509_free(cert);
+    return matched;
+}
+#endif
+
 void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd) {
     using namespace kcenon::pacs::network;
     using namespace kcenon::pacs::encoding;
@@ -1937,6 +1997,23 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
         const auto bytes = pdu_encoder::encode_associate_rj(rj);
         (void)scp_write_all(tr, bytes.data(), bytes.size(), assoc_deadline);
         return;
+    }
+
+    if (srv->require_ae_cert_match) {
+#ifdef PACS_WITH_TLS
+        const bool ok_ae = tr.ssl && peer_cert_matches_ae(tr.ssl, rq.calling_ae_title);
+#else
+        const bool ok_ae = false;
+#endif
+        if (!ok_ae) {
+            const associate_rj rj{
+                reject_result::rejected_permanent,
+                static_cast<uint8_t>(reject_source::service_user),
+                static_cast<uint8_t>(reject_reason_user::calling_ae_not_recognized)};
+            const auto bytes = pdu_encoder::encode_associate_rj(rj);
+            (void)scp_write_all(tr, bytes.data(), bytes.size(), assoc_deadline);
+            return;
+        }
     }
 
     struct AcceptedPc {
@@ -2361,7 +2438,8 @@ void scp_accept_loop(std::shared_ptr<DimseServerSlot> srv) {
 }
 
 int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t port, const char* store_dir,
-                         bool use_tls, const char* cert_pem, const char* key_pem, const char* ca_pem) {
+                         bool use_tls, bool require_ae_cert_match,
+                         const char* cert_pem, const char* key_pem, const char* ca_pem) {
     if (g_pacs_server_registry_destroyed.load(std::memory_order_acquire)) {
         return SALUS_PACS_ERR_IO;
     }
@@ -2376,6 +2454,9 @@ int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t po
         if (std::strlen(store_dir) >= 1024u || ::stat(store_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
             return SALUS_PACS_ERR_INVALID;
         }
+    }
+    if (require_ae_cert_match && (!use_tls || !ca_pem || !*ca_pem)) {
+        return SALUS_PACS_ERR_INVALID;
     }
     if (use_tls) {
 #ifndef PACS_WITH_TLS
@@ -2392,6 +2473,7 @@ int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t po
         if (has_store) srv->store_dir = store_dir;
         srv->has_store = has_store;
         srv->tls_enabled = use_tls;
+        srv->require_ae_cert_match = require_ae_cert_match;
 
 #ifdef PACS_WITH_TLS
         if (use_tls) {
@@ -3763,31 +3845,42 @@ int32_t salus_rt_bridge_hl7_orm_hex_to_mwl(const char* hl7_orm_hex, int32_t dst_
 }
 
 int32_t salus_rt_dimse_echo_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port) {
-    return start_scp_common(bind_host, ae_title, port, "", false, nullptr, nullptr, nullptr);
+    return start_scp_common(bind_host, ae_title, port, "", false, false, nullptr, nullptr, nullptr);
 }
 
 int32_t salus_rt_dimse_echo_scp_start(const char* ae_title, int32_t port) {
-    return start_scp_common("127.0.0.1", ae_title, port, "", false, nullptr, nullptr, nullptr);
+    return start_scp_common("127.0.0.1", ae_title, port, "", false, false, nullptr, nullptr, nullptr);
 }
 
 int32_t salus_rt_dimse_store_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port,
                                             const char* store_dir) {
-    return start_scp_common(bind_host, ae_title, port, store_dir, false, nullptr, nullptr, nullptr);
+    return start_scp_common(bind_host, ae_title, port, store_dir, false, false, nullptr, nullptr, nullptr);
 }
 
 int32_t salus_rt_dimse_store_scp_start(const char* ae_title, int32_t port, const char* store_dir) {
-    return start_scp_common("127.0.0.1", ae_title, port, store_dir, false, nullptr, nullptr, nullptr);
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, false, false, nullptr, nullptr, nullptr);
 }
 
 int32_t salus_rt_dimse_store_scp_start_tls_bind(const char* bind_host, const char* ae_title, int32_t port,
                                                 const char* store_dir,
                                                 const char* cert_pem, const char* key_pem, const char* ca_pem) {
-    return start_scp_common(bind_host, ae_title, port, store_dir, true, cert_pem, key_pem, ca_pem);
+    return start_scp_common(bind_host, ae_title, port, store_dir, true, false, cert_pem, key_pem, ca_pem);
 }
 
 int32_t salus_rt_dimse_store_scp_start_tls(const char* ae_title, int32_t port, const char* store_dir,
                                            const char* cert_pem, const char* key_pem, const char* ca_pem) {
-    return start_scp_common("127.0.0.1", ae_title, port, store_dir, true, cert_pem, key_pem, ca_pem);
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, true, false, cert_pem, key_pem, ca_pem);
+}
+
+int32_t salus_rt_dimse_store_scp_start_mtls_ae_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                                    const char* store_dir,
+                                                    const char* cert_pem, const char* key_pem, const char* ca_pem) {
+    return start_scp_common(bind_host, ae_title, port, store_dir, true, true, cert_pem, key_pem, ca_pem);
+}
+
+int32_t salus_rt_dimse_store_scp_start_mtls_ae(const char* ae_title, int32_t port, const char* store_dir,
+                                               const char* cert_pem, const char* key_pem, const char* ca_pem) {
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, true, true, cert_pem, key_pem, ca_pem);
 }
 
 int32_t salus_rt_dimse_scp_port(int32_t server_handle) {
@@ -3849,6 +3942,431 @@ int32_t salus_rt_dimse_c_store_tls(const char* host, int32_t port,
                                    const char* ca_pem, const char* client_cert_pem,
                                    const char* client_key_pem, int32_t timeout_ms) {
     return scu_c_store_impl(host, port, calling_ae, called_ae, dataset_handle, true, ca_pem, client_cert_pem, client_key_pem, timeout_ms);
+}
+
+/* --- CL-75: Process-isolated sandboxed DICOM frame decoder (kcenon::pacs backend) --- */
+
+static int kcenon_write_all_fd(int fd, const void* buf, std::size_t len) noexcept {
+    const auto* p = static_cast<const uint8_t*>(buf);
+    std::size_t sent = 0u;
+    while (sent < len) {
+        const ssize_t w = ::write(fd, p + sent, len - sent);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (w == 0) return -1;
+        sent += static_cast<std::size_t>(w);
+    }
+    return 0;
+}
+
+static int kcenon_read_all_fd(int fd, void* buf, std::size_t len) noexcept {
+    auto* p = static_cast<uint8_t*>(buf);
+    std::size_t got = 0u;
+    while (got < len) {
+        const ssize_t r = ::read(fd, p + got, len - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0) return -1;
+        got += static_cast<std::size_t>(r);
+    }
+    return 0;
+}
+
+static int64_t kcenon_monotonic_ms() noexcept {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+}
+
+static int kcenon_read_timed_fd(int fd, void* buf, std::size_t len, int64_t deadline_ms,
+                                int* out_timed_out) noexcept {
+    auto* p = static_cast<uint8_t*>(buf);
+    std::size_t got = 0u;
+    *out_timed_out = 0;
+    while (got < len) {
+        const int64_t rem = deadline_ms - kcenon_monotonic_ms();
+        if (rem <= 0) {
+            *out_timed_out = 1;
+            return -1;
+        }
+        struct pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        const int pr = ::poll(&pfd, 1, static_cast<int>(rem > 30000 ? 30000 : rem));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (pr == 0) {
+            *out_timed_out = 1;
+            return -1;
+        }
+        const ssize_t r = ::read(fd, p + got, len - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0) return -1;
+        got += static_cast<std::size_t>(r);
+    }
+    return 0;
+}
+
+struct KcenonSandboxedFrameReply {
+    int32_t status;
+    int64_t child_pid;
+    uint32_t payload_len;
+};
+
+static void kcenon_sandbox_child_main(int in_fd, int out_fd, int32_t frame_idx, int32_t fault_mode) {
+    if (::dup2(in_fd, STDIN_FILENO) < 0 || ::dup2(out_fd, STDOUT_FILENO) < 0) {
+        ::_exit(126);
+    }
+    long max_fd = ::sysconf(_SC_OPEN_MAX);
+    if (max_fd < 64 || max_fd > 4096) max_fd = 1024;
+    for (int fd = 2; fd < static_cast<int>(max_fd); ++fd) {
+        (void)::close(fd);
+    }
+    (void)std::signal(SIGABRT, SIG_DFL);
+    (void)std::signal(SIGSEGV, SIG_DFL);
+    (void)std::signal(SIGPIPE, SIG_DFL);
+    if (::chdir("/var/empty") != 0 && ::chdir("/") != 0) {
+        ::_exit(126);
+    }
+    struct rlimit rl_zero{0, 0};
+    struct rlimit rl_cpu{2, 2};
+    struct rlimit rl_nofile{2, 2};
+    (void)::setrlimit(RLIMIT_CORE, &rl_zero);
+    (void)::setrlimit(RLIMIT_FSIZE, &rl_zero);
+    (void)::setrlimit(RLIMIT_CPU, &rl_cpu);
+    (void)::setrlimit(RLIMIT_NOFILE, &rl_nofile);
+#if defined(__linux__)
+    (void)::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+#endif
+
+    KcenonSandboxedFrameReply rep{};
+    rep.child_pid = static_cast<int64_t>(::getpid());
+
+    if (fault_mode == 1) {
+        (void)std::raise(SIGABRT);
+        ::_exit(134);
+    }
+    if (fault_mode == 2) {
+        const int probe = ::open("/etc/hosts", O_RDONLY);
+        if (probe >= 0) {
+            (void)::close(probe);
+            rep.status = SALUS_PACS_ERR_IO;
+        } else {
+            rep.status = SALUS_PACS_ERR_SANDBOX;
+        }
+        (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+        ::_exit(0);
+    }
+    if (fault_mode == 3) {
+        for (;;) {
+            (void)::pause();
+        }
+    }
+
+    try {
+        uint32_t raw_len = 0u;
+        if (kcenon_read_all_fd(STDIN_FILENO, &raw_len, sizeof(raw_len)) != 0 ||
+            raw_len < 132u || raw_len > kMaxTagValBytes) {
+            rep.status = SALUS_PACS_ERR_BAD_DICM;
+            (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+            ::_exit(0);
+        }
+        std::vector<uint8_t> raw(raw_len);
+        if (kcenon_read_all_fd(STDIN_FILENO, raw.data(), raw_len) != 0) {
+            rep.status = SALUS_PACS_ERR_IO;
+            (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+            ::_exit(0);
+        }
+        const int32_t strict_rc = validate_part10_strict(raw);
+        if (strict_rc != SALUS_PACS_OK) {
+            rep.status = strict_rc;
+            (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+            ::_exit(0);
+        }
+        auto res = kcenon::pacs::core::dicom_file::from_bytes(raw);
+        if (res.is_err()) {
+            rep.status = SALUS_PACS_ERR_BAD_DICM;
+            (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+            ::_exit(0);
+        }
+        const auto& ds = res.value().dataset();
+        using kcenon::pacs::core::dicom_tag;
+        auto read_u16_tag = [&](uint16_t g, uint16_t e) -> int32_t {
+            const auto* el = ds.get(dicom_tag{g, e});
+            if (!el || el->raw_data().size() < 2u) return -1;
+            const auto sp = el->raw_data();
+            return static_cast<int32_t>(static_cast<uint16_t>(sp[0]) | (static_cast<uint16_t>(sp[1]) << 8));
+        };
+        const int32_t rows = read_u16_tag(0x0028, 0x0010);
+        const int32_t cols = read_u16_tag(0x0028, 0x0011);
+        const int32_t bits = read_u16_tag(0x0028, 0x0100);
+        int32_t nframes = 1;
+        const std::string nf_s = raw_string_trimmed(ds, dicom_tag{0x0028, 0x0008});
+        if (!nf_s.empty()) {
+            const long parsed_nf = std::strtol(nf_s.c_str(), nullptr, 10);
+            if (parsed_nf < 1 || parsed_nf > 65535) {
+                rep.status = SALUS_PACS_ERR_BAD_DICM;
+                (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+                ::_exit(0);
+            }
+            nframes = static_cast<int32_t>(parsed_nf);
+        }
+        if (rows <= 0 || cols <= 0 || (bits != 8 && bits != 16) || frame_idx < 0 || frame_idx >= nframes) {
+            rep.status = SALUS_PACS_ERR_INVALID;
+            (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+            ::_exit(0);
+        }
+        const std::size_t frame_bytes = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols) *
+                                        static_cast<std::size_t>(bits / 8);
+        const std::size_t offset = static_cast<std::size_t>(frame_idx) * frame_bytes;
+        const auto* pix = ds.get(dicom_tag{0x7FE0, 0x0010});
+        if (!pix || offset + frame_bytes > pix->raw_data().size() || frame_bytes > kMaxTagValBytes) {
+            rep.status = SALUS_PACS_ERR_BAD_DICM;
+            (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+            ::_exit(0);
+        }
+        rep.status = SALUS_PACS_OK;
+        rep.payload_len = static_cast<uint32_t>(frame_bytes);
+        (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+        (void)kcenon_write_all_fd(STDOUT_FILENO, pix->raw_data().data() + offset, frame_bytes);
+        ::_exit(0);
+    } catch (...) {
+        rep.status = SALUS_PACS_ERR_BAD_DICM;
+        (void)kcenon_write_all_fd(STDOUT_FILENO, &rep, sizeof(rep));
+        ::_exit(0);
+    }
+}
+
+int32_t salus_rt_dicom_decode_frame_sandboxed(const char* dcm_path, int32_t frame_idx,
+                                              int32_t timeout_ms, int32_t fault_mode) {
+    if (!dcm_path || !*dcm_path || frame_idx < 0 ||
+        timeout_ms < 10 || timeout_ms > 30000 || fault_mode < 0 || fault_mode > 3) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    try {
+        std::vector<uint8_t> raw;
+        if (fault_mode == 0) {
+            struct stat st{};
+            if (::stat(dcm_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 132 ||
+                static_cast<std::size_t>(st.st_size) > kMaxTagValBytes) {
+                return SALUS_PACS_ERR_IO;
+            }
+            raw.resize(static_cast<std::size_t>(st.st_size));
+            std::FILE* fp = std::fopen(dcm_path, "rb");
+            if (!fp) return SALUS_PACS_ERR_IO;
+            const std::size_t got = std::fread(raw.data(), 1u, raw.size(), fp);
+            std::fclose(fp);
+            if (got != raw.size()) return SALUS_PACS_ERR_IO;
+        }
+        int in_pipe[2] = {-1, -1};
+        int out_pipe[2] = {-1, -1};
+        if (::pipe(in_pipe) != 0 || ::pipe(out_pipe) != 0) {
+            if (in_pipe[0] >= 0) ::close(in_pipe[0]);
+            if (in_pipe[1] >= 0) ::close(in_pipe[1]);
+            if (out_pipe[0] >= 0) ::close(out_pipe[0]);
+            if (out_pipe[1] >= 0) ::close(out_pipe[1]);
+            return SALUS_PACS_ERR_IO;
+        }
+        const pid_t pid = ::fork();
+        if (pid < 0) {
+            ::close(in_pipe[0]); ::close(in_pipe[1]);
+            ::close(out_pipe[0]); ::close(out_pipe[1]);
+            return SALUS_PACS_ERR_IO;
+        }
+        if (pid == 0) {
+            ::close(in_pipe[1]);
+            ::close(out_pipe[0]);
+            kcenon_sandbox_child_main(in_pipe[0], out_pipe[1], frame_idx, fault_mode);
+            ::_exit(127);
+        }
+        ::close(in_pipe[0]);
+        ::close(out_pipe[1]);
+        if (fault_mode == 0) {
+            const uint32_t len32 = static_cast<uint32_t>(raw.size());
+            (void)kcenon_write_all_fd(in_pipe[1], &len32, sizeof(len32));
+            (void)kcenon_write_all_fd(in_pipe[1], raw.data(), raw.size());
+        }
+        ::close(in_pipe[1]);
+
+        g_tls_last_i64 = static_cast<int64_t>(pid);
+        const int64_t deadline = kcenon_monotonic_ms() + static_cast<int64_t>(timeout_ms);
+        KcenonSandboxedFrameReply rep{};
+        int timed_out = 0;
+        const int got_hdr = kcenon_read_timed_fd(out_pipe[0], &rep, sizeof(rep), deadline, &timed_out);
+        if (timed_out) {
+            (void)::kill(pid, SIGKILL);
+            int wst = 0;
+            (void)::waitpid(pid, &wst, 0);
+            ::close(out_pipe[0]);
+            g_tls_last_str = "SANDBOX_TIMEOUT";
+            return SALUS_PACS_ERR_SANDBOX;
+        }
+        std::vector<uint8_t> payload;
+        if (got_hdr == 0 && rep.status == SALUS_PACS_OK && rep.payload_len > 0u) {
+            if (rep.payload_len > kMaxTagValBytes) {
+                (void)::kill(pid, SIGKILL);
+                int wst = 0;
+                (void)::waitpid(pid, &wst, 0);
+                ::close(out_pipe[0]);
+                return SALUS_PACS_ERR_BAD_DICM;
+            }
+            payload.resize(rep.payload_len);
+            if (kcenon_read_timed_fd(out_pipe[0], payload.data(), payload.size(), deadline, &timed_out) != 0) {
+                (void)::kill(pid, SIGKILL);
+                int wst = 0;
+                (void)::waitpid(pid, &wst, 0);
+                ::close(out_pipe[0]);
+                return timed_out ? SALUS_PACS_ERR_SANDBOX : SALUS_PACS_ERR_IO;
+            }
+        }
+        ::close(out_pipe[0]);
+
+        int wstatus = 0;
+        while (::waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
+        if (WIFSIGNALED(wstatus)) {
+            g_tls_last_str = "SANDBOX_CHILD_CRASHED";
+            return SALUS_PACS_ERR_SANDBOX;
+        }
+        if (got_hdr != 0) return SALUS_PACS_ERR_SANDBOX;
+        if (rep.child_pid > 0) g_tls_last_i64 = rep.child_pid;
+        if (rep.status == SALUS_PACS_ERR_SANDBOX) {
+            g_tls_last_str = "SANDBOX_ACCESS_DENIED";
+            return SALUS_PACS_ERR_SANDBOX;
+        }
+        if (rep.status != SALUS_PACS_OK || !WIFEXITED(wstatus) || WEXITSTATUS(wstatus) != 0) {
+            return rep.status != SALUS_PACS_OK ? rep.status : SALUS_PACS_ERR_BAD_DICM;
+        }
+        static constexpr char kHexDigits[] = "0123456789abcdef";
+        std::string hex_out;
+        hex_out.resize(payload.size() * 2u);
+        for (std::size_t i = 0u; i < payload.size(); ++i) {
+            const uint8_t b = payload[i];
+            hex_out[i * 2u] = kHexDigits[b >> 4];
+            hex_out[i * 2u + 1u] = kHexDigits[b & 0x0Fu];
+        }
+        g_tls_last_str = std::move(hex_out);
+        return static_cast<int32_t>(payload.size());
+    } catch (...) {
+        return SALUS_PACS_ERR_IO;
+    }
+}
+
+/* --- CL-68: Deterministic non-contracted IEEE-754 CPU measurement kernels --- */
+
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+
+int32_t salus_rt_pacs_det_roi_mean_hu(const char* le16_hex, int32_t signed_rep,
+                                      double slope, double intercept) {
+    if (!le16_hex || (signed_rep != 0 && signed_rep != 1) ||
+        !std::isfinite(slope) || !std::isfinite(intercept)) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    const std::size_t hlen = std::strlen(le16_hex);
+    if (hlen < 4u || (hlen % 4u) != 0u || hlen > (4u * 1024u * 1024u)) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    const std::size_t n = hlen / 4u;
+    volatile double acc = 0.0;
+    for (std::size_t i = 0u; i < n; ++i) {
+        const int b0h = hex_val(static_cast<unsigned char>(le16_hex[i * 4u]));
+        const int b0l = hex_val(static_cast<unsigned char>(le16_hex[i * 4u + 1u]));
+        const int b1h = hex_val(static_cast<unsigned char>(le16_hex[i * 4u + 2u]));
+        const int b1l = hex_val(static_cast<unsigned char>(le16_hex[i * 4u + 3u]));
+        if (b0h < 0 || b0l < 0 || b1h < 0 || b1l < 0) return SALUS_PACS_ERR_INVALID;
+        const uint16_t raw_u16 = static_cast<uint16_t>(
+            static_cast<uint16_t>((b0h << 4) | b0l) |
+            (static_cast<uint16_t>((b1h << 4) | b1l) << 8));
+        const double sample = signed_rep ? static_cast<double>(static_cast<int16_t>(raw_u16))
+                                         : static_cast<double>(raw_u16);
+        volatile double prod = sample * slope;
+        volatile double hu = prod + intercept;
+        volatile double next_acc = acc + hu;
+        acc = next_acc;
+    }
+    volatile double mean = acc / static_cast<double>(n);
+    const double result = mean;
+    if (!std::isfinite(result)) return SALUS_PACS_ERR_INVALID;
+    g_tls_last_f64 = result;
+    return SALUS_PACS_OK;
+}
+
+static double det_sqrt_f64(double x) {
+    uint64_t bits = 0ULL;
+    std::memcpy(&bits, &x, sizeof(bits));
+    if ((bits & 0x7fffffffffffffffULL) == 0ULL) return x;
+    if ((bits >> 63) != 0ULL || ((bits >> 52) & 0x7ffULL) == 0x7ffULL) return x;
+    int exp = static_cast<int>((bits >> 52) & 0x7ffULL);
+    uint64_t sig = bits & 0x000fffffffffffffULL;
+    if (exp == 0) {
+        exp = 1;
+        while ((sig & (1ULL << 52)) == 0ULL) {
+            sig <<= 1;
+            --exp;
+        }
+    } else {
+        sig |= (1ULL << 52);
+    }
+    exp -= 1023;
+    if (exp & 1) {
+        sig <<= 1;
+        --exp;
+    }
+    uint64_t q = 0ULL;
+    uint64_t rem = 0ULL;
+    for (int i = 53; i >= 0; --i) {
+        const uint64_t two = (2 * i >= 54) ? ((sig >> (2 * i - 54)) & 3ULL) : 0ULL;
+        rem = (rem << 2) | two;
+        const uint64_t cand = (q << 2) | 1ULL;
+        if (rem >= cand) {
+            rem -= cand;
+            q = (q << 1) | 1ULL;
+        } else {
+            q <<= 1;
+        }
+    }
+    uint64_t mant = q >> 1;
+    if ((q & 1ULL) != 0ULL && (rem != 0ULL || (mant & 1ULL) != 0ULL)) {
+        ++mant;
+    }
+    int out_exp = (exp / 2) + 1023;
+    if (mant == (1ULL << 53)) {
+        mant >>= 1;
+        ++out_exp;
+    }
+    const uint64_t out_bits = (static_cast<uint64_t>(out_exp) << 52) | (mant & 0x000fffffffffffffULL);
+    double out = 0.0;
+    std::memcpy(&out, &out_bits, sizeof(out));
+    return out;
+}
+
+int32_t salus_rt_pacs_det_distance3_mm(double ax, double ay, double az,
+                                       double bx, double by, double bz) {
+    if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az) ||
+        !std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(bz)) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    volatile double dx = bx - ax;
+    volatile double dy = by - ay;
+    volatile double dz = bz - az;
+    volatile double sx = dx * dx;
+    volatile double sy = dy * dy;
+    volatile double sz = dz * dz;
+    volatile double sxy = sx + sy;
+    volatile double sum = sxy + sz;
+    const double dist = det_sqrt_f64(static_cast<double>(sum));
+    if (!std::isfinite(dist)) return SALUS_PACS_ERR_INVALID;
+    g_tls_last_f64 = dist;
+    return SALUS_PACS_OK;
 }
 
 } // extern "C"

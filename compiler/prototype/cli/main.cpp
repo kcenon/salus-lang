@@ -16,6 +16,7 @@
 #include "mir.hpp"
 #include "mir_verify.hpp"
 #include "analysis.hpp"
+#include "cli_dap.hpp"
 #include "cli_file.hpp"
 #include "cli_lsp.hpp"
 #include "cli_recording.hpp"
@@ -99,6 +100,7 @@ constexpr std::string_view usage_text =
     "  salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]\n"
     "  salus doc [--json | --markdown] FILE|DIR\n"
     "  salus lsp\n"
+    "  salus dap [--stdio | --listen HOST:PORT --session-token TOKEN] [options]\n"
     "  salus -h | --help | -v | --version\n"
     "\n"
     "Verification, Debugging & Compliance Commands:\n"
@@ -491,6 +493,7 @@ struct Command {
     std::optional<std::string> keep_sources;
     bool authenticate_sources = false;
     bool embed_input = false;
+    bool pseudonymize_phi = false;
     bool fingerprint = false;
     // run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1: 소스 목록 판 1을 이해하는 클라이언트가 보낸 탐색이다.
     // 연결한 프로그램의 보고서에 "debugger":true를 쓰는 것만 다르다. 실행·출력·종료 코드는 협상하지 않은 탐색과 같다.
@@ -619,6 +622,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             program = command.max_errors > 1 || command.doc_omissions
                 ? salus::parse_for_check(source, diagnostics, command.max_errors, command.doc_omissions, doc_modules)
                 : salus::parse(source, 0, false, doc_modules);
+            if (command.manifest) program.pinned_data_contents = command.manifest->pinned_data_contents;
             if (diagnostics.empty()) {
                 std::optional<std::filesystem::path> root;
                 const std::filesystem::path named(path);
@@ -678,7 +682,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
             return salus::cli::recorded_run(program, files, command.record, playback, command.input_file,
                                      command.embed_input, command.action != Action::RunAst, command.action == Action::Debug,
                                      command.editor, command.hits ? &std::cerr : nullptr, options, keep, sources_from,
-                                     command.resumed_notice, command.authenticate_sources, command.safety_class);
+                                     command.resumed_notice, command.authenticate_sources, command.safety_class,
+                                     command.pseudonymize_phi);
         }
         if (command.expected) options.fingerprint = &*command.expected;
         std::optional<salus::coop::ScheduleRun> choices;
@@ -700,8 +705,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
         std::istringstream input(std::move(input_bytes));
         if (command.input_file || choices) options.input = &input;
         auto lower = [&](bool debug) {
-            auto module = salus::cli::lower_linked(program, files, debug, command.safety_class);
-            if (module.live_io && debug)
+            const bool allow_precise_io = debug && options.precise && !command.record;
+            auto module = salus::cli::lower_linked(program, files, debug, command.safety_class, allow_precise_io);
+            if (module.live_io && debug && !allow_precise_io)
                 throw salus::Diagnostic{module.functions.at(module.entry).pos, "E_RUNTIME",
                     "binary I/O is unavailable in debugging (salus debug runs pure Salus under MIR replay; "
                     "use runMode: \"native\" with noDebug: true, `salus run --engine native`, or `salus build` "
@@ -1100,6 +1106,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
         else if (arg == "--input" && !settings.input_file && i + 1 < argc) settings.input_file = argv[++i];
         else if (arg == "--engine" && !engine && i + 1 < argc) engine = argv[++i];
         else if (arg == "--debug" && !debug) debug = true;
+        else if (arg == "--precise" && !settings.options.precise) settings.options.precise = true;
         else if (arg == "--editor" && !settings.editor) settings.editor = true;
         else if (arg == "--trace-result" && !settings.options.result_trace) settings.options.result_trace = &std::cerr;
         else if (arg == "--trace-tasks" && !settings.options.task_trace) settings.options.task_trace = &std::cerr;
@@ -1119,6 +1126,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
     if (protocol && *protocol != "1") return usage_error("unsupported --debug-sources protocol (this salus supports 1)");
     if (engine && (*engine != "ast" && *engine != "mir")) return usage_error("expected --engine ast or mir");
     if (settings.hits && engine == "ast") return usage_error("--trace-mir requires a MIR backend");
+    if (settings.options.precise && engine == "ast") return usage_error("--precise requires the MIR execution engine");
     if (debug && engine) return usage_error("--debug selects the MIR debugger");
     // 끝난 자리에서 이어 간 세션을 새 기록으로 남긴다. 디버거 재생에서만 이어 갈 수 있으므로 --debug가 필요하고, 기록의 종류는
     // 읽은 뒤에 본다(아래). 어느 쪽이든 소스·입력을 읽기 전에 거부한다.
@@ -1664,7 +1672,7 @@ int lint_command(int argc, char** argv) {
         if (program.modules.size() > 1) {
             std::set<char> classes;
             for (const auto& mod : program.modules) {
-                if (mod.document_fixture) continue;
+                if (mod.document_fixture || mod.name == salus::standard_geometry_module) continue;
                 classes.insert(mod.safety_class.value_or('A'));
             }
             if (classes.size() >= 2) {
@@ -1824,6 +1832,7 @@ int main(int argc, char** argv) try {
         }
         return usage_error("usage: salus lsp [--stdio]");
     }
+    if (argc >= 2 && std::string_view(argv[1]) == "dap") return salus::cli::dap_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "bindgen") return salus::cli_sub::bindgen_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sbom") return salus::cli_sub::sbom_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "provenance") return salus::cli_sub::provenance_command(argc, argv);
@@ -1943,7 +1952,10 @@ int main(int argc, char** argv) try {
         }
         if (settings.doc_omissions && (settings.action != Action::CheckLibrary || !from_stdin))
             return usage_error("--doc-omissions requires check --library --stdin");
-        if (!from_stdin) return compile_file(entry_file(argv[index]), settings, argv[0]);
+        if (!from_stdin) {
+            if (salus::project::is_manifest(argv[index])) settings.manifest = salus::project::load(argv[index]);
+            return compile_file(entry_file(argv[index]), settings, argv[0]);
+        }
         const auto source = salus::read_bytes(std::cin);
         if (!source) {
             std::cerr << "salus: cannot read standard input\n";
@@ -2072,8 +2084,24 @@ int main(int argc, char** argv) try {
                 settings.no_runtime = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
                 settings.editor = true;
+            } else if (arg == "--precise" && (command == "run" || command == "debug") && !options.precise) {
+                options.precise = true;
             } else if (arg == "--show-strings" && command == "debug" && !options.debug_show_strings) {
                 options.debug_show_strings = true;
+            } else if ((arg == "--show-strings-reason" || arg.starts_with("--show-strings-reason=")) &&
+                       command == "debug" && options.debug_show_strings_reason.empty()) {
+                std::string_view raw_reason;
+                if (arg == "--show-strings-reason") {
+                    if (i + 1 >= option_end - 1) return usage_error("--show-strings-reason requires a non-empty reason");
+                    raw_reason = argv[++i];
+                } else {
+                    raw_reason = arg.substr(22);
+                }
+                while (!raw_reason.empty() && (raw_reason.front() == ' ' || raw_reason.front() == '\t')) raw_reason.remove_prefix(1);
+                while (!raw_reason.empty() && (raw_reason.back() == ' ' || raw_reason.back() == '\t')) raw_reason.remove_suffix(1);
+                if (raw_reason.empty() || raw_reason.find_first_of("\r\n") != std::string_view::npos)
+                    return usage_error("--show-strings-reason requires a non-empty single-line reason");
+                options.debug_show_strings_reason = std::string(raw_reason);
             } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < option_end - 1) {
                 settings.record = argv[++i];
             } else if (arg == "--keep-sources" && command == "debug" && !settings.keep_sources && i + 1 < option_end - 1) {
@@ -2082,6 +2110,8 @@ int main(int argc, char** argv) try {
                 settings.authenticate_sources = true;
             } else if (arg == "--embed-input" && (command == "debug" || command == "run") && !settings.embed_input) {
                 settings.embed_input = true;
+            } else if (arg == "--pseudonymize-phi" && (command == "debug" || command == "run") && !settings.pseudonymize_phi) {
+                settings.pseudonymize_phi = true;
             } else if (arg == "--explore-schedules" && command == "run" && !settings.explore) {
                 settings.explore = true;
             } else if (arg == "--fingerprint" && command == "run" && !settings.fingerprint) {
@@ -2127,7 +2157,10 @@ int main(int argc, char** argv) try {
             return usage_error("--record requires an ordinary run with an optional named schedule");
         if (options.debug_show_strings && settings.record)
             return usage_error("--show-strings cannot be combined with --record");
+        if (!options.debug_show_strings_reason.empty() && !options.debug_show_strings)
+            return usage_error("--show-strings-reason requires --show-strings");
         if (settings.embed_input && !settings.record) return usage_error("--embed-input requires --record");
+        if (settings.pseudonymize_phi && !settings.record) return usage_error("--pseudonymize-phi requires --record");
         if (settings.keep_sources && !settings.record) return usage_error("--keep-sources requires --record");
         if (settings.authenticate_sources && !settings.keep_sources)
             return usage_error("--authenticate-sources requires --keep-sources");
@@ -2145,6 +2178,8 @@ int main(int argc, char** argv) try {
         settings.debug_sources = protocol.has_value();
         if (settings.expected && !settings.schedule_path) return usage_error("--expect-replay requires --schedule-path");
         if (settings.action == Action::RunAst && settings.hits) return usage_error("--trace-mir requires a MIR backend");
+        if (options.precise && (settings.action == Action::RunAst || settings.action == Action::RunNative))
+            return usage_error("--precise requires the MIR execution engine");
         if (settings.action == Action::RunNative && settings.explore)
             return usage_error("--explore-schedules requires ast or mir engine");
         if (settings.action == Action::RunNative && settings.record)
@@ -2159,16 +2194,16 @@ int main(int argc, char** argv) try {
 
     const std::string target_arg = argv[option_end - 1];
     settings.raw_target_arg = target_arg;
-    if ((command == "build" || settings.action == Action::RunNative) && salus::project::is_manifest(target_arg)) {
+    if (salus::project::is_manifest(target_arg)) {
         const auto manifest = salus::project::load(target_arg);
-        if (!settings.backend_cli_set && manifest.runtime_backend)
-            settings.backend.backend = *manifest.runtime_backend;
-        if (settings.backend.kcenon_adapters.empty() && manifest.kcenon_adapters)
-            settings.backend.kcenon_adapters.push_back(*manifest.kcenon_adapters);
-        if (command == "build") {
-            settings.manifest_path = target_arg;
-            settings.manifest = manifest;
-            if (!settings.no_report) {
+        settings.manifest_path = target_arg;
+        settings.manifest = manifest;
+        if (command == "build" || settings.action == Action::RunNative) {
+            if (!settings.backend_cli_set && manifest.runtime_backend)
+                settings.backend.backend = *manifest.runtime_backend;
+            if (settings.backend.kcenon_adapters.empty() && manifest.kcenon_adapters)
+                settings.backend.kcenon_adapters.push_back(*manifest.kcenon_adapters);
+            if (command == "build" && !settings.no_report) {
                 if (!settings.report_dir && manifest.report)
                     settings.report_dir = *manifest.report;
                 if (!settings.report_format_set && manifest.report_format)

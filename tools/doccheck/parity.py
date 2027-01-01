@@ -44,7 +44,7 @@ ACTIVE_SUMMARY_DOCS = (
     "docs/guide/faq.ko.md",
 )
 ABI_DOCS = (
-    "CLAUDE.md",
+    "AGENTS.md",
     "README.md",
     "README.ko.md",
     "docs/README.md",

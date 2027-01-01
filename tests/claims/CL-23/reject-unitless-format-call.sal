@@ -1,0 +1,10 @@
+#![safety_class(B)]
+module cl23_reject_unitless_format_call;
+// claim: CL-23
+// rule: Clinical measurement formatting requires an explicit UCUM unit parameter; omitting it fails statically with E_TYPE.
+
+import salus.clinical.units;
+
+fn main() {
+    let _ = units::format_measurement("1.50"); // reject: E_TYPE
+}

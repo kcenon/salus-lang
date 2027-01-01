@@ -1,0 +1,8 @@
+module cl61_reject_weak_atomic_order;
+// claim: CL-61
+// rule: safe 코드의 AtomicI32는 SeqCst 연산(.load(), .store(v))만 허용하며 약한 메모리 순서(Relaxed 등) 호출은 정적으로 거부해야 한다. safe 코드에서 약한 원자 순서를 허용하는 결함을 가려낸다
+
+fn main() {
+    let flag = AtomicI32::new(0);
+    let _v = flag.load_relaxed(); // reject: E_NAME
+}

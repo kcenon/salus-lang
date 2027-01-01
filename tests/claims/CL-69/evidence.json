@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-69",
+  "status": "tested",
+  "scope": "prototype-fp-determinism-and-fenv: native builds disable fast-math and FMA contraction (-ffp-contract=off, verified on LLVM IR), format_floating normalizes all signed/payload NaN representations to canonical 'nan' while preserving IEEE-754 NaN equality semantics, and extern C calls save/restore rounding and FTZ/DAZ modes with [W_FP_ENV] in Debug and --release; shared cross-engine transcendental libm replacement remains out of scope",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_native_extern_c.py",
+    "tests/claims/CL-69"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

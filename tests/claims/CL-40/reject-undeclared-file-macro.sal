@@ -1,0 +1,8 @@
+// claim: CL-40
+// rule: compile-time data macro include_data! must statically reject any file not pre-declared with a pinned sha256 in the manifest
+module claims.cl40.reject_undeclared;
+
+fn main() {
+    let raw = include_data!("undeclared_table.txt"); // reject: E_TYPE
+    io::println(raw);
+}

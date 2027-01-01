@@ -1,0 +1,124 @@
+// engines: native
+#![safety_class(B)]
+module cl55_accept_ops_session_csrf_audit_and_emergency;
+// claim: CL-55
+// rule: med.ops enforces session expiry, CSRF/Origin validation, audit-first fail-closed detail delivery with PHI-free errors, and separate emergency break-glass role/TTL controls.
+// audit: ops.authorized_detail_view
+// out: expired=401:E_SESSION_EXPIRED
+// out: csrf=403:E_CSRF_INVALID
+// out: outage=503:E_AUDIT_UNAVAILABLE:false:1
+// out: delivered=SYN-DETAIL-55
+// out: emergency=403:true
+
+import salus.audit;
+import salus.clinical.alert;
+import salus.clinical.ops;
+import salus.fs;
+import salus.strings;
+import salus.workflow;
+
+fn main() {
+    let log_path = "cl55_audit.log";
+    let _ = fs::remove(log_path);
+    let pol = ops::OpsPolicy {
+        idle_timeout_ms: 60000,
+        allowed_origin: "https://ops.hospital.local",
+        emergency_enabled: true,
+        max_emergency_ttl_ms: 900000,
+    };
+    let expired_sess = ops::OperatorSession {
+        authenticated: true,
+        actor: "op-55",
+        role: "clinician",
+        last_active_ms: 1000,
+        csrf_token: "tok-55",
+    };
+    match ops::check_operator_session(&expired_sess, &pol, 70000, false) {
+        Ok(_) => io::println("expired=UNEXPECTED_OK"),
+        Err(e) => io::println(f"expired={e.http_status}:{e.code}"),
+    }
+
+    let ok_sess = ops::OperatorSession {
+        authenticated: true,
+        actor: "op-55",
+        role: "clinician",
+        last_active_ms: 65000,
+        csrf_token: "tok-55",
+    };
+    match ops::verify_csrf_and_origin(&ok_sess, &pol, "https://ops.hospital.local", "wrong-tok") {
+        Ok(_) => io::println("csrf=UNEXPECTED_OK"),
+        Err(e) => io::println(f"csrf={e.http_status}:{e.code}"),
+    }
+
+    var hub = alert::hub_new();
+    let detail = Phi::new("SYN-DETAIL-55");
+    {
+        match audit::open_raii(log_path) {
+            Ok(log_val) => {
+                var alog = log_val;
+                match ops::deliver_patient_detail(
+                    &ok_sess, &pol, "https://ops.hospital.local", "tok-55",
+                    &mut alog, false, &mut hub, "STUDY-55", &detail, 70000
+                ) {
+                    Ok(_) => io::println("outage=UNEXPECTED_OK"),
+                    Err(e) => {
+                        let leaks = strings::contains(e.message, "SYN-DETAIL-55");
+                        io::println(f"outage={e.http_status}:{e.code}:{leaks}:{hub.alerts.len()}");
+                    },
+                }
+                match ops::deliver_patient_detail(
+                    &ok_sess, &pol, "https://ops.hospital.local", "tok-55",
+                    &mut alog, true, &mut hub, "STUDY-55", &detail, 70001
+                ) {
+                    Ok(v) => io::println(f"delivered={v}"),
+                    Err(e) => io::println(f"delivered_err={e.code}"),
+                }
+            },
+            Err(_) => {},
+        }
+    }
+
+    let job1 = workflow::GatewayJob {
+        job_id: "J-55",
+        study_uid: "1.2.55",
+        patient_id: PatientId::new("PAT-55"),
+        order_version: 1,
+        job_version: 1,
+        state: workflow::GatewayState::Quarantined,
+        redecide_flagged: false,
+        has_initiation_marker: false,
+    };
+    let bad_role_status = match ops::apply_emergency_break_glass(
+        &ok_sess, &pol, "https://ops.hospital.local", "tok-55",
+        &mut hub, job1, "DEC-E1", PatientId::new("PAT-55"),
+        workflow::GatewayState::Linked, "trauma", 60000, 70002
+    ) {
+        Ok(_) => 200,
+        Err(e) => e.http_status,
+    };
+
+    let em_sess = ops::OperatorSession {
+        authenticated: true,
+        actor: "er-55",
+        role: "emergency_clinician",
+        last_active_ms: 69000,
+        csrf_token: "tok-er",
+    };
+    let job2 = workflow::GatewayJob {
+        job_id: "J-55",
+        study_uid: "1.2.55",
+        patient_id: PatientId::new("PAT-55"),
+        order_version: 1,
+        job_version: 1,
+        state: workflow::GatewayState::Quarantined,
+        redecide_flagged: false,
+        has_initiation_marker: false,
+    };
+    let em_ok = ops::apply_emergency_break_glass(
+        &em_sess, &pol, "https://ops.hospital.local", "tok-er",
+        &mut hub, job2, "DEC-E2", PatientId::new("PAT-55"),
+        workflow::GatewayState::Linked, "trauma override", 60000, 70003
+    ).is_ok();
+    io::println(f"emergency={bad_role_status}:{em_ok}");
+    let _ = fs::remove(log_path);
+}

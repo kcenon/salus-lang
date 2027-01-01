@@ -1,0 +1,40 @@
+#![safety_class(B)]
+module cl24_accept_persist_escalate_renotify_and_fallback;
+// claim: CL-24
+// rule: Technical alerts persist until acknowledged, escalate past window, re-notify on new occurrences after ack, close only when all grouped causes clear, and record AlertPathBroken on sink outage.
+// out: escalated=1:true
+// out: acked=Acknowledged
+// out: renotify=3:Active
+// out: causes=false:Active:true:Closed
+// out: fallback=1:true
+
+import salus.clinical.alert;
+import salus.strings;
+
+fn main() {
+    var hub = alert::hub_new();
+    let _ = alert::raise_alert(&mut hub, "a1", "STUDY-24", "grp", "c1", alert::AlertPriority::High, "disk full", 5000, 1000);
+    let _ = alert::raise_alert(&mut hub, "a1", "STUDY-24", "grp", "c2", alert::AlertPriority::High, "queue stalled", 5000, 1500);
+    let esc = alert::tick_escalations(&mut hub, 6500);
+    io::println(f"escalated={esc}:{hub.alerts[0].escalated}");
+
+    let _ = alert::acknowledge_alert(&mut hub, "a1", "op-24");
+    let acked_st = alert::alert_status_name(&hub, "a1");
+    io::println(f"acked={acked_st}");
+
+    let seq = alert::raise_alert(&mut hub, "a1", "STUDY-24", "grp", "c1", alert::AlertPriority::High, "reoccurred", 5000, 7000).unwrap_or(0);
+    let renotify_st = alert::alert_status_name(&hub, "a1");
+    io::println(f"renotify={seq}:{renotify_st}");
+
+    let c1_closed = alert::clear_cause(&mut hub, "a1", "c1").unwrap_or(true);
+    let mid_st = alert::alert_status_name(&hub, "a1");
+    let c2_closed = alert::clear_cause(&mut hub, "a1", "c2").unwrap_or(false);
+    let end_st = alert::alert_status_name(&hub, "a1");
+    io::println(f"causes={c1_closed}:{mid_st}:{c2_closed}:{end_st}");
+
+    alert::set_sink_available(&mut hub, false);
+    let _ = alert::raise_alert(&mut hub, "a2", "STUDY-24", "grp", "c3", alert::AlertPriority::High, "outage", 5000, 8000);
+    let has_broken = hub.fallback_security_events.len() == 1 &&
+        strings::starts_with(hub.fallback_security_events[0], "AlertPathBroken:a2:");
+    io::println(f"fallback={hub.sink_failure_count}:{has_broken}");
+}

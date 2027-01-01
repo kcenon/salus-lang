@@ -4,6 +4,7 @@
 #include "schedule_tape.hpp"
 #include "syntax.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -255,5 +256,10 @@ private:
     int directory_ = -1;
     std::shared_ptr<SourceAuthentication> authentication_;
 };
+
+// 기록 키에서 도메인 분리한 32바이트 가명화 하위 키를 유도한다(CL-47).
+std::array<std::uint8_t, 32> recording_pseudonym_key();
+// 길이·문자 부류(A-Z/a-z/0-9) 및 6자리 이상 숫자 Luhn Mod-10 검사 자릿수를 보존하며 결정적 가명화를 수행한다(CL-47).
+std::string pseudonymize_phi_bytes(std::string_view input, const std::array<std::uint8_t, 32>& subkey);
 
 } // namespace salus::replay

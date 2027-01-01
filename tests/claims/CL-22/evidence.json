@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-22",
+  "status": "tested",
+  "scope": "prototype-fhir-modifier-extension: typed FHIR parsers and bundle builders reject unknown modifierExtension recursively, while Unverified<T> restricts to display-only and blocks .verify() promotion",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_stdlib_medical_modules.py",
+    "tests/claims/CL-22"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

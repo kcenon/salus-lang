@@ -121,8 +121,10 @@ salus_add_compiler_layer(salus_typeck_obj
 salus_add_compiler_layer(salus_mir_obj
   mir/mir_lower.cpp
   mir/mir_lower_expr.cpp
+  mir/mir_precision.cpp
   mir/mir_vm.cpp
   mir/mir_vm_ops.cpp
+  mir/mir_repl.cpp
   mir/mir_verify.cpp
   mir/mir_breakpoints.cpp
   mir/reload_interface.cpp
@@ -158,6 +160,7 @@ salus_add_compiler_layer(salus_runtime_support_obj
 
 salus_add_compiler_layer(salus_cli_obj
   cli/cli_recording.cpp
+  cli/cli_dap.cpp
   cli/cli_test.cpp
   cli/cli_trace.cpp
   cli/cli_impact.cpp

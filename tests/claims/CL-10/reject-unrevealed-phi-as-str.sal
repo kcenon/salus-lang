@@ -1,0 +1,9 @@
+#![safety_class(B)]
+module cl10_reject_unrevealed_phi_as_str;
+// claim: CL-10
+// rule: Phi<str> cannot bypass audited reveal to bind directly to plain str (E_PHI).
+
+fn main() {
+    let p: Phi<str> = Phi::new("SYN-10");
+    let _raw: str = p; // reject: E_PHI
+}

@@ -1290,6 +1290,7 @@ void FunctionEmitter::emit_extern_call(const Instruction& ins) {
     const bool is_audit_cp_secret =
         ext.name == "salus_rt_audit_write_checkpoint_secret" ||
         ext.name == "salus_rt_audit_verify_with_checkpoint_secret";
+    const bool is_https_bounded_secret = (ext.name == "salus_rt_https_request_bounded_secret");
     const auto is_secret_key_text_arg = [&](Index param_idx) {
         if (param_idx == 0 &&
             (ext.name == "salus_rt_crypto_hmac_blake2b_hex_n" ||
@@ -1308,6 +1309,7 @@ void FunctionEmitter::emit_extern_call(const Instruction& ins) {
         return false;
     };
     std::string audit_secret_key_cstr;
+    std::string https_secret_token_cstr;
     for (Index i = 0; i < ext.params.size(); ++i) {
         if (i > 0) args += ", ";
         const Type pt = ext.params[i];
@@ -1322,6 +1324,7 @@ void FunctionEmitter::emit_extern_call(const Instruction& ins) {
                 line(cptr + " = call ptr @salus_secret_cstr_alloc(ptr " + load(src) + ")");
                 allocated_secret_cstrs.push_back(cptr);
                 if (is_audit_cp_secret && i == 2) audit_secret_key_cstr = cptr;
+                if (is_https_bounded_secret && i == 6) https_secret_token_cstr = cptr;
                 args += "ptr " + cptr;
             } else if (pt == Type::PatientId) {
                 forbid_class_c_alloc(ins.pos, "FFI wiped PatientId conversion");
@@ -1419,6 +1422,31 @@ void FunctionEmitter::emit_extern_call(const Instruction& ins) {
         start_block(done_lbl);
         const std::string res = temp();
         line(res + " = phi i32 [ -7, %" + bad_lbl + " ], [ " + call_res + ", %" + ok_lbl + " ]");
+        free_cstrs();
+        write_back_marshals();
+        store(ins.dst, Type::I32, res);
+        return;
+    }
+    if (is_https_bounded_secret) {
+        const std::string has_nul = temp();
+        const std::string bad_nul = temp();
+        const std::string bad_lbl = fresh_label();
+        const std::string ok_lbl = fresh_label();
+        const std::string done_lbl = fresh_label();
+        line(has_nul + " = call i32 @salus_secret_cstr_has_nul(ptr " + https_secret_token_cstr + ")");
+        line(bad_nul + " = icmp ne i32 " + has_nul + ", 0");
+        line("br i1 " + bad_nul + ", label %" + bad_lbl + ", label %" + ok_lbl);
+        start_block(bad_lbl);
+        line("br label %" + done_lbl);
+        start_block(ok_lbl);
+        const std::string call_res = temp();
+        save_fenv();
+        line(call_res + " = call i32 @" + ext.name + "(" + args + ")");
+        restore_fenv();
+        line("br label %" + done_lbl);
+        start_block(done_lbl);
+        const std::string res = temp();
+        line(res + " = phi i32 [ -10, %" + bad_lbl + " ], [ " + call_res + ", %" + ok_lbl + " ]");
         free_cstrs();
         write_back_marshals();
         store(ins.dst, Type::I32, res);

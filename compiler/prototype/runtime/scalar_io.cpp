@@ -50,6 +50,12 @@ void report_entry_outcome(EntryOutcome result, std::ostream& audit, std::ostream
 // 가장 짧은 일반형 표현으로 나타낸다. 로캘과 무관하다.
 template<class Float>
 std::string format_floating(Float value) {
+    if (std::isnan(value)) {
+        return "nan"; // 모든 부호·페이로드 NaN을 단일 표기로 정규화한다 [CL-69].
+    }
+    if (std::isinf(value)) {
+        return std::signbit(value) ? "-inf" : "inf";
+    }
     if (value == 0.0) {
         return "0"; // 음의 영(예: flip_xy에서 생긴 것)도 정규화한다.
     }

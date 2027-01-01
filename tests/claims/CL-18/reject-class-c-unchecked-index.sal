@@ -1,0 +1,13 @@
+#![safety_class(C)]
+// claim: CL-18
+// rule: Class C rejects unchecked dynamic array indexing a[i] with unconstrained i32 because it can panic at runtime (E_PROFILE).
+module cl18.reject_unchecked_index;
+
+fn read_unchecked(a: &[i32; 4], i: i32) -> i32 {
+    a[i] // reject: E_PROFILE
+}
+
+fn main() {
+    let arr = [10, 20, 30, 40];
+    io::println(read_unchecked(&arr, 1));
+}

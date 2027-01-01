@@ -1,0 +1,28 @@
+module cl73_accept_panic_free_effect_order;
+// claim: CL-73
+// rule: On the panic-free control path, pre- and post-site stdout, audit events, and local destructor audits execute in exact program order across all engines and --release.
+// release
+// out: step:1
+// out: step:2
+// audit: audit:before
+// audit: audit:after
+// audit: drop:guard
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(f"drop:{self.label}"); }
+}
+
+fn lookup(idx: i32) -> i32 {
+    let arr = [10, 20];
+    arr[idx]
+}
+
+fn main() {
+    let _g = Guard { label: "guard" };
+    io::println("step:1");
+    trace::audit("audit:before");
+    let _v = lookup(1);
+    trace::audit("audit:after");
+    io::println("step:2");
+}

@@ -1,0 +1,21 @@
+// claim: CL-26
+// rule: Technical alert sinks and grouping keys reject Phi at the type level (05 5.7, 08 8.14).
+module claims.cl26.reject_phi_in_alert;
+
+import salus.clinical.alert;
+
+fn main() {
+    var hub = alert::hub_new();
+    let pat_name: Phi<str> = Phi::new("SYN-HONG^CL26");
+    let _ = alert::raise_alert(
+        &mut hub,
+        "alert-1",
+        "study-key-01",
+        "grp-01",
+        "cause-01",
+        alert::AlertPriority::High,
+        f"patient={pat_name}", // reject: E_PHI
+        60000,
+        1000,
+    );
+}

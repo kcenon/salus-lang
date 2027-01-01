@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-53",
+  "status": "tested",
+  "scope": "salus-clinical-fhir-client: salus.clinical.fhir_client write_fhir_resource and conditional_create_fhir_resource verified against a local TCP fault-injection mock server separating Committed (201/200), Rejected (pre-send connect/TLS failure and 4xx), and Uncertain (post-send dropped connection, timeout, 202, 5xx) with zero handle leaks",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_rt_tls_http_abi.py",
+    "tests/prototype/test_stdlib_medical_modules.py",
+    "tests/claims/CL-53"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

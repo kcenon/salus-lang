@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-68",
+  "status": "tested",
+  "scope": "prototype-deterministic-cpu-measure: salus.clinical.measure and non-contracted C ABI kernels (salus_rt_pacs_det_roi_mean_hu, salus_rt_pacs_det_distance3_mm) match an independent exact rational IEEE-754 oracle with 0 ULP divergence across MIR, native debug, --release (-O3), standalone C99, and --backend kcenon, with native archive/IR audits verifying non-LTO object code, no fast/contract FP flags, and no dynamic CPU SIMD dispatch",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_volume_3d_acceptance.py",
+    "tests/prototype/test_rt_pacs_bridge_abi.py",
+    "tests/claims/CL-68"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

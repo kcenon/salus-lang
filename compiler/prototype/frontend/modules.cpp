@@ -546,6 +546,8 @@ private:
         LinkedModule link{program(index).module_name, {}};
         link.document_fixture = index != 0 && doc_omissions_ && doc_module(link.name);
         link.safety_class = program(index).safety_class;
+        link.hal_approved = program(index).hal_approved;
+        link.hal_approved_pos = program(index).hal_approved_pos;
         std::map<std::string, std::size_t> seen; // 한정자 → 이 파일의 import 순번
         const std::size_t count = program(index).imports.size();
         for (std::size_t i = 0; i < count; ++i) {

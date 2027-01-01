@@ -1,0 +1,540 @@
+#![safety_class(B)]
+module salus.clinical.volume;
+
+import med.geometry.{Lps, Ras};
+import salus.math;
+import salus.strings;
+
+/// Coordinate frame markers for 3D voxel, DICOM LPS, and NIfTI RAS spaces (`CL-11` P3b, `CL-58`).
+export struct Voxel;
+export struct LpsFrame;
+export struct RasFrame;
+
+/// Typed 3D vector/point tagged with its coordinate frame (`Voxel`, `Lps`, `Ras`).
+export struct Vector3<Frame> {
+    export x: f64;
+    export y: f64;
+    export z: f64;
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn dot(&self, other: &Vector3<Frame>) -> f64 {
+        (self.x * other.x) + (self.y * other.y) + (self.z * other.z)
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn cross(&self, other: &Vector3<Frame>) -> Vector3<Frame> {
+        Vector3::<Frame> {
+            x: (self.y * other.z) - (self.z * other.y),
+            y: (self.z * other.x) - (self.x * other.z),
+            z: (self.x * other.y) - (self.y * other.x),
+        }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn norm_sq(&self) -> f64 {
+        (self.x * self.x) + (self.y * self.y) + (self.z * self.z)
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn add(&self, other: &Vector3<Frame>) -> Vector3<Frame> {
+        Vector3::<Frame> { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn sub(&self, other: &Vector3<Frame>) -> Vector3<Frame> {
+        Vector3::<Frame> { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn scale(&self, factor: f64) -> Vector3<Frame> {
+        Vector3::<Frame> { x: self.x * factor, y: self.y * factor, z: self.z * factor }
+    }
+}
+
+/// Canonical 3D coordinate vector tagged with its coordinate frame (`Lps`, `Ras`, `Voxel`) (`CL-11`).
+export struct Vec3<Frame> {
+    export x: f64;
+    export y: f64;
+    export z: f64;
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn add(&self, other: &Vec3<Frame>) -> Vec3<Frame> {
+        Vec3::<Frame> { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn sub(&self, other: &Vec3<Frame>) -> Vec3<Frame> {
+        Vec3::<Frame> { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn scale(&self, factor: f64) -> Vec3<Frame> {
+        Vec3::<Frame> { x: self.x * factor, y: self.y * factor, z: self.z * factor }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn dot(&self, other: &Vec3<Frame>) -> f64 {
+        (self.x * other.x) + (self.y * other.y) + (self.z * other.z)
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn cross(&self, other: &Vec3<Frame>) -> Vec3<Frame> {
+        Vec3::<Frame> {
+            x: (self.y * other.z) - (self.z * other.y),
+            y: (self.z * other.x) - (self.x * other.z),
+            z: (self.x * other.y) - (self.y * other.x),
+        }
+    }
+
+    #[req("REQ-CL11-VOLUME")]
+    export fn norm_sq(&self) -> f64 {
+        (self.x * self.x) + (self.y * self.y) + (self.z * self.z)
+    }
+}
+
+/// Typed DICOM Image Orientation (Patient) direction cosines and slice normal in `Frame` (`CL-11`).
+export struct DicomOrientation<Frame> {
+    export row_cos: Vec3<Frame>;
+    export col_cos: Vec3<Frame>;
+    export normal: Vec3<Frame>;
+}
+
+/// Explicit LPS -> RAS direction vector transform `(-x, -y, z)` (`CL-11`).
+#[req("REQ-CL11-VOLUME")]
+export fn lps_vec_to_ras(v: &Vec3<Lps>) -> Vec3<Ras> {
+    Vec3::<Ras> { x: -v.x, y: -v.y, z: v.z }
+}
+
+/// Explicit RAS -> LPS direction vector transform `(-x, -y, z)` (`CL-11`).
+#[req("REQ-CL11-VOLUME")]
+export fn ras_vec_to_lps(v: &Vec3<Ras>) -> Vec3<Lps> {
+    Vec3::<Lps> { x: -v.x, y: -v.y, z: v.z }
+}
+
+/// Explicit LPS -> RAS orientation transform preserving right-handed slice normal (`CL-11`).
+#[req("REQ-CL11-VOLUME")]
+export fn lps_orientation_to_ras(o: &DicomOrientation<Lps>) -> DicomOrientation<Ras> {
+    let row_ras = lps_vec_to_ras(&o.row_cos);
+    let col_ras = lps_vec_to_ras(&o.col_cos);
+    let n_ras = row_ras.cross(&col_ras);
+    DicomOrientation::<Ras> { row_cos: row_ras, col_cos: col_ras, normal: n_ras }
+}
+
+/// Typed 3D affine transform from coordinate frame `From` to coordinate frame `To` (`CL-11` P3b).
+export struct Affine3<From, To> {
+    export m00: f64; export m01: f64; export m02: f64; export m03: f64;
+    export m10: f64; export m11: f64; export m12: f64; export m13: f64;
+    export m20: f64; export m21: f64; export m22: f64; export m23: f64;
+
+    /// Transforms a 3D point `(x, y, z, 1)` from `From` to `To`.
+    #[req("REQ-CL11-VOLUME")]
+    export fn apply_point(&self, p: &Vector3<From>) -> Vector3<To> {
+        Vector3::<To> {
+            x: (self.m00 * p.x) + (self.m01 * p.y) + (self.m02 * p.z) + self.m03,
+            y: (self.m10 * p.x) + (self.m11 * p.y) + (self.m12 * p.z) + self.m13,
+            z: (self.m20 * p.x) + (self.m21 * p.y) + (self.m22 * p.z) + self.m23,
+        }
+    }
+
+    /// Transforms a 3D direction vector `(x, y, z, 0)` from `From` to `To` (no translation).
+    #[req("REQ-CL11-VOLUME")]
+    export fn apply_vector(&self, v: &Vector3<From>) -> Vector3<To> {
+        Vector3::<To> {
+            x: (self.m00 * v.x) + (self.m01 * v.y) + (self.m02 * v.z),
+            y: (self.m10 * v.x) + (self.m11 * v.y) + (self.m12 * v.z),
+            z: (self.m20 * v.x) + (self.m21 * v.y) + (self.m22 * v.z),
+        }
+    }
+}
+
+/// Structured error returned by 3D orientation derivation or volume assembly (`CL-11`, `CL-58`).
+export struct VolumeError {
+    export code: str;
+    export detail: str;
+}
+
+/// Explicit policy for handling missing slices detected along the slice normal (`CL-58`).
+export enum MissingSlicePolicy {
+    Reject,
+    InterpolateLinear,
+}
+
+/// Input 2D slice metadata and calibrated HU pixel values for 3D volume assembly (`CL-58`).
+export struct SliceInput {
+    export series_uid: str;
+    export frame_of_reference_uid: str;
+    export image_type: str;
+    export instance_number: i32;
+    export rows: i32;
+    export cols: i32;
+    export ipp_x: f64;
+    export ipp_y: f64;
+    export ipp_z: f64;
+    export row_x: f64;
+    export row_y: f64;
+    export row_z: f64;
+    export col_x: f64;
+    export col_y: f64;
+    export col_z: f64;
+    export row_spacing_mm: f64;
+    export col_spacing_mm: f64;
+    export hu_values: Vec<f64>;
+}
+
+/// Non-fatal diagnostics recorded during volume construction (`CL-58`).
+export struct VolumeReport {
+    export source_slice_count: i32;
+    export filtered_localizer_count: i32;
+    export output_slice_count: i32;
+    export interpolated_slice_count: i32;
+    export nominal_slice_spacing_mm: f64;
+    export warnings: Vec<str>;
+}
+
+/// Validated 3D diagnostic HU volume with single-source DICOM LPS affine transform (`CL-58`, `CL-33`, `CL-68`).
+export struct Volume3D {
+    export rows: i32;
+    export cols: i32;
+    export depth: i32;
+    export voxel_to_lps: Affine3<Voxel, LpsFrame>;
+    export hu_voxels: Vec<f64>;
+    export slice_positions_mm: Vec<f64>;
+    export report: VolumeReport;
+
+    /// Reads the calibrated HU value at `(z, r, c)` with bounds checking.
+    #[req("REQ-CL58-VOLUME")]
+    export fn voxel_hu(&self, z: i32, r: i32, c: i32) -> Result<f64, VolumeError> {
+        if z < 0 || z >= self.depth || r < 0 || r >= self.rows || c < 0 || c >= self.cols {
+            return Err(VolumeError { code: "E_VOXEL_BOUNDS", detail: "voxel index out of volume bounds" });
+        }
+        let idx = ((z * self.rows) + r) * self.cols + c;
+        Ok(self.hu_voxels[idx])
+    }
+
+    /// Maps voxel coordinate `(col=c, row=r, slice=z)` to patient `Lps` coordinates in mm.
+    #[req("REQ-CL11-VOLUME")]
+    export fn voxel_to_lps_point(&self, z: i32, r: i32, c: i32) -> Result<Vector3<LpsFrame>, VolumeError> {
+        if z < 0 || z >= self.depth || r < 0 || r >= self.rows || c < 0 || c >= self.cols {
+            return Err(VolumeError { code: "E_VOXEL_BOUNDS", detail: "voxel index out of volume bounds" });
+        }
+        let vp = Vector3::<Voxel> { x: c as f64, y: r as f64, z: z as f64 };
+        Ok(self.voxel_to_lps.apply_point(&vp))
+    }
+}
+
+fn is_finite_f64(v: f64) -> bool {
+    v.is_finite()
+}
+
+fn approx_zero(v: f64, tol: f64) -> bool {
+    math::abs_f64(v) <= tol
+}
+
+/// Explicit LPS -> RAS affine transform (`(-x, -y, z)`) (`CL-11`).
+#[req("REQ-CL11-VOLUME")]
+export fn lps_to_ras_affine() -> Affine3<LpsFrame, RasFrame> {
+    Affine3::<LpsFrame, RasFrame> {
+        m00: -1.0, m01: 0.0, m02: 0.0, m03: 0.0,
+        m10: 0.0, m11: -1.0, m12: 0.0, m13: 0.0,
+        m20: 0.0, m21: 0.0, m22: 1.0, m23: 0.0,
+    }
+}
+
+/// Composes `Affine3<Voxel, Lps>` with `Affine3<Lps, Ras>` into `Affine3<Voxel, Ras>` (`CL-11`).
+#[req("REQ-CL11-VOLUME")]
+export fn compose_voxel_to_ras(
+    v2l: &Affine3<Voxel, LpsFrame>,
+    l2r: &Affine3<LpsFrame, RasFrame>,
+) -> Affine3<Voxel, RasFrame> {
+    Affine3::<Voxel, RasFrame> {
+        m00: (l2r.m00 * v2l.m00) + (l2r.m01 * v2l.m10) + (l2r.m02 * v2l.m20),
+        m01: (l2r.m00 * v2l.m01) + (l2r.m01 * v2l.m11) + (l2r.m02 * v2l.m21),
+        m02: (l2r.m00 * v2l.m02) + (l2r.m01 * v2l.m12) + (l2r.m02 * v2l.m22),
+        m03: (l2r.m00 * v2l.m03) + (l2r.m01 * v2l.m13) + (l2r.m02 * v2l.m23) + l2r.m03,
+        m10: (l2r.m10 * v2l.m00) + (l2r.m11 * v2l.m10) + (l2r.m12 * v2l.m20),
+        m11: (l2r.m10 * v2l.m01) + (l2r.m11 * v2l.m11) + (l2r.m12 * v2l.m21),
+        m12: (l2r.m10 * v2l.m02) + (l2r.m11 * v2l.m12) + (l2r.m12 * v2l.m22),
+        m13: (l2r.m10 * v2l.m03) + (l2r.m11 * v2l.m13) + (l2r.m12 * v2l.m23) + l2r.m13,
+        m20: (l2r.m20 * v2l.m00) + (l2r.m21 * v2l.m10) + (l2r.m22 * v2l.m20),
+        m21: (l2r.m20 * v2l.m01) + (l2r.m21 * v2l.m11) + (l2r.m22 * v2l.m21),
+        m22: (l2r.m20 * v2l.m02) + (l2r.m21 * v2l.m12) + (l2r.m22 * v2l.m22),
+        m23: (l2r.m20 * v2l.m03) + (l2r.m21 * v2l.m13) + (l2r.m22 * v2l.m23) + l2r.m23,
+    }
+}
+
+/// Derives `Affine3<Voxel, Lps>` from single-source DICOM IPP, IOP (`row_cos`, `col_cos`),
+/// and positive voxel spacings per DICOM PS3.3 C.7.6.2.1.1 (`CL-11` P3b).
+#[req("REQ-CL11-VOLUME")]
+export fn voxel_to_lps_from_dicom(
+    ipp_x: f64, ipp_y: f64, ipp_z: f64,
+    row_x: f64, row_y: f64, row_z: f64,
+    col_x: f64, col_y: f64, col_z: f64,
+    row_spacing_mm: f64,
+    col_spacing_mm: f64,
+    slice_spacing_mm: f64,
+) -> Result<Affine3<Voxel, LpsFrame>, VolumeError> {
+    if !is_finite_f64(ipp_x) || !is_finite_f64(ipp_y) || !is_finite_f64(ipp_z) ||
+       !is_finite_f64(row_x) || !is_finite_f64(row_y) || !is_finite_f64(row_z) ||
+       !is_finite_f64(col_x) || !is_finite_f64(col_y) || !is_finite_f64(col_z) ||
+       !is_finite_f64(row_spacing_mm) || !is_finite_f64(col_spacing_mm) || !is_finite_f64(slice_spacing_mm) {
+        return Err(VolumeError { code: "E_NON_FINITE_GEOMETRY", detail: "DICOM geometry contains non-finite value" });
+    }
+    if row_spacing_mm <= 0.0 || col_spacing_mm <= 0.0 || slice_spacing_mm <= 0.0 {
+        return Err(VolumeError { code: "E_INVALID_SPACING", detail: "voxel and slice spacings must be positive" });
+    }
+    let r = Vector3::<LpsFrame> { x: row_x, y: row_y, z: row_z };
+    let c = Vector3::<LpsFrame> { x: col_x, y: col_y, z: col_z };
+    let r_norm_sq = r.norm_sq();
+    let c_norm_sq = c.norm_sq();
+    if math::abs_f64(r_norm_sq - 1.0) > 0.002 || math::abs_f64(c_norm_sq - 1.0) > 0.002 {
+        return Err(VolumeError { code: "E_INVALID_IOP", detail: "IOP direction cosines must be unit vectors" });
+    }
+    if !approx_zero(r.dot(&c), 0.001) {
+        return Err(VolumeError { code: "E_NON_ORTHOGONAL_IOP", detail: "IOP row and column cosines are not orthogonal" });
+    }
+    let n = r.cross(&c);
+    Ok(Affine3::<Voxel, LpsFrame> {
+        m00: r.x * col_spacing_mm, m01: c.x * row_spacing_mm, m02: n.x * slice_spacing_mm, m03: ipp_x,
+        m10: r.y * col_spacing_mm, m11: c.y * row_spacing_mm, m12: n.y * slice_spacing_mm, m13: ipp_y,
+        m20: r.z * col_spacing_mm, m21: c.z * row_spacing_mm, m22: n.z * slice_spacing_mm, m23: ipp_z,
+    })
+}
+
+fn round_positive_i32(v: f64) -> i32 {
+    let target = v + 0.5;
+    var n: i32 = 0;
+    var nf: f64 = 1.0;
+    while n < 4096 && nf <= target {
+        n += 1;
+        nf = nf + 1.0;
+    }
+    n
+}
+
+fn has_warning(warnings: &Vec<str>, code: str) -> bool {
+    let n = warnings.len();
+    var i: i32 = 0;
+    while i < n {
+        if warnings[i] == code {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Assembles a validated 3D volume from DICOM slices (`CL-58`):
+/// - Filters `LOCALIZER` scout images;
+/// - Enforces consistent SeriesInstanceUID, FrameOfReferenceUID, matrix dimensions, pixel spacing, and IOP orientation;
+/// - Sorts slices exclusively by `dot(IPP, row_cos x col_cos)` (never by InstanceNumber);
+/// - Records within-tolerance spacing jitter as warnings and fails on hard geometry errors;
+/// - Rejects missing-slice gaps by default (`MissingSlicePolicy::Reject`), interpolating only when `InterpolateLinear` is explicitly requested.
+#[req("REQ-CL58-VOLUME")]
+export fn assemble_series(
+    slices: &Vec<SliceInput>,
+    policy: MissingSlicePolicy,
+) -> Result<Volume3D, VolumeError> {
+    let total_in = slices.len();
+    var kept_idx = Vec::<i32>::new();
+    var filtered_loc: i32 = 0;
+    var i: i32 = 0;
+    while i < total_in {
+        let up_type = strings::to_upper(slices[i].image_type);
+        if strings::contains(up_type, "LOCALIZER") {
+            filtered_loc += 1;
+        } else {
+            kept_idx.push(i);
+        }
+        i += 1;
+    }
+    let kept_n = kept_idx.len();
+    if kept_n < 2 {
+        return Err(VolumeError { code: "E_INSUFFICIENT_SLICES", detail: "at least 2 non-localizer slices are required" });
+    }
+
+    let first_idx = kept_idx[0];
+    let ref_series = slices[first_idx].series_uid;
+    let ref_for = slices[first_idx].frame_of_reference_uid;
+    let rows = slices[first_idx].rows;
+    let cols = slices[first_idx].cols;
+    let row_sp = slices[first_idx].row_spacing_mm;
+    let col_sp = slices[first_idx].col_spacing_mm;
+    if rows <= 0 || cols <= 0 || row_sp <= 0.0 || col_sp <= 0.0 {
+        return Err(VolumeError { code: "E_INVALID_GEOMETRY", detail: "rows, cols, and pixel spacings must be positive" });
+    }
+    let ref_r = Vector3::<LpsFrame> { x: slices[first_idx].row_x, y: slices[first_idx].row_y, z: slices[first_idx].row_z };
+    let ref_c = Vector3::<LpsFrame> { x: slices[first_idx].col_x, y: slices[first_idx].col_y, z: slices[first_idx].col_z };
+    if math::abs_f64(ref_r.norm_sq() - 1.0) > 0.002 || math::abs_f64(ref_c.norm_sq() - 1.0) > 0.002 ||
+       !approx_zero(ref_r.dot(&ref_c), 0.001) {
+        return Err(VolumeError { code: "E_INVALID_IOP", detail: "reference slice IOP is not orthonormal" });
+    }
+    let normal = ref_r.cross(&ref_c);
+    let expected_pixels = rows * cols;
+
+    var proj = Vec::<f64>::new();
+    var k: i32 = 0;
+    while k < kept_n {
+        let idx = kept_idx[k];
+        if slices[idx].series_uid != ref_series {
+            return Err(VolumeError { code: "E_MIXED_SERIES", detail: "slices belong to different SeriesInstanceUIDs" });
+        }
+        if slices[idx].frame_of_reference_uid != ref_for {
+            return Err(VolumeError { code: "E_FRAME_OF_REFERENCE_MISMATCH", detail: "slices belong to different FrameOfReferenceUIDs" });
+        }
+        if slices[idx].rows != rows || slices[idx].cols != cols {
+            return Err(VolumeError { code: "E_DIMENSION_MISMATCH", detail: "slice matrix dimensions do not match" });
+        }
+        if !approx_zero(slices[idx].row_spacing_mm - row_sp, 0.0001) ||
+           !approx_zero(slices[idx].col_spacing_mm - col_sp, 0.0001) {
+            return Err(VolumeError { code: "E_SPACING_MISMATCH", detail: "in-plane pixel spacing mismatch across slices" });
+        }
+        if slices[idx].hu_values.len() != expected_pixels {
+            return Err(VolumeError { code: "E_PIXEL_COUNT_MISMATCH", detail: "slice pixel buffer length does not equal rows*cols" });
+        }
+        if !approx_zero(slices[idx].row_x - ref_r.x, 0.001) ||
+           !approx_zero(slices[idx].row_y - ref_r.y, 0.001) ||
+           !approx_zero(slices[idx].row_z - ref_r.z, 0.001) ||
+           !approx_zero(slices[idx].col_x - ref_c.x, 0.001) ||
+           !approx_zero(slices[idx].col_y - ref_c.y, 0.001) ||
+           !approx_zero(slices[idx].col_z - ref_c.z, 0.001) {
+            return Err(VolumeError { code: "E_ORIENTATION_MISMATCH", detail: "slice IOP orientation deviates beyond tolerance (gantry tilt / oblique mismatch)" });
+        }
+        let ipp = Vector3::<LpsFrame> { x: slices[idx].ipp_x, y: slices[idx].ipp_y, z: slices[idx].ipp_z };
+        if !is_finite_f64(ipp.x) || !is_finite_f64(ipp.y) || !is_finite_f64(ipp.z) {
+            return Err(VolumeError { code: "E_NON_FINITE_GEOMETRY", detail: "non-finite IPP coordinate" });
+        }
+        proj.push(ipp.dot(&normal));
+        k += 1;
+    }
+
+    // Sort strictly by ascending projection along slice normal (never by InstanceNumber).
+    var a: i32 = 0;
+    while a < kept_n {
+        var b: i32 = a + 1;
+        while b < kept_n {
+            if proj[b] < proj[a] {
+                let tp = proj[a];
+                proj[a] = proj[b];
+                proj[b] = tp;
+                let ti = kept_idx[a];
+                kept_idx[a] = kept_idx[b];
+                kept_idx[b] = ti;
+            }
+            b += 1;
+        }
+        a += 1;
+    }
+
+    // Compute deltas and nominal spacing (minimum positive step).
+    var deltas = Vec::<f64>::new();
+    var nom: f64 = 0.0;
+    var s: i32 = 0;
+    while s + 1 < kept_n {
+        let d = proj[s + 1] - proj[s];
+        if d <= 0.0001 {
+            return Err(VolumeError { code: "E_DUPLICATE_SLICE", detail: "duplicate or co-planar slice positions along slice normal" });
+        }
+        deltas.push(d);
+        if s == 0 || d < nom {
+            nom = d;
+        }
+        s += 1;
+    }
+
+    var warnings = Vec::<str>::new();
+    var out_hu = Vec::<f64>::new();
+    var out_pos = Vec::<f64>::new();
+    var interp_count: i32 = 0;
+
+    // Emit first slice pixels.
+    let s0_idx = kept_idx[0];
+    var p: i32 = 0;
+    while p < expected_pixels {
+        out_hu.push(slices[s0_idx].hu_values[p]);
+        p += 1;
+    }
+    out_pos.push(proj[0]);
+
+    let allow_interp = match policy {
+        MissingSlicePolicy::Reject => false,
+        MissingSlicePolicy::InterpolateLinear => true,
+    };
+    s = 0;
+    while s + 1 < kept_n {
+        let d = deltas[s];
+        let diff = math::abs_f64(d - nom);
+        if diff > 0.0001 {
+            if diff <= (0.05 * nom) {
+                if !has_warning(&warnings, "SPACING_JITTER_WITHIN_TOLERANCE") {
+                    warnings.push("SPACING_JITTER_WITHIN_TOLERANCE");
+                }
+            } else {
+                let ratio = d / nom;
+                if ratio >= 1.5 {
+                    let steps = round_positive_i32(ratio);
+                    let expected_gap = (steps as f64) * nom;
+                    if steps < 2 || math::abs_f64(d - expected_gap) > (0.05 * nom) {
+                        return Err(VolumeError { code: "E_IRREGULAR_SPACING", detail: "non-uniform slice gap does not match integer multiple of nominal spacing" });
+                    }
+                    if !allow_interp {
+                        return Err(VolumeError { code: "E_MISSING_SLICE_GAP", detail: "missing slice gap detected; explicit InterpolateLinear policy required" });
+                    }
+                    if !has_warning(&warnings, "INTERPOLATED_MISSING_SLICE") {
+                        warnings.push("INTERPOLATED_MISSING_SLICE");
+                    }
+                    let idx_a = kept_idx[s];
+                    let idx_b = kept_idx[s + 1];
+                    var step: i32 = 1;
+                    while step < steps {
+                        let t = (step as f64) / (steps as f64);
+                        var px: i32 = 0;
+                        while px < expected_pixels {
+                            let va = slices[idx_a].hu_values[px];
+                            let vb = slices[idx_b].hu_values[px];
+                            out_hu.push(va + ((vb - va) * t));
+                            px += 1;
+                        }
+                        out_pos.push(proj[s] + (d * t));
+                        interp_count += 1;
+                        step += 1;
+                    }
+                } else {
+                    return Err(VolumeError { code: "E_IRREGULAR_SPACING", detail: "slice spacing deviation exceeds 5% tolerance" });
+                }
+            }
+        }
+        let next_idx = kept_idx[s + 1];
+        var px2: i32 = 0;
+        while px2 < expected_pixels {
+            out_hu.push(slices[next_idx].hu_values[px2]);
+            px2 += 1;
+        }
+        out_pos.push(proj[s + 1]);
+        s += 1;
+    }
+
+    let v2l = voxel_to_lps_from_dicom(
+        slices[s0_idx].ipp_x, slices[s0_idx].ipp_y, slices[s0_idx].ipp_z,
+        ref_r.x, ref_r.y, ref_r.z,
+        ref_c.x, ref_c.y, ref_c.z,
+        row_sp, col_sp, nom,
+    )?;
+
+    let out_depth = out_pos.len();
+    Ok(Volume3D {
+        rows: rows,
+        cols: cols,
+        depth: out_depth,
+        voxel_to_lps: v2l,
+        hu_voxels: out_hu,
+        slice_positions_mm: out_pos,
+        report: VolumeReport {
+            source_slice_count: total_in,
+            filtered_localizer_count: filtered_loc,
+            output_slice_count: out_depth,
+            interpolated_slice_count: interp_count,
+            nominal_slice_spacing_mm: nom,
+            warnings: warnings,
+        },
+    })
+}

@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-15",
+  "status": "tested",
+  "scope": "prototype-scoped-task-shared-borrow: 2nd-gen borrow checker permits immutable shared borrows (&T for Sync non-Slice/non-Cell referents, &OwnedStruct, and &str) of outer bindings in same-thread task::scope/task::timeout_at s.spawn across MIR VM and LLVM native (--release), rejects scope-local escapes, concurrent mutation/move while borrowed, s.spawn_parallel borrows, and slice borrows with E_BORROW (frozen AST interpreter rejects with E_AST per ADR-017)",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/test_claims.py",
+    "tests/prototype/test_scoped_async_borrow.py",
+    "tests/doc/test_compiler_examples.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

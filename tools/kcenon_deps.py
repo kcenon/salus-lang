@@ -324,6 +324,24 @@ def _verify_locked_checkout(name, entry, cache_dir, mismatches, verified):
     verified[name] = actual
 
 
+def _check_manifest_lock_alignment(repos, manifest_path, mismatches):
+    manifest_p = Path(manifest_path) if manifest_path is not None else None
+    if manifest_p is None or not manifest_p.is_file():
+        return
+    manifest_doc = load_manifest(manifest_p)
+    manifest_repos = manifest_doc.get("repositories", {})
+    if set(manifest_repos.keys()) != set(repos.keys()):
+        mismatches.append(
+            f"manifest/lockfile repo set mismatch: manifest={sorted(manifest_repos)} vs lock={sorted(repos)}"
+        )
+        return
+    for name, m_entry in sorted(manifest_repos.items()):
+        l_repo = repos[name].get("repo", "")
+        m_repo = m_entry.get("repo", "")
+        if l_repo != m_repo:
+            mismatches.append(f"{name}: repo URL mismatch (lock={l_repo}, manifest={m_repo})")
+
+
 def verify_lockfile(lock_path, cache_dir, manifest_path=MANIFEST_PATH):
     doc = load_lockfile(lock_path)
     mismatches = []
@@ -335,20 +353,7 @@ def verify_lockfile(lock_path, cache_dir, manifest_path=MANIFEST_PATH):
     if isinstance(transitive, dict):
         for name, entry in sorted(transitive.items()):
             _verify_locked_checkout(name, entry, cache_dir, mismatches, verified)
-    manifest_p = Path(manifest_path) if manifest_path is not None else None
-    if manifest_p is not None and manifest_p.is_file():
-        manifest_doc = load_manifest(manifest_p)
-        manifest_repos = manifest_doc.get("repositories", {})
-        if set(manifest_repos.keys()) != set(repos.keys()):
-            mismatches.append(
-                f"manifest/lockfile repo set mismatch: manifest={sorted(manifest_repos)} vs lock={sorted(repos)}"
-            )
-        else:
-            for name, m_entry in sorted(manifest_repos.items()):
-                l_repo = repos[name].get("repo", "")
-                m_repo = m_entry.get("repo", "")
-                if l_repo != m_repo:
-                    mismatches.append(f"{name}: repo URL mismatch (lock={l_repo}, manifest={m_repo})")
+    _check_manifest_lock_alignment(repos, manifest_path, mismatches)
     simd_entry = transitive.get("simdutf") if isinstance(transitive, dict) else None
     ts_deps_cmake = Path(cache_dir) / "thread_system" / "cmake" / "thread_system_dependencies.cmake"
     if isinstance(simd_entry, dict) and ts_deps_cmake.is_file():
@@ -612,6 +617,219 @@ def write_link_manifest(build_dir, sanitizers=False):
     return manifest_path
 
 
+def _parse_link_manifest_sections(manifest_path, mismatches):
+    text = manifest_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != LINK_MANIFEST_HEADER:
+        mismatches.append(f"invalid link manifest header in {manifest_path.name}")
+        return {}
+    sections = {}
+    current = None
+    for raw in lines[1:]:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[adapter:") and line.endswith("]"):
+            current = line[len("[adapter:") : -1]
+            sections.setdefault(current, [])
+            continue
+        if current is None:
+            mismatches.append(f"manifest entry before [adapter:...] section in {manifest_path.name}: {line}")
+            continue
+        sections[current].append(line)
+    return sections
+
+
+def _resolve_manifest_archive_path(build_root, rel, mismatches):
+    rel_p = Path(rel)
+    if rel_p.is_absolute() or ".." in rel_p.parts:
+        mismatches.append(f"unsafe relative archive path in link manifest: {rel}")
+        return None
+    resolved = (build_root / rel_p).resolve()
+    try:
+        resolved.relative_to(build_root)
+    except ValueError:
+        mismatches.append(f"archive path escapes build root: {rel}")
+        return None
+    if not resolved.is_file():
+        mismatches.append(f"linked archive missing on disk: {rel}")
+        return None
+    return resolved
+
+
+def verify_build_stamp(
+    build_dir,
+    lock_path=DEFAULT_LOCK_PATH,
+    adapters=None,
+    cache_dir=None,
+    manifest_path=MANIFEST_PATH,
+    expected_sanitizers=None,
+    expected_fuzzer=False,
+):
+    """Verify build stamp provenance, lockfile pins, link manifest, and live on-disk archive hashes."""
+    build_root = Path(build_dir).resolve()
+    stamp_path = build_root / ".salus_build_stamp.json"
+    link_manifest_path = build_root / LINK_MANIFEST_NAME
+    mismatches = []
+    report = {
+        "ok": False,
+        "build_dir": build_root.name,
+        "adapters": [],
+        "schema": "",
+        "sanitizers": None,
+        "fuzzer": False,
+        "lockfile_sha256": "",
+        "manifest_sha256": "",
+        "sources_sha256": "",
+        "link_manifest_sha256": "",
+        "upstream_sha": {},
+        "archives": [],
+        "mismatches": mismatches,
+    }
+    if not stamp_path.is_file():
+        mismatches.append("missing .salus_build_stamp.json")
+        return report
+    try:
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        mismatches.append(f"invalid .salus_build_stamp.json: {exc}")
+        return report
+    if not isinstance(stamp, dict):
+        mismatches.append(".salus_build_stamp.json must be a JSON object")
+        return report
+
+    lock_doc = load_lockfile(lock_path)
+    lock_repos = lock_doc.get("repositories", {})
+    soup = lock_doc.get("transitive_soup", {}) if isinstance(lock_doc.get("transitive_soup"), dict) else {}
+
+    schema = str(stamp.get("schema", ""))
+    report["schema"] = schema
+    report["sanitizers"] = stamp.get("sanitizers")
+    report["fuzzer"] = bool(stamp.get("fuzzer", False))
+    if schema != BUILD_STAMP_SCHEMA:
+        mismatches.append(f"build stamp schema mismatch: expected {BUILD_STAMP_SCHEMA}, got {schema!r}")
+
+    if expected_sanitizers is not None and stamp.get("sanitizers") is not bool(expected_sanitizers):
+        mismatches.append(f"sanitizers mismatch: expected {bool(expected_sanitizers)}, got {stamp.get('sanitizers')!r}")
+    if expected_fuzzer is not None and bool(stamp.get("fuzzer", False)) is not bool(expected_fuzzer):
+        mismatches.append(f"fuzzer mismatch: expected {bool(expected_fuzzer)}, got {stamp.get('fuzzer')!r}")
+
+    exp_lock_sha = _file_sha256(lock_path)
+    got_lock_sha = str(stamp.get("lockfile_sha256", ""))
+    report["lockfile_sha256"] = got_lock_sha
+    if not exp_lock_sha or got_lock_sha != exp_lock_sha:
+        mismatches.append(f"lockfile_sha256 mismatch: expected {exp_lock_sha}, got {got_lock_sha}")
+
+    exp_man_sha = _file_sha256(manifest_path) if manifest_path is not None else ""
+    got_man_sha = str(stamp.get("manifest_sha256", ""))
+    report["manifest_sha256"] = got_man_sha
+    if manifest_path is not None and (not exp_man_sha or got_man_sha != exp_man_sha):
+        mismatches.append(f"manifest_sha256 mismatch: expected {exp_man_sha}, got {got_man_sha}")
+    _check_manifest_lock_alignment(lock_repos, manifest_path, mismatches)
+
+    exp_src_sha = _adapter_sources_digest()
+    got_src_sha = str(stamp.get("sources_sha256", ""))
+    report["sources_sha256"] = got_src_sha
+    if got_src_sha != exp_src_sha:
+        mismatches.append(f"sources_sha256 mismatch: expected {exp_src_sha}, got {got_src_sha}")
+
+    stamp_adapters = stamp.get("adapters")
+    if not isinstance(stamp_adapters, list) or not stamp_adapters:
+        mismatches.append("build stamp missing non-empty adapters list")
+        stamp_adapters = []
+    req_adapters = expand_adapters(adapters) if adapters is not None else list(stamp_adapters)
+    report["adapters"] = req_adapters
+    for adapter_name in req_adapters:
+        if adapter_name not in ADAPTER_SPECS:
+            mismatches.append(f"unknown adapter in provenance check: {adapter_name}")
+        elif adapter_name not in stamp_adapters:
+            mismatches.append(f"adapter missing from build stamp: {adapter_name}")
+
+    needed_repos = []
+    for adapter_name in req_adapters:
+        if adapter_name not in ADAPTER_SPECS:
+            continue
+        for repo_name in ADAPTER_SPECS[adapter_name]["repos"]:
+            if repo_name not in needed_repos:
+                needed_repos.append(repo_name)
+    if "thread_system" in needed_repos and "simdutf" in soup:
+        needed_repos.append("simdutf")
+
+    stamp_upstream = stamp.get("upstream_sha")
+    if not isinstance(stamp_upstream, dict):
+        mismatches.append("build stamp missing upstream_sha mapping")
+        stamp_upstream = {}
+    verified_upstream = {}
+    for repo_name in sorted(needed_repos):
+        entry = soup.get(repo_name) if repo_name in soup else lock_repos.get(repo_name)
+        exp_commit = entry.get("commit_sha", "") if isinstance(entry, dict) else ""
+        got_commit = str(stamp_upstream.get(repo_name, ""))
+        verified_upstream[repo_name] = got_commit
+        if not exp_commit or got_commit != exp_commit:
+            mismatches.append(f"upstream_sha mismatch for {repo_name}: expected {exp_commit}, got {got_commit}")
+        if cache_dir is not None and isinstance(entry, dict):
+            _verify_locked_checkout(repo_name, entry, cache_dir, mismatches, {})
+    report["upstream_sha"] = verified_upstream
+
+    if not link_manifest_path.is_file():
+        mismatches.append(f"missing {LINK_MANIFEST_NAME}")
+        return report
+    live_lm_sha = _file_sha256(link_manifest_path)
+    stamp_lm_sha = str(stamp.get("link_manifest_sha256", ""))
+    report["link_manifest_sha256"] = live_lm_sha
+    if not stamp_lm_sha or live_lm_sha != stamp_lm_sha:
+        mismatches.append(f"link_manifest_sha256 mismatch: expected {stamp_lm_sha}, got {live_lm_sha}")
+
+    sections = _parse_link_manifest_sections(link_manifest_path, mismatches)
+    stamp_archives = stamp.get("archives_sha256")
+    if not isinstance(stamp_archives, dict):
+        mismatches.append("build stamp missing archives_sha256 mapping")
+        stamp_archives = {}
+
+    seen_archives = {}
+    for adapter_name in req_adapters:
+        if adapter_name not in sections:
+            mismatches.append(f"{LINK_MANIFEST_NAME} missing [adapter:{adapter_name}] section")
+            continue
+        spec = ADAPTER_SPECS.get(adapter_name)
+        expected_basenames = set()
+        if spec:
+            expected_basenames.add(Path(spec["adapter_archive"]).name)
+            for dep in spec["dep_archives"]:
+                expected_basenames.add(Path(dep).name)
+            if "thread_system" in spec["repos"] and "simdutf" in soup:
+                expected_basenames.add("libsimdutf.a")
+        listed_basenames = set()
+        for entry in sections[adapter_name]:
+            if entry.startswith("@force_load:"):
+                rel = entry[len("@force_load:") :]
+            elif entry.startswith("@archive:"):
+                rel = entry[len("@archive:") :]
+            else:
+                continue
+            listed_basenames.add(Path(rel).name)
+            resolved = _resolve_manifest_archive_path(build_root, rel, mismatches)
+            if resolved is None:
+                continue
+            live_sha = _file_sha256(resolved)
+            stamp_sha = str(stamp_archives.get(rel, ""))
+            if not stamp_sha or live_sha != stamp_sha:
+                mismatches.append(f"archive sha256 mismatch for {rel}: expected {stamp_sha or '<missing>'}, got {live_sha}")
+            elif rel not in seen_archives:
+                seen_archives[rel] = {
+                    "path": rel,
+                    "sha256": live_sha,
+                    "bytes": resolved.stat().st_size,
+                }
+        for exp_base in sorted(expected_basenames):
+            if exp_base not in listed_basenames:
+                mismatches.append(f"{LINK_MANIFEST_NAME} [adapter:{adapter_name}] missing {exp_base}")
+
+    report["archives"] = [seen_archives[k] for k in sorted(seen_archives)]
+    report["ok"] = len(mismatches) == 0
+    return report
+
+
 def _cleanup_failed_build(build_dir, stamp_path, adapters):
     stamp_path.unlink(missing_ok=True)
     (Path(build_dir) / LINK_MANIFEST_NAME).unlink(missing_ok=True)
@@ -686,10 +904,13 @@ def build_adapters(
                 link_manifest_file.is_file()
                 and stamp.get("link_manifest_sha256") == _file_sha256(link_manifest_file)
             )
+            stamp_adapters = stamp.get("adapters")
+            adapters_match = isinstance(stamp_adapters, list) and all(a in stamp_adapters for a in adapters)
             stamp_ok = (
                 stamp.get("schema") == BUILD_STAMP_SCHEMA
                 and stamp.get("sanitizers") is bool(sanitizers)
                 and bool(stamp.get("fuzzer", False)) is bool(fuzzer)
+                and adapters_match
                 and stamp.get("sources_sha256") == current_digest
                 and stamp.get("lockfile_sha256") == current_lock_sha
                 and stamp.get("manifest_sha256") == current_manifest_sha
@@ -859,6 +1080,8 @@ def main(argv=None):
                         help="Write pinned commit SHAs to kcenon.lock.json")
     parser.add_argument("--verify-lock", nargs="?", const=str(DEFAULT_LOCK_PATH), default=None,
                         help="Verify local checkouts match kcenon.lock.json")
+    parser.add_argument("--verify-build-stamp", nargs="?", const="__USE_BUILD_DIR__", default=None,
+                        help="Verify build stamp, link manifest, and archive digests match kcenon.lock.json")
     parser.add_argument("--use-lock", default=None, help="Pin fetch to exact commit SHAs from kcenon.lock.json")
     parser.add_argument("--cached", action="store_true", help="Reuse already-built static archives when present")
     parser.add_argument("--sanitizers", action="store_true", help="Build adapters with ASan and UBSan instrumentation")
@@ -880,6 +1103,21 @@ def main(argv=None):
         ok, verified, mismatches = verify_lockfile(args.verify_lock, args.cache_dir)
         print(json.dumps({"ok": ok, "verified": verified, "mismatches": mismatches}, indent=2))
         return 0 if ok else 1
+
+    if args.verify_build_stamp:
+        target_build_dir = args.build_dir if args.verify_build_stamp == "__USE_BUILD_DIR__" else args.verify_build_stamp
+        lock_target = args.use_lock or DEFAULT_LOCK_PATH
+        sel_adapters = expand_adapters(args.adapter) if args.adapter else None
+        report = verify_build_stamp(
+            target_build_dir,
+            lock_path=lock_target,
+            adapters=sel_adapters,
+            manifest_path=args.manifest,
+            expected_sanitizers=bool(args.sanitizers),
+            expected_fuzzer=bool(args.fuzzer),
+        )
+        print(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
 
     pinned = {}
     if args.use_lock:

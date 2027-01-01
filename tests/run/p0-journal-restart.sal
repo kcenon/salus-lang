@@ -1,0 +1,21 @@
+module p0_journal_restart;
+import salus.clinical.hazard_models;
+
+fn main() {
+    var j = hazard_models::journal_new();
+    let acc1 = hazard_models::journal_accept_instance(&mut j, "sop-18-a", "study-18-a");
+    let st_arch = hazard_models::journal_commit_archive(&mut j, "sop-18-a", true);
+    assert(acc1 && st_arch == "STOPPED_AFTER_ARCHIVE");
+    assert(j.records[0].archive_committed && j.records[0].registration_job_linked);
+    let rec1 = hazard_models::journal_restart_recover(&mut j, "sop-18-a");
+    assert(rec1 == "RECOVERED_REGISTERED_DONE");
+    assert(j.records[0].phase == "DONE" && j.records[0].fhir_writes == 1);
+
+    let acc2 = hazard_models::journal_accept_instance(&mut j, "sop-18-b", "study-18-b");
+    let _ = hazard_models::journal_commit_archive(&mut j, "sop-18-b", false);
+    let st_fhir = hazard_models::journal_send_fhir(&mut j, "sop-18-b", true);
+    assert(acc2 && st_fhir == "STOPPED_AFTER_FHIR_BEFORE_COMMIT");
+    let rec2 = hazard_models::journal_restart_recover(&mut j, "sop-18-b");
+    assert(rec2 == "RECONCILED_DONE_NO_DUP");
+    assert(j.records[1].phase == "DONE" && j.records[1].fhir_writes == 1);
+}

@@ -1,0 +1,24 @@
+module cl34_fails_unwind_drop_order;
+// claim: CL-34
+// rule: 처리 가능한 패닉 언와인드 시 살아 있는 소유 값의 소멸자는 선언 역순으로 실행되고 패닉 이후 문장은 실행되지 않아야 한다. 패닉 경로에서 소멸자 실행을 건너뛰거나 순서를 바꾸는 결함을 가려낸다
+// release
+// out: before
+// audit: drop-inner
+// audit: drop-outer
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn trigger() {
+    let inner = Guard { label: "drop-inner" };
+    io::println("before");
+    assert(false); // fails: E_RUNTIME
+    io::println("after");
+}
+
+fn main() {
+    let outer = Guard { label: "drop-outer" };
+    trigger();
+}

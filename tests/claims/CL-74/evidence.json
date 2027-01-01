@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-74",
+  "status": "tested",
+  "scope": "prototype-p4-mini-pacs-recovery: salus.clinical.mini_pacs writes Part 10 originals to archive_dir before indexing into exclusive SQLite WAL; simulated crash between durable original write and index commit recovers the missing index entry on restart open_and_recover with 0 C-FIND omissions and 0 duplicates across repeated restarts",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_stdlib_medical_modules.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

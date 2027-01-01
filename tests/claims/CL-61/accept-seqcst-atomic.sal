@@ -1,0 +1,13 @@
+module cl61_accept_seqcst_atomic;
+// claim: CL-61
+// rule: safe 코드의 SeqCst AtomicI32 읽기·쓰기는 허용되며 모든 실행 엔진과 릴리스 빌드에서 동일한 순차 일관 결과를 반환해야 한다. SeqCst 원자 연산의 과잉 거부나 엔진 불일치를 가려낸다
+// release
+// out: 0
+// out: 9
+
+fn main() {
+    let counter = AtomicI32::new(0);
+    io::println(counter.load());
+    counter.store(9);
+    io::println(counter.load());
+}

@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-34",
+  "status": "tested",
+  "scope": "prototype-raii-lifecycle: deterministic reverse-order ~T() execution on normal exit and unwind panic across engines and --release, no double-drop after move, static rejection of partial move and fallible destructors, and ASan native lifecycle verification",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-34",
+    "tests/g2/test_native_lifecycle_asan.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

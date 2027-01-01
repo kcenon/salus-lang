@@ -1,0 +1,44 @@
+module p0.net_bounded_timeouts;
+
+import salus.clinical.net_deadline;
+
+fn main() {
+    // Upper and lower bounds rejected on every phase (connect, write, partial_read, idle).
+    assert(net_deadline::validate_policy(0, 1000, 1000, 1000).is_err());
+    assert(net_deadline::validate_policy(300001, 1000, 1000, 1000).is_err());
+    assert(net_deadline::validate_policy(1000, 0, 1000, 1000).is_err());
+    assert(net_deadline::validate_policy(1000, 300001, 1000, 1000).is_err());
+    assert(net_deadline::validate_policy(1000, 1000, 0, 1000).is_err());
+    assert(net_deadline::validate_policy(1000, 1000, 300001, 1000).is_err());
+    assert(net_deadline::validate_policy(1000, 1000, 1000, 0).is_err());
+    assert(net_deadline::validate_policy(1000, 1000, 1000, 300001).is_err());
+
+    let pol = match net_deadline::validate_policy(500, 1000, 200, 5000) {
+        Ok(p) => p,
+        Err(_) => {
+            assert(false);
+            net_deadline::NetTimeoutPolicy { connect_ms: 1, write_ms: 1, partial_read_ms: 1, idle_ms: 1 }
+        },
+    };
+
+    // Connect & write deadlines
+    assert(net_deadline::outcome_label(net_deadline::check_phase_deadline("connect", 120, pol.connect_ms, true)) == "COMPLETED");
+    assert(net_deadline::outcome_label(net_deadline::check_phase_deadline("connect", 500, pol.connect_ms, false)) == "TIMEOUT:connect");
+    assert(net_deadline::outcome_label(net_deadline::check_phase_deadline("write", 300, pol.write_ms, true)) == "COMPLETED");
+    assert(net_deadline::outcome_label(net_deadline::check_phase_deadline("write", 1001, pol.write_ms, true)) == "TIMEOUT:write");
+
+    // Slow-drip mid-message read cannot reset total monotonic deadline
+    var drip: Vec<i32> = Vec::<i32>::new();
+    drip.push(80);
+    drip.push(80);
+    drip.push(80);
+    assert(net_deadline::outcome_label(net_deadline::check_mid_message_read(&drip, false, pol.partial_read_ms)) == "TIMEOUT:partial_read");
+    var fast: Vec<i32> = Vec::<i32>::new();
+    fast.push(40);
+    fast.push(60);
+    assert(net_deadline::outcome_label(net_deadline::check_mid_message_read(&fast, true, pol.partial_read_ms)) == "COMPLETED");
+
+    // Idle connection timeout
+    assert(net_deadline::outcome_label(net_deadline::check_idle_connection(5000, false, pol.idle_ms)) == "TIMEOUT:idle");
+    assert(net_deadline::outcome_label(net_deadline::check_idle_connection(1000, true, pol.idle_ms)) == "COMPLETED");
+}

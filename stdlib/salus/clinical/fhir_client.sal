@@ -1,0 +1,140 @@
+#![safety_class(B)]
+module salus.clinical.fhir_client;
+
+import salus.fhir;
+import salus.http;
+import salus.strings;
+
+/// Returns `true` when a negative `salus.http` status code guarantees the write request was never sent on the wire (`CL-53`).
+#[req("REQ-CL53-FHIR-CLIENT")]
+export fn is_presend_failure_code(code: i32) -> bool {
+    code == -1 || code == -3 || code == -4 || code == -5 || code == -7 || code == -10
+}
+
+fn detail_for_net_error(code: i32) -> str {
+    if code == -1 { return "invalid_request"; }
+    if code == -2 { return "timeout"; }
+    if code == -3 { return "connect_failed"; }
+    if code == -4 { return "tls_verify_failed"; }
+    if code == -5 { return "tls_handshake_failed"; }
+    if code == -6 { return "transport_io_error"; }
+    if code == -7 { return "handle_table_full"; }
+    if code == -9 { return "http_parse_error"; }
+    if code == -10 { return "nul_byte_rejected"; }
+    if code == -11 { return "invalid_utf8_response"; }
+    if code == -12 { return "response_body_too_large"; }
+    if code == -13 { return "response_header_too_large"; }
+    f"net_error_{code}"
+}
+
+fn classify_handle(handle: i32, conditional: bool) -> fhir::WriteOutcome {
+    if handle < 1 {
+        let det = detail_for_net_error(handle);
+        let sent = !is_presend_failure_code(handle);
+        if conditional {
+            return fhir::classify_conditional_create(sent, 0, false, det);
+        }
+        return fhir::classify_http_write_attempt(sent, 0, false, det);
+    }
+    let status = http::response_status(handle);
+    let _closed = http::response_close(handle);
+    let det = f"http_{status}";
+    if conditional {
+        return fhir::classify_conditional_create(true, status, true, det);
+    }
+    return fhir::classify_http_write_attempt(true, status, true, det);
+}
+
+/// Sends a FHIR write request (`POST`/`PUT`) over HTTP and classifies the outcome into
+/// `Committed`, `Rejected` (confirmed non-application), or `Uncertain` (unknown post-send state) (`CL-53`).
+#[req("REQ-CL53-FHIR-CLIENT")]
+export fn write_fhir_resource(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    body_json: str,
+    timeout_ms: i32
+) -> fhir::WriteOutcome {
+    #[allow(plaintext, risk = "RC-CL53-LOOPBACK", phi = "no-phi", reason = "loopback/test HTTP FHIR write; production uses write_fhir_resource_https")]
+    let h = http::request(method, host, port, path, "application/fhir+json", body_json, timeout_ms);
+    return classify_handle(h, false);
+}
+
+/// Sends a FHIR write request over HTTPS/mTLS and classifies into `Committed`/`Rejected`/`Uncertain` (`CL-53`).
+#[req("REQ-CL53-FHIR-CLIENT")]
+export fn write_fhir_resource_https(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    body_json: str,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    timeout_ms: i32
+) -> fhir::WriteOutcome {
+    let h = http::https_request(
+        method, host, port, path, "application/fhir+json", body_json,
+        ca_pem, client_cert_pem, client_key_pem, timeout_ms
+    );
+    return classify_handle(h, false);
+}
+
+/// Sends a FHIR conditional create (`POST` with `If-None-Exist`) over HTTP (`CL-53`).
+/// `201` -> `Committed`, `200`/`4xx`/pre-send failure -> `Rejected`, `5xx`/post-send missing response -> `Uncertain`.
+#[req("REQ-CL53-FHIR-CLIENT")]
+export fn conditional_create_fhir_resource(
+    host: str,
+    port: i32,
+    path: str,
+    if_none_exist: str,
+    body_json: str,
+    timeout_ms: i32
+) -> fhir::WriteOutcome {
+    let hdrs = if strings::is_empty(if_none_exist) {
+        ""
+    } else {
+        f"If-None-Exist: {if_none_exist}"
+    };
+    #[allow(plaintext, risk = "RC-CL53-LOOPBACK", phi = "no-phi", reason = "loopback/test HTTP FHIR conditional create; production uses conditional_create_fhir_resource_https")]
+    let h = http::request_ex(
+        "POST", host, port, path, "application/fhir+json", hdrs, body_json, false, timeout_ms
+    );
+    return classify_handle(h, true);
+}
+
+/// Sends a FHIR conditional create (`POST` with `If-None-Exist`) over HTTPS/mTLS (`CL-53`).
+#[req("REQ-CL53-FHIR-CLIENT")]
+export fn conditional_create_fhir_resource_https(
+    host: str,
+    port: i32,
+    path: str,
+    if_none_exist: str,
+    body_json: str,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    timeout_ms: i32
+) -> fhir::WriteOutcome {
+    let hdrs = if strings::is_empty(if_none_exist) {
+        ""
+    } else {
+        f"If-None-Exist: {if_none_exist}"
+    };
+    let h = http::https_request_ex(
+        "POST", host, port, path, "application/fhir+json", hdrs, body_json, false,
+        ca_pem, client_cert_pem, client_key_pem, timeout_ms
+    );
+    return classify_handle(h, true);
+}
+
+/// Returns `"Committed"`, `"Rejected"`, or `"Uncertain"` for a `fhir::WriteOutcome`.
+#[req("REQ-CL53-FHIR-CLIENT")]
+export fn outcome_kind(o: &fhir::WriteOutcome) -> str {
+    match *o {
+        fhir::WriteOutcome::Committed(_) => "Committed",
+        fhir::WriteOutcome::Rejected(_) => "Rejected",
+        fhir::WriteOutcome::Uncertain(_) => "Uncertain",
+    }
+}

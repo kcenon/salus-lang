@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "work_item": "W14",
+  "issue_ref": "kcenon/salus-lang#581",
+  "salus_base_revision": "6da663926066e6961dffb08e7247d06de7ef2a0a",
+  "kcenon_lock_sha256": "214cba9ed28cad3adfe43863c57b5f9fcb5668d188073208050d18182a50fe0e",
+  "kcenon_lock_unchanged": true,
+  "captured_at_utc": "2026-12-30T15:11:17Z",
+  "host_target": "Darwin-arm64",
+  "status": "passed",
+  "synthetic_only": true,
+  "sensitive_marker_leaks": 0,
+  "reviewer": "pending_independent_review",
+  "verification_id": "V49",
+  "expected_cases": [
+    "V49-ci-profile-kcenon-live-zero-skips",
+    "V49-test-build-autolink-zero-skips",
+    "V49-ast-mir-native-ffi-rejection-separation",
+    "V49-platform-scoping-conservative"
+  ],
+  "executed_cases": [
+    "tools/verify.py --ci-profile kcenon-live --json",
+    "test_cli_backend_invalid_value",
+    "test_combined_pacs_network_client_autolink_and_provenance",
+    "test_dwarf_debug_metadata_and_native_line_table",
+    "test_kcenon_autolink_cli_and_salproj_live",
+    "test_kcenon_lockfile_sbom_and_provenance_soup",
+    "test_kcenon_prefix_zero_python_build",
+    "test_new_project_service_and_gateway_templates_outside_repo_cwd",
+    "test_openssl_root_dir_link_args_resolution",
+    "test_s3_build_default_output_path",
+    "test_s3_run_engine_native_args_exit_and_cache",
+    "test_salproj_runtime_backend_manifest",
+    "test_standalone_autolink_without_link_args"
+  ],
+  "evidence_summary": {
+    "ci_profile_kcenon_live": {
+      "status": "selective",
+      "stages": {
+        "build": {
+          "status": "passed",
+          "tests": null,
+          "skipped": 0,
+          "seconds": 0.1
+        },
+        "kcenon-live-link": {
+          "status": "passed",
+          "tests": 21,
+          "skipped": 0,
+          "seconds": 81.6
+        },
+        "c99-vs-kcenon-parity": {
+          "status": "passed",
+          "tests": 7,
+          "skipped": 0,
+          "seconds": 16.1
+        }
+      }
+    },
+    "build_autolink_suite": {
+      "script": "tests/prototype/test_build_autolink.py",
+      "count": 12,
+      "duration_s": 18.002,
+      "cases": [
+        "test_cli_backend_invalid_value",
+        "test_combined_pacs_network_client_autolink_and_provenance",
+        "test_dwarf_debug_metadata_and_native_line_table",
+        "test_kcenon_autolink_cli_and_salproj_live",
+        "test_kcenon_lockfile_sbom_and_provenance_soup",
+        "test_kcenon_prefix_zero_python_build",
+        "test_new_project_service_and_gateway_templates_outside_repo_cwd",
+        "test_openssl_root_dir_link_args_resolution",
+        "test_s3_build_default_output_path",
+        "test_s3_run_engine_native_args_exit_and_cache",
+        "test_salproj_runtime_backend_manifest",
+        "test_standalone_autolink_without_link_args"
+      ]
+    },
+    "ast_mir_vs_native_separation": {
+      "ast_expected_ffi_rejection_rc": 1,
+      "mir_expected_ffi_rejection_rc": 1,
+      "native_combined_execution_passed": true
+    },
+    "platform_matrix": {
+      "macos-arm64": "passed",
+      "linux-x86_64": "ci_verified",
+      "linux-arm64": "unmeasured/deferred",
+      "experimental_pacs_candidate_lock_matrix": "deferred_to_583"
+    }
+  }
+}

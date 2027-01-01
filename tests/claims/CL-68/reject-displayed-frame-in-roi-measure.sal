@@ -1,0 +1,28 @@
+#![safety_class(B)]
+module cl68_reject_displayed_frame_in_roi_measure;
+// claim: CL-68
+// rule: Diagnostic CPU ROI measurement APIs require Volume3D and statically reject tone-mapped DisplayedFrame with E_TYPE.
+
+import salus.clinical.measure;
+import salus.clinical.volume;
+
+fn main() {
+    var vals = Vec::<f64>::new();
+    vals.push(40.0);
+    var slices = Vec::<volume::SliceInput>::new();
+    slices.push(volume::SliceInput {
+        series_uid: "1.2.68", frame_of_reference_uid: "1.2.68.9",
+        image_type: "ORIGINAL\\PRIMARY\\AXIAL", instance_number: 1,
+        rows: 1, cols: 1,
+        ipp_x: 0.0, ipp_y: 0.0, ipp_z: 0.0,
+        row_x: 1.0, row_y: 0.0, row_z: 0.0,
+        col_x: 0.0, col_y: 1.0, col_z: 0.0,
+        row_spacing_mm: 1.0, col_spacing_mm: 1.0,
+        hu_values: vals,
+    });
+    if let Ok(vol) = volume::assemble_series(&slices, volume::MissingSlicePolicy::Reject) {
+        if let Ok(frame) = measure::render_slice_window_level(&vol, 0, 40.0, 400.0) {
+            let _ = measure::roi_mean_hu(&frame, 0, 0, 0, 0, 0); // reject: E_TYPE
+        }
+    }
+}

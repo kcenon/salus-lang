@@ -1,0 +1,22 @@
+#![safety_class(B)]
+module cl21_accept_missing_required_fields_ae;
+// claim: CL-21
+// rule: Inbound HL7 v2.5.1 messages missing required MSH-10 control ID respond with AE while complete messages yield AA (or AR on transient outage).
+// out: missing_ctrl=AE:E_HL7_CTRL
+// out: valid_ok=AA:ACCEPTED
+// out: transient=AR:E_TRANSIENT_UNAVAILABLE
+
+import salus.clinical.hl7_schema;
+
+fn main() {
+    let prof = hl7_schema::strict_profile();
+    let missing_ctrl = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20261231120000||ADT^A01||P|2.5.1\rPID|1||MRN-21\r";
+    let r_ae = hl7_schema::classify_original_ack(missing_ctrl, &prof, true);
+    io::println(f"missing_ctrl={r_ae.code}:{r_ae.reason}");
+
+    let complete = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20261231120000||ADT^A01|MSG-21|P|2.5.1\rPID|1||MRN-21\r";
+    let r_aa = hl7_schema::classify_original_ack(complete, &prof, true);
+    io::println(f"valid_ok={r_aa.code}:{r_aa.reason}");
+    let r_ar = hl7_schema::classify_original_ack(complete, &prof, false);
+    io::println(f"transient={r_ar.code}:{r_ar.reason}");
+}

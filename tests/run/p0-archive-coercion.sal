@@ -1,0 +1,34 @@
+module p0_archive_coercion;
+import salus.clinical.hazard_models;
+
+fn main() {
+    var arch = hazard_models::coercion_archive_new();
+    // Undefined coercion policy -> review export (no main archive write)
+    let r_undef = hazard_models::archive_coerce_first_write(
+        &mut arch, "sop-23-undef", "PAT-HDR", "ORD-HDR", "px-v1", "PAT-ASSIGN", "ORD-ASSIGN", false
+    );
+    assert(r_undef.status == "REVIEW_EXPORT_UNDEFINED_POLICY");
+    assert(arch.stored.len() == 0 && arch.review_exports.len() == 1);
+
+    // Defined coercion policy -> first write coerces and records Original Attributes Sequence
+    let r_first = hazard_models::archive_coerce_first_write(
+        &mut arch, "sop-23-ok", "PAT-HDR", "ORD-HDR", "px-v1", "PAT-ASSIGN", "ORD-ASSIGN", true
+    );
+    assert(r_first.status == "COERCED_AND_ARCHIVED");
+    assert(r_first.stored_patient_id == "PAT-ASSIGN" && r_first.orig_patient_id == "PAT-HDR");
+    assert(arch.stored[0].has_orig_attr_seq);
+
+    // Post-coercion hash match -> idempotent; differing pixels -> conflict preserved; different target -> no re-coercion
+    let r_retry = hazard_models::archive_coerce_first_write(
+        &mut arch, "sop-23-ok", "PAT-HDR", "ORD-HDR", "px-v1", "PAT-ASSIGN", "ORD-ASSIGN", true
+    );
+    let r_diff_px = hazard_models::archive_coerce_first_write(
+        &mut arch, "sop-23-ok", "PAT-HDR", "ORD-HDR", "px-v2", "PAT-ASSIGN", "ORD-ASSIGN", true
+    );
+    let r_recoerce = hazard_models::archive_coerce_first_write(
+        &mut arch, "sop-23-ok", "PAT-HDR", "ORD-HDR", "px-v1", "PAT-OTHER", "ORD-OTHER", true
+    );
+    assert(r_retry.status == "IDEMPOTENT_POST_COERCION_MATCH");
+    assert(r_diff_px.status == "HASH_CONFLICT_PRESERVED");
+    assert(r_recoerce.status == "NO_RECOERCE_ALREADY_ARCHIVED");
+}

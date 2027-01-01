@@ -677,6 +677,16 @@ StoreDirectory::Removal StoreDirectory::remove(const std::string& name, std::str
     return Removal::Failed;
 }
 
+std::array<std::uint8_t, 32> recording_pseudonym_key() {
+    LocalKey master;
+    key_bytes(master.bytes, true);
+    std::array<std::uint8_t, 32> subkey{};
+    constexpr std::string_view domain = "salus-phi-pseudonym-v1";
+    crypto_blake2b_keyed(subkey.data(), subkey.size(), master.bytes.data(), master.bytes.size(),
+                         data(domain), domain.size());
+    return subkey;
+}
+
 #else
 SourceStore::SourceStore(const fs::path&, bool) { throw RecordError("recording requires macOS or Linux"); }
 SourceStore::~SourceStore() = default;
@@ -701,5 +711,95 @@ void prepare_destination(const fs::path&) { throw RecordError("recording require
 void prepare_recording(const fs::path& path) { prepare_destination(path); }
 void save_recording(const fs::path& path, const Recording&) { prepare_recording(path); }
 Recording load_recording(const fs::path&, RecordingFiles*) { throw RecordError("replay requires macOS or Linux"); }
+std::array<std::uint8_t, 32> recording_pseudonym_key() { throw RecordError("recording requires macOS or Linux"); }
 #endif
+
+namespace {
+bool is_ascii_alnum(unsigned char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+bool is_luhn_valid(std::string_view digits) {
+    int sum = 0;
+    bool dbl = false;
+    for (std::size_t i = digits.size(); i > 0; --i) {
+        int d = digits[i - 1] - '0';
+        if (dbl) {
+            d *= 2;
+            if (d > 9) d -= 9;
+        }
+        sum += d;
+        dbl = !dbl;
+    }
+    return (sum % 10) == 0;
+}
+
+char luhn_check_digit(std::string_view prefix) {
+    int sum = 0;
+    bool dbl = true;
+    for (std::size_t i = prefix.size(); i > 0; --i) {
+        int d = prefix[i - 1] - '0';
+        if (dbl) {
+            d *= 2;
+            if (d > 9) d -= 9;
+        }
+        sum += d;
+        dbl = !dbl;
+    }
+    return static_cast<char>('0' + ((10 - (sum % 10)) % 10));
+}
+
+std::string pseudonymize_token(std::string_view tok, const std::array<std::uint8_t, 32>& subkey) {
+    bool all_digits = true;
+    for (char ch : tok) {
+        if (ch < '0' || ch > '9') { all_digits = false; break; }
+    }
+    const bool preserve_luhn = all_digits && tok.size() >= 6 && is_luhn_valid(tok);
+    std::string out(tok.size(), '\0');
+    for (std::uint8_t attempt = 0; attempt < 8; ++attempt) {
+        std::array<std::uint8_t, 32> digest{};
+        std::string msg;
+        msg.reserve(tok.size() + 4);
+        msg.push_back(static_cast<char>(attempt));
+        msg.push_back(':');
+        msg.append(tok);
+        for (std::size_t pos = 0; pos < tok.size(); ++pos) {
+            if ((pos & 31u) == 0u) {
+                std::string blk = msg;
+                blk.push_back(static_cast<char>(pos / 32u));
+                crypto_blake2b_keyed(digest.data(), digest.size(), subkey.data(), subkey.size(),
+                                     reinterpret_cast<const std::uint8_t*>(blk.data()), blk.size());
+            }
+            const std::uint8_t b = digest[pos & 31u];
+            const char c = tok[pos];
+            if (c >= '0' && c <= '9') out[pos] = static_cast<char>('0' + (b % 10u));
+            else if (c >= 'A' && c <= 'Z') out[pos] = static_cast<char>('A' + (b % 26u));
+            else out[pos] = static_cast<char>('a' + (b % 26u));
+        }
+        if (preserve_luhn) {
+            out.back() = luhn_check_digit(std::string_view(out.data(), out.size() - 1));
+        }
+        if (out != tok) return out;
+    }
+    return out;
+}
+} // namespace
+
+std::string pseudonymize_phi_bytes(std::string_view input, const std::array<std::uint8_t, 32>& subkey) {
+    std::string result;
+    result.reserve(input.size());
+    std::size_t i = 0;
+    while (i < input.size()) {
+        if (!is_ascii_alnum(static_cast<unsigned char>(input[i]))) {
+            result.push_back(input[i++]);
+            continue;
+        }
+        const std::size_t start = i;
+        while (i < input.size() && is_ascii_alnum(static_cast<unsigned char>(input[i]))) ++i;
+        const std::string_view tok = input.substr(start, i - start);
+        if (tok.size() >= 2) result.append(pseudonymize_token(tok, subkey));
+        else result.append(tok);
+    }
+    return result;
+}
 } // namespace salus::replay

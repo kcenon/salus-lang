@@ -11,7 +11,8 @@
     "tests/g2/test_native_lifecycle_asan.py",
     "tests/prototype/shim_sanitizer_harness.c",
     "tests/fuzz/framing_fuzz.cc",
-    "tests/fuzz/mir_lower_fuzz.cc"
+    "tests/fuzz/mir_lower_fuzz.cc",
+    "tests/claims/CL-05"
   ],
   "verified_at": "2026-12-19",
   "approved_by": "kcenon"

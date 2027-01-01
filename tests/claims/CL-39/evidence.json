@@ -1,0 +1,17 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-39",
+  "status": "tested",
+  "scope": "prototype-p1b-p2-p3-scoped-tasks: task::scope joins children on normal exit, task::timeout_at cancels and drops same-thread children holding CL-15 outer shared borrows before parent mutation/drop across MIR, native (--release), and ASan, and spawn_parallel statically rejects borrowed references",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-39",
+    "tests/prototype/test_scoped_async_borrow.py",
+    "tests/prototype/test_wave2_claim_subscopes.py"
+  ],
+  "verified_at": "2027-01-01",
+  "approved_by": "kcenon"
+}

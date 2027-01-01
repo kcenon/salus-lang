@@ -1,0 +1,32 @@
+module cl11_accept_vec3_frames;
+// claim: CL-11
+// rule: Same-frame Vec3<Lps>/Vec3<Ras> operations and explicit LPS<->RAS vector and DICOM orientation transforms are accepted with hand-derived dot, cross, and right-handed normal results across all engines.
+// out: true
+// out: true
+// out: true
+// out: true
+
+import med.geometry.{Lps, Ras};
+import salus.clinical.volume;
+
+fn main() {
+    let row_lps = volume::Vec3::<Lps> { x: 1.0, y: 0.0, z: 0.0 };
+    let col_lps = volume::Vec3::<Lps> { x: 0.0, y: 1.0, z: 0.0 };
+    let n_lps = row_lps.cross(&col_lps);
+    io::println(row_lps.dot(&col_lps) == 0.0 && n_lps.z == 1.0);
+
+    let sum_lps = row_lps.add(&col_lps).scale(2.0);
+    io::println(sum_lps.x == 2.0 && sum_lps.y == 2.0 && sum_lps.z == 0.0);
+
+    let row_ras = volume::lps_vec_to_ras(&row_lps);
+    let back_lps = volume::ras_vec_to_lps(&row_ras);
+    io::println(row_ras.x == -1.0 && back_lps.x == 1.0);
+
+    let orient_lps = volume::DicomOrientation::<Lps> {
+        row_cos: row_lps,
+        col_cos: col_lps,
+        normal: n_lps,
+    };
+    let orient_ras = volume::lps_orientation_to_ras(&orient_lps);
+    io::println(orient_ras.row_cos.x == -1.0 && orient_ras.col_cos.y == -1.0 && orient_ras.normal.z == 1.0);
+}

@@ -1,0 +1,9 @@
+#![safety_class(C)]
+module cl49_reject_class_c_plaintext;
+// claim: CL-49
+// rule: Plaintext exemptions are forbidden in safety Class C even when risk, phi, and reason metadata are provided (E_PHI).
+
+fn main() {
+    #[allow(plaintext, risk = "RC-021", phi = "no-phi", reason = "isolated VLAN")] // reject: E_PHI
+    let _x = 1;
+}

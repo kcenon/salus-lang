@@ -1,0 +1,473 @@
+#![safety_class(B)]
+module salus.clinical.measure;
+
+import salus.clinical.volume;
+import salus.crypto;
+import salus.fs;
+import salus.strings;
+
+/// GPU / screen display pixel type produced by window-level tone mapping (`CL-33`).
+/// Private field prevents forging and keeps `Displayed` strictly incompatible with diagnostic `Volume3D` measurement APIs.
+export struct Displayed {
+    gray_u8: i32;
+
+    #[req("REQ-CL33-MEASURE")]
+    export fn luminance_u8(&self) -> i32 {
+        self.gray_u8
+    }
+}
+
+/// Rendered 2D display frame composed exclusively of display-only `Displayed` pixels (`CL-33`).
+export struct DisplayedFrame {
+    width: i32;
+    height: i32;
+    window_center: f64;
+    window_width: f64;
+    pixels: Vec<Displayed>;
+
+    #[req("REQ-CL33-MEASURE")]
+    export fn pixel_count(&self) -> i32 {
+        self.pixels.len()
+    }
+
+    #[req("REQ-CL33-MEASURE")]
+    export fn pixel_at(&self, r: i32, c: i32) -> Displayed? {
+        if r < 0 || r >= self.height || c < 0 || c >= self.width {
+            return None;
+        }
+        let idx = (r * self.width) + c;
+        let g = self.pixels[idx].gray_u8;
+        Some(Displayed { gray_u8: g })
+    }
+}
+
+/// Window-level tone mapping from calibrated HU to 8-bit screen `Displayed` pixel (`CL-33`).
+#[req("REQ-CL33-MEASURE")]
+export fn render_window_level_pixel(hu: f64, window_center: f64, window_width: f64) -> Displayed {
+    if window_width <= 0.0 || hu.is_nan() || window_center.is_nan() || window_width.is_nan() {
+        return Displayed { gray_u8: 0 };
+    }
+    let low = window_center - (window_width * 0.5);
+    let high = window_center + (window_width * 0.5);
+    if hu <= low {
+        return Displayed { gray_u8: 0 };
+    }
+    if hu >= high {
+        return Displayed { gray_u8: 255 };
+    }
+    let norm = (hu - low) / window_width;
+    let scaled = (norm * 255.0) + 0.5;
+    var g: i32 = 0;
+    var gf: f64 = 1.0;
+    while g < 255 && gf <= scaled {
+        g += 1;
+        gf = gf + 1.0;
+    }
+    Displayed { gray_u8: g }
+}
+
+/// Renders one slice of a `Volume3D` into a display-only `DisplayedFrame` (`CL-33`).
+#[req("REQ-CL33-MEASURE")]
+export fn render_slice_window_level(
+    vol: &volume::Volume3D,
+    z: i32,
+    window_center: f64,
+    window_width: f64,
+) -> Result<DisplayedFrame, volume::VolumeError> {
+    if z < 0 || z >= vol.depth {
+        return Err(volume::VolumeError { code: "E_SLICE_BOUNDS", detail: "slice index out of volume bounds" });
+    }
+    if window_width <= 0.0 {
+        return Err(volume::VolumeError { code: "E_INVALID_WINDOW", detail: "window_width must be positive" });
+    }
+    var out = Vec::<Displayed>::new();
+    var r: i32 = 0;
+    while r < vol.rows {
+        var c: i32 = 0;
+        while c < vol.cols {
+            let hu = vol.voxel_hu(z, r, c)?;
+            out.push(render_window_level_pixel(hu, window_center, window_width));
+            c += 1;
+        }
+        r += 1;
+    }
+    Ok(DisplayedFrame {
+        width: vol.cols,
+        height: vol.rows,
+        window_center: window_center,
+        window_width: window_width,
+        pixels: out,
+    })
+}
+
+/// Diagnostic single-voxel HU measurement on the deterministic CPU `Volume3D` path (`CL-33`, `CL-68`).
+/// Passing `Displayed` or `DisplayedFrame` fails statically with `E_TYPE`.
+#[req("REQ-CL33-MEASURE")]
+#[req("REQ-CL68-MEASURE")]
+export fn sample_hu(vol: &volume::Volume3D, z: i32, r: i32, c: i32) -> Result<f64, volume::VolumeError> {
+    vol.voxel_hu(z, r, c)
+}
+
+/// Deterministic sequential IEEE-754 CPU rectangular ROI mean HU over `[r0..=r1] x [c0..=c1]` (`CL-33`, `CL-68`).
+/// Passing `Displayed` or `DisplayedFrame` fails statically with `E_TYPE`.
+#[req("REQ-CL33-MEASURE")]
+#[req("REQ-CL68-MEASURE")]
+export fn roi_mean_hu(
+    vol: &volume::Volume3D,
+    z: i32,
+    r0: i32,
+    c0: i32,
+    r1: i32,
+    c1: i32,
+) -> Result<f64, volume::VolumeError> {
+    if z < 0 || z >= vol.depth || r0 < 0 || c0 < 0 || r1 < r0 || c1 < c0 || r1 >= vol.rows || c1 >= vol.cols {
+        return Err(volume::VolumeError { code: "E_ROI_BOUNDS", detail: "ROI coordinates out of volume bounds" });
+    }
+    var acc: f64 = 0.0;
+    var count: i32 = 0;
+    var r: i32 = r0;
+    while r <= r1 {
+        var c: i32 = c0;
+        while c <= c1 {
+            let hu = vol.voxel_hu(z, r, c)?;
+            acc = acc + hu;
+            count += 1;
+            c += 1;
+        }
+        r += 1;
+    }
+    Ok(acc / (count as f64))
+}
+
+/// Deterministic CPU 3D Euclidean distance in patient `Lps` coordinates (`CL-33`, `CL-68`, `CL-11`).
+/// Uses exact IEEE-754 `Point3<Lps>::distance` without FMA contraction or GPU display pixels.
+#[req("REQ-CL33-MEASURE")]
+#[req("REQ-CL68-MEASURE")]
+export fn distance_3d_mm(
+    vol: &volume::Volume3D,
+    z0: i32, r0: i32, c0: i32,
+    z1: i32, r1: i32, c1: i32,
+) -> Result<f64[mm], volume::VolumeError> {
+    let p0 = vol.voxel_to_lps_point(z0, r0, c0)?;
+    let p1 = vol.voxel_to_lps_point(z1, r1, c1)?;
+    let lps0 = Point3::<Lps>::new(p0.x * 1.0[mm], p0.y * 1.0[mm], p0.z * 1.0[mm]);
+    let lps1 = Point3::<Lps>::new(p1.x * 1.0[mm], p1.y * 1.0[mm], p1.z * 1.0[mm]);
+    Ok(lps0.distance(lps1))
+}
+
+/// Frame capture authorization mode (`CL-66`): disabled by default; requires explicit approval.
+export enum FrameCaptureMode {
+    Disabled,
+    Approved,
+}
+
+/// Policy governing saved `DisplayedFrame` captures (`CL-66`). Private fields prevent forging.
+export struct FrameCapturePolicy {
+    approved: bool;
+    consent_id: str;
+    retention_days: i32;
+
+    #[req("REQ-CL66-MEASURE")]
+    export fn mode(&self) -> FrameCaptureMode {
+        if self.approved {
+            FrameCaptureMode::Approved
+        } else {
+            FrameCaptureMode::Disabled
+        }
+    }
+
+    #[req("REQ-CL66-MEASURE")]
+    export fn is_approved(&self) -> bool {
+        self.approved
+    }
+}
+
+/// Structured error for `DisplayedFrame` capture policy, encryption, expiry, or audit failure (`CL-66`).
+export struct FrameCaptureError {
+    export code: str;
+    export detail: str;
+}
+
+/// Metadata recorded when an approved `DisplayedFrame` capture is encrypted and persisted (`CL-66`).
+export struct SealedFrameCaptureMeta {
+    export consent_id: str;
+    export created_unix_sec: i64;
+    export expires_unix_sec: i64;
+    export width: i32;
+    export height: i32;
+}
+
+fn has_capture_ctl_or_sep(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b < 32 || b == 127 || b == 124 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn parse_capture_f64(raw: str) -> f64? {
+    let s = strings::trim(raw);
+    let n = text::byte_len(s);
+    if n < 1 { return None; }
+    var i: i32 = 0;
+    var neg = false;
+    let first = text::byte_at(s, 0);
+    if first == 45 { neg = true; i = 1; } else if first == 43 { i = 1; }
+    if i >= n { return None; }
+    var acc: f64 = 0.0;
+    var frac_scale: f64 = 1.0;
+    var seen_dot = false;
+    var seen_digit = false;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b >= 48 && b <= 57 {
+            seen_digit = true;
+            let d = (b - 48) as f64;
+            if !seen_dot {
+                acc = (acc * 10.0) + d;
+            } else {
+                frac_scale = frac_scale * 0.1;
+                acc = acc + (d * frac_scale);
+            }
+        } else if b == 46 && !seen_dot {
+            seen_dot = true;
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    if !seen_digit { return None; }
+    if neg { Some(-acc) } else { Some(acc) }
+}
+
+fn nibble_hex(v: i32) -> str {
+    if v == 0 { return "0"; }
+    if v == 1 { return "1"; }
+    if v == 2 { return "2"; }
+    if v == 3 { return "3"; }
+    if v == 4 { return "4"; }
+    if v == 5 { return "5"; }
+    if v == 6 { return "6"; }
+    if v == 7 { return "7"; }
+    if v == 8 { return "8"; }
+    if v == 9 { return "9"; }
+    if v == 10 { return "a"; }
+    if v == 11 { return "b"; }
+    if v == 12 { return "c"; }
+    if v == 13 { return "d"; }
+    if v == 14 { return "e"; }
+    "f"
+}
+
+fn hex_nibble_val(b: i32) -> i32 {
+    if b >= 48 && b <= 57 { return b - 48; }
+    if b >= 97 && b <= 102 { return (b - 97) + 10; }
+    if b >= 65 && b <= 70 { return (b - 65) + 10; }
+    return -1;
+}
+
+/// Default frame-capture policy: disabled (`CL-66`).
+#[req("REQ-CL66-MEASURE")]
+export fn default_frame_capture_policy() -> FrameCapturePolicy {
+    FrameCapturePolicy {
+        approved: false,
+        consent_id: "",
+        retention_days: 0,
+    }
+}
+
+/// Constructs an explicitly approved frame-capture policy with bounded retention TTL (`1..=90` days) (`CL-66`).
+#[req("REQ-CL66-MEASURE")]
+export fn approved_frame_capture_policy(
+    consent_id: str,
+    retention_days: i32,
+) -> Result<FrameCapturePolicy, FrameCaptureError> {
+    let trimmed = strings::trim(consent_id);
+    if text::byte_len(trimmed) == 0 || has_capture_ctl_or_sep(trimmed) {
+        return Err(FrameCaptureError {
+            code: "E_CAPTURE_CONSENT",
+            detail: "approved frame capture requires a non-empty printable consent_id without '|'",
+        });
+    }
+    if retention_days < 1 || retention_days > 90 {
+        return Err(FrameCaptureError {
+            code: "E_CAPTURE_TTL",
+            detail: "frame capture retention_days must be within 1..=90 days",
+        });
+    }
+    Ok(FrameCapturePolicy {
+        approved: true,
+        consent_id: trimmed,
+        retention_days: retention_days,
+    })
+}
+
+/// Saves a `DisplayedFrame` under explicit approval, XChaCha20-Poly1305 encryption (`Secret<str>` key),
+/// bounded retention TTL, `0600` file permissions, and mandatory `trace::audit` recording (`CL-66`).
+#[req("REQ-CL66-MEASURE")]
+export fn capture_displayed_frame(
+    frame: &DisplayedFrame,
+    policy: &FrameCapturePolicy,
+    aead_key: &Secret<str>,
+    nonce_hex: str,
+    now_unix_sec: i64,
+    out_path: str,
+) -> Result<SealedFrameCaptureMeta, FrameCaptureError> {
+    if !policy.is_approved() {
+        return Err(FrameCaptureError {
+            code: "E_CAPTURE_DISABLED",
+            detail: "frame capture is disabled by default and requires explicit approval",
+        });
+    }
+    if text::byte_len(strings::trim(policy.consent_id)) == 0 || has_capture_ctl_or_sep(policy.consent_id) {
+        return Err(FrameCaptureError {
+            code: "E_CAPTURE_CONSENT",
+            detail: "invalid consent_id on frame capture policy",
+        });
+    }
+    if policy.retention_days < 1 || policy.retention_days > 90 {
+        return Err(FrameCaptureError {
+            code: "E_CAPTURE_TTL",
+            detail: "retention_days must be within 1..=90 days",
+        });
+    }
+    if now_unix_sec <= 0 {
+        return Err(FrameCaptureError {
+            code: "E_CAPTURE_TIME",
+            detail: "now_unix_sec must be positive",
+        });
+    }
+    if frame.width <= 0 || frame.height <= 0 || frame.pixels.len() != (frame.width * frame.height) {
+        return Err(FrameCaptureError {
+            code: "E_CAPTURE_FRAME",
+            detail: "invalid DisplayedFrame dimensions or pixel buffer",
+        });
+    }
+    if text::byte_len(nonce_hex) != 48 {
+        return Err(FrameCaptureError {
+            code: "E_CAPTURE_NONCE",
+            detail: "XChaCha20-Poly1305 nonce_hex must be 48 hex chars (24 bytes)",
+        });
+    }
+    let expires_unix_sec: i64 = now_unix_sec + ((policy.retention_days as i64) * 86400);
+    trace::audit(
+        f"frame_capture:seal:consent={policy.consent_id}:ttl_days={policy.retention_days}:dims={frame.width}x{frame.height}"
+    );
+    var px_hex = "";
+    var i: i32 = 0;
+    let total = frame.pixels.len();
+    while i < total {
+        let g = frame.pixels[i].gray_u8;
+        let hi = nibble_hex((g / 16) % 16);
+        let lo = nibble_hex(g % 16);
+        px_hex = f"{px_hex}{hi}{lo}";
+        i += 1;
+    }
+    let payload = f"SALFRAME1|{frame.width}|{frame.height}|{frame.window_center}|{frame.window_width}|{px_hex}";
+    let ad = f"salus.frame_capture.v1|{policy.consent_id}|{now_unix_sec}|{expires_unix_sec}|{frame.width}|{frame.height}";
+    let sealed_hex = match crypto::aead_seal_hex_secret(aead_key, nonce_hex, ad, payload) {
+        Ok(ct) => ct,
+        Err(e) => return Err(FrameCaptureError { code: "E_CAPTURE_CRYPTO", detail: e.message }),
+    };
+    let bundle = f"SALFRAME1\n{ad}\n{nonce_hex}\n{sealed_hex}\n";
+    let rc = fs::write_text(out_path, bundle);
+    if rc < 0 {
+        return Err(FrameCaptureError { code: "E_CAPTURE_IO", detail: "failed to write sealed frame capture" });
+    }
+    Ok(SealedFrameCaptureMeta {
+        consent_id: policy.consent_id,
+        created_unix_sec: now_unix_sec,
+        expires_unix_sec: expires_unix_sec,
+        width: frame.width,
+        height: frame.height,
+    })
+}
+
+/// Opens an encrypted `DisplayedFrame` capture after enforcing TTL expiry, AEAD authentication, and audit logging (`CL-66`).
+#[req("REQ-CL66-MEASURE")]
+export fn open_captured_frame(
+    bundle_path: str,
+    aead_key: &Secret<str>,
+    now_unix_sec: i64,
+) -> Result<DisplayedFrame, FrameCaptureError> {
+    if now_unix_sec <= 0 {
+        return Err(FrameCaptureError { code: "E_CAPTURE_TIME", detail: "now_unix_sec must be positive" });
+    }
+    let raw = match fs::try_read_text_auto(bundle_path) {
+        Ok(text_val) => text_val,
+        Err(e) => return Err(FrameCaptureError { code: "E_CAPTURE_IO", detail: e.detail }),
+    };
+    if text::field_count(raw, "\n") < 4 {
+        return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "truncated frame capture bundle" });
+    }
+    let magic = text::field(raw, "\n", 0);
+    let ad = text::field(raw, "\n", 1);
+    let nonce_hex = text::field(raw, "\n", 2);
+    let sealed_hex = text::field(raw, "\n", 3);
+    if magic != "SALFRAME1" || text::field_count(ad, "|") != 6 {
+        return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "invalid frame capture header" });
+    }
+    if text::field(ad, "|", 0) != "salus.frame_capture.v1" {
+        return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "unsupported frame capture schema" });
+    }
+    let consent_id = text::field(ad, "|", 1);
+    let expires_unix = match strings::parse_i64(text::field(ad, "|", 3)) {
+        Some(v) => v,
+        None => return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "invalid expires timestamp" }),
+    };
+    let plaintext = match crypto::aead_open_str_secret(aead_key, nonce_hex, ad, sealed_hex) {
+        Ok(pt) => pt,
+        Err(e) => return Err(FrameCaptureError { code: "E_CAPTURE_AUTH", detail: e.message }),
+    };
+    if now_unix_sec > expires_unix {
+        return Err(FrameCaptureError { code: "E_CAPTURE_EXPIRED", detail: "frame capture retention TTL has expired" });
+    }
+    if text::field_count(plaintext, "|") != 6 || text::field(plaintext, "|", 0) != "SALFRAME1" {
+        return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "invalid decrypted frame payload" });
+    }
+    let width = match strings::parse_i32(text::field(plaintext, "|", 1)) {
+        Some(v) => v,
+        None => return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "invalid width" }),
+    };
+    let height = match strings::parse_i32(text::field(plaintext, "|", 2)) {
+        Some(v) => v,
+        None => return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "invalid height" }),
+    };
+    let wc = match parse_capture_f64(text::field(plaintext, "|", 3)) {
+        Some(v) => v,
+        None => return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "invalid window_center" }),
+    };
+    let ww = match parse_capture_f64(text::field(plaintext, "|", 4)) {
+        Some(v) => v,
+        None => return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "invalid window_width" }),
+    };
+    let px_hex = text::field(plaintext, "|", 5);
+    let expected = width * height;
+    if width <= 0 || height <= 0 || text::byte_len(px_hex) != (expected * 2) {
+        return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "pixel buffer length mismatch" });
+    }
+    var pixels = Vec::<Displayed>::new();
+    var idx: i32 = 0;
+    while idx < expected {
+        let hi = hex_nibble_val(text::byte_at(px_hex, idx * 2));
+        let lo = hex_nibble_val(text::byte_at(px_hex, (idx * 2) + 1));
+        if hi < 0 || lo < 0 {
+            return Err(FrameCaptureError { code: "E_CAPTURE_FORMAT", detail: "invalid pixel hex" });
+        }
+        pixels.push(Displayed { gray_u8: (hi * 16) + lo });
+        idx += 1;
+    }
+    trace::audit(f"frame_capture:open:consent={consent_id}:dims={width}x{height}");
+    Ok(DisplayedFrame {
+        width: width,
+        height: height,
+        window_center: wc,
+        window_width: ww,
+        pixels: pixels,
+    })
+}

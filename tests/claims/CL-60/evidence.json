@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-60",
+  "status": "tested",
+  "scope": "prototype-trace-cli: salus trace reports missing requirement implementations (E_TRACE_IMPLEMENTATION), unlinked exported functions (E_TRACE_PUBLIC), and risk controls lacking #[verifies] tests (E_TRACE_TEST)",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_cli_evidence_coverage.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

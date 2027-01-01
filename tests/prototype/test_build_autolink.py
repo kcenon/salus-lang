@@ -656,6 +656,247 @@ class BuildAutolinkTests(unittest.TestCase):
                 ["kcenon::thread", "kcenon::container", "kcenon::database", "kcenon::pacs+pacs_bridge"],
             )
 
+    def test_combined_pacs_network_client_autolink_and_provenance(self) -> None:
+        combined_2domain_src = """\
+module pacs_net_combined;
+
+import salus.tls;
+import salus.http;
+import salus.dicom;
+
+fn main() -> i32 {
+    let net_be: str = tls::backend_name();
+    let pacs_be: str = dicom::backend_name();
+    let ds: i32 = dicom::new_dataset();
+    if ds < 1 {
+        return 11;
+    }
+    if dicom::set_tag(ds, "00080060", "CS", "CT") != 0 {
+        return 12;
+    }
+    let mod_val: str = dicom::get_tag(ds, "00080060");
+    if dicom::free_dataset(ds) != 0 || mod_val != "CT" {
+        return 13;
+    }
+    io::println(net_be);
+    io::println(pacs_be);
+    io::println(f"MOD={mod_val}");
+    return 0;
+}
+"""
+        combined_v2_src = """\
+module pacs_v2_combined;
+
+import salus.tls;
+import salus.http;
+import salus.pacs.v2;
+import salus.pacs.client;
+import salus.dicom;
+
+fn main() -> i32 {
+    let net_be: str = tls::backend_name();
+    let pacs_be: str = dicom::backend_name();
+    let qpath: str = match v2::build_patients_list_path(10, 0, "patient_id_asc", "", "") {
+        Ok(p) => p,
+        Err(_) => return 10,
+    };
+    let ds: i32 = dicom::new_dataset();
+    if ds < 1 {
+        return 11;
+    }
+    if dicom::set_tag(ds, "00080060", "CS", "MR") != 0 || dicom::free_dataset(ds) != 0 {
+        return 12;
+    }
+    io::println(net_be);
+    io::println(pacs_be);
+    io::println(qpath);
+    return 0;
+}
+"""
+        san_on = (
+            os.environ.get("SALUS_TEST_SANITIZERS", "").strip() == "1"
+            or os.environ.get("SALUS_ENABLE_SANITIZERS", "").strip() == "1"
+        )
+        san_rt_lib = SALUS.parent / "libsalus_rt_sanitized.a"
+        use_san_rt = san_on and san_rt_lib.is_file()
+        prefix_env = os.environ.get("SALUS_KCENON_PREFIX", "").strip()
+        prefix_dir = (
+            Path(prefix_env)
+            if prefix_env
+            else (ROOT / (".salus-build/kcenon-build-asan" if san_on else ".salus-build/kcenon-build"))
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src_2d = tmp_path / "combined_2d.sal"
+            src_v2 = tmp_path / "combined_v2.sal"
+            src_2d.write_text(combined_2domain_src, encoding="utf-8")
+            src_v2.write_text(combined_v2_src, encoding="utf-8")
+
+            # 1) Standalone combined build + run + V49 AST/MIR native-FFI rejection separation.
+            exe_std = tmp_path / "combined_std"
+            bld_std = subprocess.run(
+                [str(SALUS), "build", *(["--sanitize-native"] if use_san_rt else []), "-o", str(exe_std), str(src_v2)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld_std.returncode, 0, f"standalone combined build failed:\n{bld_std.stderr}")
+            run_env = dict(os.environ)
+            if use_san_rt:
+                run_env["ASAN_OPTIONS"] = "detect_leaks=0:detect_container_overflow=0:halt_on_error=1"
+                run_env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
+            run_std = subprocess.run([str(exe_std)], env=run_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run_std.returncode, 0, f"standalone combined run failed:\n{run_std.stderr}")
+            self.assertEqual(
+                [ln.strip() for ln in run_std.stdout.splitlines() if ln.strip()],
+                ["standalone-openssl", "standalone-dicom", "/api/v2/patients?limit=10&offset=0&sort_by=patient_id_asc"],
+            )
+
+            for engine in ("ast", "mir"):
+                with self.subTest(expected_ffi_reject_engine=engine):
+                    rej = subprocess.run(
+                        [str(SALUS), "run", "--engine", engine, str(src_v2)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertNotEqual(rej.returncode, 0, f"{engine} unexpectedly executed native FFI combined client")
+                    self.assertRegex(rej.stderr, r"E_EXTERN|E_FFI|E_EXEC|FFI|extern|not supported|unsupported")
+
+            # 2) Explicit single-adapter missing-artifact failure checks (network-only & pacs-only prefixes).
+            def _make_single_prefix(tag: str, files: list[str]) -> Path:
+                pdir = tmp_path / f"prefix_{tag}"
+                pdir.mkdir(parents=True)
+                for rel in files:
+                    f = pdir / rel
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_bytes(b"!<arch>\n")
+                kcenon_deps.write_link_manifest(pdir, sanitizers=False)
+                return pdir
+
+            net_only = _make_single_prefix(
+                "net_only",
+                [
+                    kcenon_deps.ADAPTER_SPECS["network"]["adapter_archive"],
+                    *kcenon_deps.ADAPTER_SPECS["network"]["dep_archives"],
+                ],
+            )
+            pacs_only = _make_single_prefix(
+                "pacs_only",
+                [
+                    kcenon_deps.ADAPTER_SPECS["pacs"]["adapter_archive"],
+                    *kcenon_deps.ADAPTER_SPECS["pacs"]["dep_archives"],
+                    "libsimdutf.a",
+                ],
+            )
+            for tag, pdir, exp_missing in (
+                ("network-only", net_only, "libsalus_rt_kcenon_pacs.a"),
+                ("pacs-only", pacs_only, "libsalus_rt_kcenon_net.a"),
+            ):
+                with self.subTest(single_adapter_prefix=tag):
+                    fail_bld = subprocess.run(
+                        [str(SALUS), "build", "--backend=kcenon", "--kcenon-prefix", str(pdir), "-o", str(tmp_path / f"fail_{tag}"), str(src_2d)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertNotEqual(fail_bld.returncode, 0, f"{tag} unexpectedly built combined client")
+                    self.assertIn(exp_missing, fail_bld.stderr)
+
+            # 3) Live combined network+pacs stamp provenance + explicit/CLI/.salproj builds (zero skips when live).
+            has_live_both = (
+                (prefix_dir / "libsalus_rt_kcenon_net.a").is_file()
+                and (prefix_dir / "libsalus_rt_kcenon_pacs.a").is_file()
+            )
+            if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1" and not has_live_both:
+                return
+            self.assertTrue(has_live_both, f"SALUS_TEST_KCENON_LIVE=1 requires built network+pacs archives under {prefix_dir}")
+
+            stamp_report = kcenon_deps.verify_build_stamp(
+                prefix_dir, adapters=["network", "pacs"], expected_sanitizers=san_on
+            )
+            self.assertTrue(stamp_report["ok"], f"provenance check failed: {stamp_report['mismatches']}")
+            self.assertEqual(len(stamp_report["archives"]), 17)
+
+            poison_bin = tmp_path / "poison-bin"
+            poison_bin.mkdir()
+            for py_name in ("python3", "python"):
+                shim = poison_bin / py_name
+                shim.write_text('#!/bin/sh\necho "PYTHON_MUST_NOT_RUN" >&2\nexit 99\n', encoding="utf-8")
+                shim.chmod(0o755)
+            poison_env = dict(os.environ)
+            poison_env["PATH"] = f"{poison_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+            poison_env["SALUS_KCENON_PREFIX"] = str(prefix_dir)
+
+            _, explicit_args = kcenon_deps._collect_link_args(["network", "pacs"], prefix_dir)
+            if use_san_rt:
+                explicit_args.append("-fsanitize=address,undefined")
+
+            exe_exp = tmp_path / "combined_explicit"
+            cmd_exp = [str(SALUS), "build", *(["--sanitize-native"] if use_san_rt else [])]
+            for flag in explicit_args:
+                cmd_exp.extend(["--link-arg", flag])
+            cmd_exp.extend(["-o", str(exe_exp), str(src_v2)])
+            bld_exp = subprocess.run(cmd_exp, capture_output=True, text=True, timeout=60)
+            self.assertEqual(bld_exp.returncode, 0, f"explicit link build failed:\n{bld_exp.stderr}")
+            run_exp = subprocess.run([str(exe_exp)], env=run_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run_exp.returncode, 0, run_exp.stderr)
+            self.assertEqual(
+                [ln.strip() for ln in run_exp.stdout.splitlines() if ln.strip()],
+                ["kcenon::network", "kcenon::pacs+pacs_bridge", "/api/v2/patients?limit=10&offset=0&sort_by=patient_id_asc"],
+            )
+
+            # CLI autolink: auto-detected 2-domain (no --kcenon-adapter) + explicit network,pacs on v2 client
+            exe_cli_2d = tmp_path / "combined_cli_2d"
+            bld_cli_2d = subprocess.run(
+                [str(SALUS), "build", *(["--sanitize-native"] if use_san_rt else []), "--backend=kcenon", "--kcenon-prefix", str(prefix_dir), "-o", str(exe_cli_2d), str(src_2d)],
+                env=poison_env, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld_cli_2d.returncode, 0, f"CLI autolink 2d failed:\n{bld_cli_2d.stderr}")
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", bld_cli_2d.stderr)
+            run_cli_2d = subprocess.run([str(exe_cli_2d)], env=run_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run_cli_2d.returncode, 0, run_cli_2d.stderr)
+            self.assertEqual(
+                [ln.strip() for ln in run_cli_2d.stdout.splitlines() if ln.strip()],
+                ["kcenon::network", "kcenon::pacs+pacs_bridge", "MOD=CT"],
+            )
+
+            exe_cli_v2 = tmp_path / "combined_cli_v2"
+            bld_cli_v2 = subprocess.run(
+                [
+                    str(SALUS), "build", *(["--sanitize-native"] if use_san_rt else []),
+                    "--backend=kcenon", "--kcenon-prefix", str(prefix_dir),
+                    "--kcenon-adapter", "network", "--kcenon-adapter", "pacs",
+                    "-o", str(exe_cli_v2), str(src_v2),
+                ],
+                env=poison_env, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld_cli_v2.returncode, 0, f"CLI autolink v2 failed:\n{bld_cli_v2.stderr}")
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", bld_cli_v2.stderr)
+            run_cli_v2 = subprocess.run([str(exe_cli_v2)], env=run_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run_cli_v2.returncode, 0, run_cli_v2.stderr)
+            self.assertEqual(
+                [ln.strip() for ln in run_cli_v2.stdout.splitlines() if ln.strip()],
+                ["kcenon::network", "kcenon::pacs+pacs_bridge", "/api/v2/patients?limit=10&offset=0&sort_by=patient_id_asc"],
+            )
+
+            # .salproj autolink with runtime_backend "kcenon"; kcenon_adapters "network,pacs";
+            proj_v2 = tmp_path / "combined_v2.salproj"
+            proj_v2.write_text(
+                'entry "combined_v2.sal";\n'
+                'runtime_backend "kcenon";\n'
+                'kcenon_adapters "network,pacs";\n',
+                encoding="utf-8",
+            )
+            exe_proj_v2 = tmp_path / "combined_proj_v2"
+            bld_proj_v2 = subprocess.run(
+                [str(SALUS), "build", *(["--sanitize-native"] if use_san_rt else []), "-o", str(exe_proj_v2), str(proj_v2)],
+                env=poison_env, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld_proj_v2.returncode, 0, f".salproj autolink failed:\n{bld_proj_v2.stderr}")
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", bld_proj_v2.stderr)
+            run_proj_v2 = subprocess.run([str(exe_proj_v2)], env=run_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run_proj_v2.returncode, 0, run_proj_v2.stderr)
+            self.assertEqual(
+                [ln.strip() for ln in run_proj_v2.stdout.splitlines() if ln.strip()],
+                ["kcenon::network", "kcenon::pacs+pacs_bridge", "/api/v2/patients?limit=10&offset=0&sort_by=patient_id_asc"],
+            )
+
     def test_kcenon_lockfile_sbom_and_provenance_soup(self) -> None:
         lock_path = ROOT / "runtime/adapters/kcenon.lock.json"
         self.assertTrue(lock_path.is_file(), "runtime/adapters/kcenon.lock.json must exist")

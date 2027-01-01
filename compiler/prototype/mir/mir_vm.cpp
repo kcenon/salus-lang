@@ -117,6 +117,39 @@ void Machine::debug_panic(const char* kind, Position pos) { panic(kind, pos); }
 
 void Machine::drop_entry_value(Value v) { drop_value(std::move(v)); }
 
+void Machine::drop_session_bindings(std::vector<Value>& values) {
+    cleanup(values.size(), [&](std::size_t idx) {
+        const std::size_t rev = values.size() - 1 - idx;
+        drop_value(std::exchange(values[rev], Value{}));
+    });
+    values.clear();
+}
+
+void Machine::capture_repl_outputs(Frame& frame) {
+    if (!repl_outputs_) return;
+    const auto& out_slots = frame.image->repl_binding_outputs;
+    repl_outputs_->clear();
+    repl_outputs_->reserve(out_slots.size());
+    if (repl_cell_ref_targets_) {
+        repl_cell_ref_targets_->assign(out_slots.size(), std::nullopt);
+        for (std::size_t i = 0; i < out_slots.size(); ++i) {
+            const Index sidx = out_slots[i];
+            if (frame.function->slots.at(sidx) != Type::CellRef) continue;
+            if (const auto* rp = std::get_if<RawPtrValue>(&frame.slots.at(sidx)); rp && rp->cell) {
+                for (std::size_t j = 0; j < out_slots.size(); ++j) {
+                    if (rp->cell == &frame.slots.at(out_slots[j])) {
+                        (*repl_cell_ref_targets_)[i] = j;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    for (Index sidx : out_slots) {
+        repl_outputs_->push_back(std::exchange(frame.slots.at(sidx), Value{}));
+    }
+}
+
 void Machine::drain_session_channels() {
     if (!session_) return;
     for (auto& entry : session_->channels) {
@@ -240,7 +273,7 @@ const std::vector<FastInst>& Machine::get_fast_code(const Module& image, const F
                     if (op == "+") fi.op = FastOp::AddF64;
                     else if (op == "-") fi.op = FastOp::SubF64;
                     else if (op == "*") fi.op = FastOp::MulF64;
-                    else if (op == "/") fi.op = FastOp::DivF64;
+                    else if (op == "/" && ins.integer == 0) fi.op = FastOp::DivF64;
                     else if (op == "<") fi.op = FastOp::LtF64;
                     else if (op == "<=") fi.op = FastOp::LeF64;
                     else if (op == ">") fi.op = FastOp::GtF64;
@@ -368,6 +401,10 @@ std::istream& Machine::input_stream() const {
 }
 
 void Machine::store_live_io_result(Frame& frame, const Instruction& inst, live_io::Result result) {
+    std::optional<Position> arg_taint;
+    if (precision_) {
+        arg_taint = precision_->any_arg_taint(frame, inst);
+    }
     if (result.resource) {
         auto object = std::make_shared<Object>();
         object->origin = frame.image;
@@ -381,6 +418,37 @@ void Machine::store_live_io_result(Frame& frame, const Instruction& inst, live_i
         if (inst.dst != none) store(frame, inst.dst, result.integer64);
     } else if (inst.dst != none) {
         store(frame, inst.dst, result.integer);
+    }
+    if (precision_ && arg_taint.has_value()) {
+        const auto op = static_cast<live_io::Op>(inst.integer);
+        const bool dst_propagates =
+            op == live_io::Op::BytesFromText || op == live_io::Op::BytesToText ||
+            op == live_io::Op::JsonGetStr || op == live_io::Op::JsonEscape ||
+            op == live_io::Op::JsonGetNumStr || op == live_io::Op::MapGet;
+        if (dst_propagates && inst.dst != none) {
+            const std::uint64_t dst_alloc =
+                inst.dst < frame.slot_alloc_ids.size() ? frame.slot_alloc_ids[inst.dst] : 0;
+            precision_->set_slot_taint(frame.precise_frame_id, inst.dst, dst_alloc, *arg_taint);
+            if (inst.dst < frame.slots.size()) {
+                if (auto* obj = std::get_if<ObjectHandle>(&frame.slots[inst.dst]); obj != nullptr && *obj != nullptr) {
+                    precision_->ensure_object_allocs(**obj);
+                    precision_->set_alloc_taint((*obj)->alloc_id, *arg_taint);
+                }
+            }
+        }
+        if ((op == live_io::Op::BytesPush || op == live_io::Op::MapSet) && !inst.args.empty()) {
+            const Index container_slot = inst.args[0];
+            const std::uint64_t container_alloc =
+                container_slot < frame.slot_alloc_ids.size() ? frame.slot_alloc_ids[container_slot] : 0;
+            precision_->set_slot_taint(frame.precise_frame_id, container_slot, container_alloc, *arg_taint);
+            if (container_slot < frame.slots.size()) {
+                if (auto* obj = std::get_if<ObjectHandle>(&frame.slots[container_slot]);
+                    obj != nullptr && *obj != nullptr) {
+                    precision_->ensure_object_allocs(**obj);
+                    precision_->set_alloc_taint((*obj)->alloc_id, *arg_taint);
+                }
+            }
+        }
     }
 }
 
@@ -416,6 +484,7 @@ std::vector<Value> Machine::acquire_slots(std::size_t count) {
 }
 
 void Machine::pop_frame() {
+    if (precision_) precision_->on_pop_frame(frames_.back());
     auto slots = std::move(frames_.back().slots);
     frames_.pop_back();
     slots.clear();
@@ -443,7 +512,8 @@ void Machine::push_frame(const Module& origin, Index index, Index result_slot,
     const Function& fn = image->functions.at(index);
     const bool in_phi_map = fn.phi_map_body || (!frames_.empty() && frames_.back().in_phi_map);
     frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), acquire_slots(fn.slots.size()),
-                            0, result_slot, debugger_ ? debugger_->frame_started() : 0, none, none, {}, in_phi_map});
+                            0, result_slot, debugger_ ? debugger_->frame_started() : 0, none, none, {}, in_phi_map, 0, {}});
+    if (precision_) precision_->on_push_frame(frames_.back());
     if (debugger_ && debugger_->live && !job_image_)
         frames_.back().call_lease = debugger_->live->retain_call_requirements(fn.call_requirements);
 }
@@ -902,7 +972,11 @@ Machine::RenderedValue Machine::render(const Frame& frame, const Binding& bindin
     }
     if (binding.type == "task::Priority")
         return {"task::Priority::" + std::string(job_priority_names.at(std::get<std::int32_t>(value)))};
-    return render_value(*frame.image, value, type, binding.unit, false, 0);
+    RenderedValue rv = render_value(*frame.image, value, type, binding.unit, false, 0);
+    if (precision_ && precision_->get_slot_taint(frame.precise_frame_id, binding.slot).has_value()) {
+        rv.text += " [phi-tainted]";
+    }
+    return rv;
 }
 
 std::vector<DebugFrame> Machine::debug_stack(std::optional<Position> fault) const {
@@ -1000,7 +1074,28 @@ void Machine::store(Frame& frame, Index dst, Value value) {
     if (dst >= frame.slots.size()) {
         throw std::logic_error("mir::run: destination slot out of range");
     }
+    if (precision_) {
+        const std::uint64_t alloc_id = dst < frame.slot_alloc_ids.size() ? frame.slot_alloc_ids[dst] : 0;
+        precision_->on_owner_write(alloc_id);
+        precision_->clear_slot_taint(frame.precise_frame_id, dst, alloc_id);
+    }
     frame.slots[dst] = std::move(value);
+}
+
+void Machine::propagate_slot_taint(Frame& frame, Index dst, std::optional<Position> origin) {
+    if (!precision_ || dst == none || !origin.has_value()) return;
+    const std::uint64_t alloc_id = dst < frame.slot_alloc_ids.size() ? frame.slot_alloc_ids[dst] : 0;
+    precision_->set_slot_taint(frame.precise_frame_id, dst, alloc_id, *origin);
+}
+
+void Machine::check_precise_access(const RawPtrValue& rp, bool is_write, std::optional<Type> access_type,
+                                   std::size_t count, Position pos) {
+    if (!precision_) return;
+    std::string err;
+    if (!precision_->check_access(rp, is_write, access_type, count, err)) {
+        hit("panic.precision_ub", pos);
+        fail("precision_ub", pos, std::move(err));
+    }
 }
 
 bool Machine::try_eval_builtin_crypto_extern(Frame& frame, const Instruction& inst, const Module::ExternDecl& ext) {
@@ -1106,6 +1201,8 @@ void Machine::drop_value(Value value) {
             handle->retain_gap = {};
             handle->arc.reset();
             handle->sync_resource.reset();
+            handle->alloc_id = 0;
+            handle->field_alloc_ids.clear();
             object_pool_.push_back(std::move(handle));
         }
     }
@@ -1173,6 +1270,7 @@ void Machine::release(const ObjectHandle& object) {
                 unwind_note(error);
             }
         }
+        if (precision_) precision_->on_release_object(*cur);
         for (Value& field : cur->children) {
             Value child = std::exchange(field, Value{});
             if (auto* obj = std::get_if<ObjectHandle>(&child); obj && *obj) {
@@ -1539,6 +1637,12 @@ bool Machine::run_fast(std::size_t base, bool stop_on_fallback) {
                 break;
             }
             case FastOp::ReturnSimple: {
+                if (frames_.size() == 1 && repl_outputs_ != nullptr) {
+                    frame->pc = pc;
+                    if (stop_on_fallback) return false;
+                    step();
+                    break;
+                }
                 Value ret = fi.argc ? std::move(slots[fi.a]) : Value{};
                 const Index result_slot = frame->result_slot;
                 pop_frame();
@@ -1563,7 +1667,7 @@ bool Machine::run_fast(std::size_t base, bool stop_on_fallback) {
 
 void Machine::run_frames(std::size_t base) {
     try {
-        if (!hits_ && !debugger_) {
+        if (!hits_ && !debugger_ && !precision_) {
             run_fast(base);
         } else {
             while (frames_.size() > base) {
@@ -1816,6 +1920,10 @@ Value Machine::binary(const Instruction& inst, Type lhs_type, const Value& left,
         if (c == '%') throw std::logic_error("mir::run: `%` requires integer operands");
         if (const auto* a = std::get_if<float>(&left)) {
             const auto b = as<float>(right);
+            if (c == '/' && inst.integer == 1) {
+                if (b == 0.0f) return std::numeric_limits<float>::quiet_NaN();
+                return float32_arithmetic('/', *a, b);
+            }
             if (c == '/' && b == 0.0f) fail("division", inst.pos, "division by zero");
             const auto result = float32_arithmetic(c, *a, b);
             if (!std::isfinite(result))
@@ -1824,6 +1932,10 @@ Value Machine::binary(const Instruction& inst, Type lhs_type, const Value& left,
         }
         const double a = as<double>(left);
         const double b = as<double>(right);
+        if (c == '/' && inst.integer == 1) {
+            if (b == 0.0) return std::numeric_limits<double>::quiet_NaN();
+            return a / b;
+        }
         double r = 0;
         switch (c) {
         case '+': r = a + b; break;
@@ -1899,8 +2011,24 @@ void Machine::display(const Module& module, std::string& text, Type type, std::s
 }
 
 void Machine::print(const Frame& frame, const Instruction& inst, const Value& value) {
+    if (precision_) {
+        precision_->warn_if_tainted_sink(precision_->get_slot_taint(frame.precise_frame_id, inst.args.at(0)),
+                                         "io::println", inst.pos, audit_);
+        if (precision_->suppress_output()) return;
+    }
+    const Type slot_type = frame.function->slots.at(inst.args.at(0));
+    if (mask_output_) {
+        if (slot_type == Type::Text || slot_type == Type::Phi || slot_type == Type::PatientId) {
+            out_ << "<masked>\n";
+            return;
+        }
+        if (slot_type == Type::Char) {
+            out_ << salus::format_char_literal(as<std::uint32_t>(value)) << '\n';
+            return;
+        }
+    }
     std::string line;
-    display(*frame.image, line, frame.function->slots.at(inst.args.at(0)), inst.text, value);
+    display(*frame.image, line, slot_type, inst.text, value);
     out_ << line << '\n';
 }
 
@@ -1908,11 +2036,13 @@ void Machine::format(Frame& frame, const Instruction& inst) {
     if (inst.format_units.size() != inst.args.size()) {
         throw std::logic_error("mir::run: format units do not match its operands");
     }
+    const auto taint = precision_ ? precision_->any_arg_taint(frame, inst) : std::nullopt;
     std::string text;
     for (std::size_t i = 0; i < inst.args.size(); ++i) {
         display(*frame.image, text, frame.function->slots.at(inst.args[i]), inst.format_units[i], arg(frame, inst, i));
     }
     store(frame, inst.dst, std::move(text));
+    propagate_slot_taint(frame, inst.dst, taint);
 }
 
 const ArrayShape& Machine::array_shape(const Frame& frame, Index slot) const {
@@ -1935,9 +2065,19 @@ void Machine::make_object(Frame& frame, const Instruction& inst, std::size_t cou
     object->retained = frame.retained;
     object->type = frame.function->slots.at(inst.dst);
     object->created = inst.pos;
+    object->alloc_id = 0;
+    object->field_alloc_ids.clear();
     object->children.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
         object->children.push_back(operand(frame, inst, i));
+    }
+    if (precision_) {
+        precision_->ensure_object_allocs(*object);
+        for (std::size_t i = 0; i < count && i < inst.args.size() && i < object->field_alloc_ids.size(); ++i) {
+            if (auto t = precision_->get_slot_taint(frame.precise_frame_id, inst.args[i])) {
+                precision_->set_alloc_taint(object->field_alloc_ids[i], *t);
+            }
+        }
     }
     store(frame, inst.dst, std::move(object));
 }
@@ -1965,6 +2105,12 @@ void Machine::make_array(Frame& frame, const Instruction& inst) {
             array->elements.push_back(slot(frame, src));
         }
     }
+    if (precision_) {
+        precision_->ensure_array_alloc(*array, shape.element, static_cast<std::size_t>(shape.length));
+        if (auto t = precision_->any_arg_taint(frame, inst)) {
+            precision_->set_alloc_taint(array->alloc_id, *t);
+        }
+    }
     store(frame, inst.dst, ArrayHandle(std::move(array)));
 }
 
@@ -1975,7 +2121,9 @@ void Machine::index_array(Frame& frame, const Instruction& inst) {
     const Value* receiver_ptr = &arg(frame, inst, 0);
     const Type arr_type = from_ref ? frame.image->refs.at(raw_slot_t.shape).element : raw_slot_t;
     if (from_ref) {
-        receiver_storage = *static_cast<Value*>(as<RawPtrValue>(*receiver_ptr).cell);
+        const auto& rp = as<RawPtrValue>(*receiver_ptr);
+        check_precise_access(rp, false, std::nullopt, 1, inst.pos);
+        receiver_storage = *static_cast<Value*>(rp.cell);
         receiver_ptr = &receiver_storage;
     }
     const Value& receiver = *receiver_ptr;
@@ -1986,16 +2134,23 @@ void Machine::index_array(Frame& frame, const Instruction& inst) {
         fail("bounds", inst.pos, "array index out of bounds");
     }
     if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
-        auto& cell = (*object)->children.at(static_cast<std::size_t>(index));
+        const auto idx_u = static_cast<std::size_t>(index);
+        const auto taint = (precision_ && idx_u < (*object)->field_alloc_ids.size())
+                               ? precision_->get_alloc_taint((*object)->field_alloc_ids[idx_u])
+                               : std::nullopt;
+        auto& cell = (*object)->children.at(idx_u);
         Value element = inst.op == Op::TakeElement ? std::exchange(cell, Value{}) : cell;
         store(frame, inst.dst, std::move(element));
+        propagate_slot_taint(frame, inst.dst, taint);
         return;
     }
     if (inst.op == Op::TakeElement) throw std::logic_error("mir::run: taking a Copy array element");
     const auto& array = as<ArrayHandle>(receiver);
+    const auto taint = precision_ ? precision_->get_alloc_taint(array->alloc_id) : std::nullopt;
     const auto physical = array->elements.size() == 1 ? 0 : static_cast<std::size_t>(index);
     Value element = array->elements.at(physical);
     store(frame, inst.dst, std::move(element));
+    propagate_slot_taint(frame, inst.dst, taint);
 }
 
 void Machine::array_set(Frame& frame, const Instruction& inst) {
@@ -2007,16 +2162,29 @@ void Machine::array_set(Frame& frame, const Instruction& inst) {
         fail("bounds", inst.pos, "array index out of bounds");
     }
     if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
+        const auto idx_u = static_cast<std::size_t>(index);
+        const auto taint = precision_ ? precision_->get_slot_taint(frame.precise_frame_id, inst.args[2]) : std::nullopt;
         Value value = operand(frame, inst, 2);
         hit("mir.bind", inst.pos);
-        drop_value(std::exchange((*object)->children.at(static_cast<std::size_t>(index)), std::move(value)));
+        if (precision_ && idx_u < (*object)->field_alloc_ids.size()) {
+            precision_->on_owner_write((*object)->field_alloc_ids[idx_u]);
+            if (taint) precision_->set_alloc_taint((*object)->field_alloc_ids[idx_u], *taint);
+            else precision_->clear_alloc_taint((*object)->field_alloc_ids[idx_u]);
+        }
+        drop_value(std::exchange((*object)->children.at(idx_u), std::move(value)));
         return;
     }
     const auto& src = as<ArrayHandle>(receiver);
     const auto length = static_cast<std::size_t>(shape.length);
+    const auto taint = precision_ ? precision_->get_slot_taint(frame.precise_frame_id, inst.args[2]) : std::nullopt;
+    const auto prev_taint = precision_ ? precision_->get_alloc_taint(src->alloc_id) : std::nullopt;
     Value value = operand(frame, inst, 2);
     hit("mir.bind", inst.pos);
     if (inst.dst == inst.args[0] && src.use_count() == 1 && src->elements.size() == length) {
+        if (precision_) {
+            precision_->on_owner_write(src->alloc_id);
+            if (taint) precision_->set_alloc_taint(src->alloc_id, *taint);
+        }
         src->elements.at(static_cast<std::size_t>(index)) = std::move(value);
         return;
     }
@@ -2024,6 +2192,11 @@ void Machine::array_set(Frame& frame, const Instruction& inst) {
     if (src->elements.size() == 1) cloned->elements.assign(length, src->elements.front());
     else cloned->elements = src->elements;
     cloned->elements.at(static_cast<std::size_t>(index)) = std::move(value);
+    if (precision_) {
+        precision_->ensure_array_alloc(*cloned, shape.element, length);
+        if (taint) precision_->set_alloc_taint(cloned->alloc_id, *taint);
+        else if (prev_taint) precision_->set_alloc_taint(cloned->alloc_id, *prev_taint);
+    }
     store(frame, inst.dst, ArrayHandle(std::move(cloned)));
 }
 
@@ -2042,7 +2215,11 @@ void Machine::make_struct(Frame& frame, const Instruction& inst) {
 
 Object& Machine::struct_operand(const Frame& frame, const Instruction& inst) {
     const Value& raw = arg(frame, inst, 0);
-    const ObjectHandle& object = frame.function->slots.at(inst.args[0]).kind == Type::Ref
+    const bool is_ref = frame.function->slots.at(inst.args[0]).kind == Type::Ref;
+    if (is_ref) {
+        check_precise_access(as<RawPtrValue>(raw), false, std::nullopt, 1, inst.pos);
+    }
+    const ObjectHandle& object = is_ref
         ? as<ObjectHandle>(*static_cast<Value*>(as<RawPtrValue>(raw).cell))
         : as<ObjectHandle>(raw);
     if (!object || object->type.kind != Type::Struct) {
@@ -2056,15 +2233,23 @@ Object& Machine::struct_operand(const Frame& frame, const Instruction& inst) {
 
 void Machine::field(Frame& frame, const Instruction& inst) {
     Object& object = struct_operand(frame, inst);
+    const auto taint = (precision_ && inst.target < object.field_alloc_ids.size())
+                           ? precision_->get_alloc_taint(object.field_alloc_ids[inst.target])
+                           : std::nullopt;
     // 이동 전용 필드는 빌리고(공유 핸들), 복사 필드는 복사한다.
     Value value = object.children[inst.target];
     store(frame, inst.dst, std::move(value));
+    propagate_slot_taint(frame, inst.dst, taint);
 }
 
 void Machine::take_field(Frame& frame, const Instruction& inst) {
     Object& object = struct_operand(frame, inst);
+    const auto taint = (precision_ && inst.target < object.field_alloc_ids.size())
+                           ? precision_->get_alloc_taint(object.field_alloc_ids[inst.target])
+                           : std::nullopt;
     Value value = std::exchange(object.children[inst.target], Value{});
     store(frame, inst.dst, std::move(value));
+    propagate_slot_taint(frame, inst.dst, taint);
 }
 
 Value Machine::clone_copy_value(const Value& v) {
@@ -2139,7 +2324,7 @@ EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger) {
     verify_entry_or_throw(module);
     const auto& entry = module.functions.at(module.entry);
-    if (module.live_io && (options.tape || options.choices || debugger))
+    if (module.live_io && ((options.tape && !options.precise_timeline) || options.choices || (debugger && !options.precise)))
         throw Diagnostic{entry.pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay, debugging or schedule exploration"};
     int value;
     try {
@@ -2155,7 +2340,8 @@ EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
         } else {
             Machine machine(module, out, audit, hits, debugger,
                             options.before_input ? &options.before_input : nullptr,
-                            {}, nullptr, options.debug_show_strings);
+                            {}, nullptr, options.debug_show_strings, options.precise,
+                            static_cast<PrecisionTimeline*>(options.precise_timeline.get()));
             value = machine.run_entry();
         }
     } catch (const coop::Halt& halted) {

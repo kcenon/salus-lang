@@ -340,12 +340,16 @@ class Lowerer {
 public:
     Lowerer(const detail::Analysis& analysis, const FunctionIds& ids, Types& types, Function& fn,
             bool cancellable, bool debug, const Statement* repl_root = nullptr,
-            std::vector<Index>* repl_binding_outputs = nullptr)
+            std::vector<Index>* repl_binding_outputs = nullptr,
+            bool persist_repl_bindings = false)
         : analysis_(analysis), ids_(ids), types_(types), fn_(fn), cancellable_(cancellable), debug_(debug),
-          repl_root_(repl_root), repl_binding_outputs_(repl_binding_outputs) {}
+          repl_root_(repl_root), repl_binding_outputs_(repl_binding_outputs),
+          persist_repl_bindings_(persist_repl_bindings) {}
 
     // 본문에서 아직 대상을 모르는 취소 분기를 모아 함수의 정리 경로에 연결한다. 소유 값과 반환 예정 값도 이 경로에서 정리한다.
     void body(const salus::Function& decl);
+    void body_repl_cell(const Statement& cell, const std::vector<Parameter>& params,
+                        const detail::Signature& signature, Position pos);
 
 private:
     // -- 디버그 낮추기: 소스 지점과 그 지점이 관찰하는 바인딩 ----------
@@ -540,6 +544,8 @@ private:
 
     Index integer_unit_convert(const Expr& e, Scope& scope, Type type, const detail::ExprInfo& meta);
 
+    Index checked_div(const Expr& e, Scope& scope, Type type);
+
     Index bounded_range_from_str(const Expr& e, Scope& scope, Type type, const detail::BoundedRange& range);
 
     Index checked_range(const Expr& e, Scope& scope, Type type, const detail::BoundedRange* range);
@@ -582,6 +588,7 @@ private:
     bool debug_;              // 디버그 세션을 위한 지점과 바인딩을 생성한다.
     const Statement* repl_root_;
     std::vector<Index>* repl_binding_outputs_;
+    bool persist_repl_bindings_ = false;
     Index visible_ = none;    // 가장 안쪽의 보이는 바인딩이다(디버그 낮추기 전용).
 };
 

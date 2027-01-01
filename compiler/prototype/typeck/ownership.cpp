@@ -229,6 +229,12 @@ private:
         bool may_suspend;
     };
     std::vector<StructureCallLoan> structure_call_loans_;
+    struct ActiveTaskScope {
+        int binder_var;
+        int first_local;
+        std::vector<StructureCallLoan> spawn_loans;
+    };
+    std::vector<ActiveTaskScope> task_scopes_;
     std::vector<Place> exclusive_receivers_;
     std::vector<Place> exclusive_call_loans_;
     std::vector<int> text_call_loans_;
@@ -860,6 +866,82 @@ private:
                         if (const auto* ll = lock_loans_of(e.args[i])) {
                             attach_lock_loans_to_var(receiver->var, *ll);
                         }
+                    }
+                }
+            }
+            if (state_.live && method_facts.scope_spawn && e.args.size() >= 2 && !task_scopes_.empty()) {
+                const int binder_var = e.args[0].kind == K::Name ? lookup(e.args[0].text) : -1;
+                ActiveTaskScope* target_ts = &task_scopes_.back();
+                for (auto it = task_scopes_.rbegin(); it != task_scopes_.rend(); ++it) {
+                    if (it->binder_var == binder_var) {
+                        target_ts = &*it;
+                        break;
+                    }
+                }
+                const Expr& spawned_call = e.args[1];
+                for (const Expr& arg : spawned_call.args) {
+                    const auto arg_facts = facts_(arg);
+                    const bool arg_is_text_ref = arg_facts.text_loans && !arg_facts.text_loans->empty();
+                    if (!arg_facts.is_borrowed() && !arg_is_text_ref) continue;
+                    std::vector<std::pair<int, Path>> origins;
+                    auto record_origin = [&](int v, const Path& p) {
+                        if (v < 0) return;
+                        if (v >= target_ts->first_local) {
+                            throw Diagnostic{arg.pos, "E_BORROW",
+                                             "a child task cannot borrow '" +
+                                                 std::string(bindings_.at(v).name) +
+                                                 "' declared inside task::scope"};
+                        }
+                        origins.emplace_back(v, p);
+                    };
+                    if (const auto* eb = borrows_of(arg)) {
+                        for (const auto& loan : *eb) {
+                            record_origin(loan.var, loan.path);
+                            for (const auto& parent : loan.parents) {
+                                record_origin(parent.var, parent.path);
+                            }
+                        }
+                    }
+                    const Expr* projection = &arg;
+                    while (projection->kind == K::Unary &&
+                           (projection->text == "&" || projection->text == "*") &&
+                           !projection->args.empty()) {
+                        projection = &projection->args.front();
+                    }
+                    std::optional<Place> arg_place;
+                    while (!(arg_place = place_of(*projection)) &&
+                           (projection->kind == K::Field || projection->kind == K::Index) &&
+                           !projection->args.empty()) {
+                        projection = &projection->args.front();
+                    }
+                    if (arg_place) {
+                        std::vector<Scope::LocalBorrow> resolved;
+                        resolve_place_borrows(*arg_place, false, resolved);
+                        if (!resolved.empty()) {
+                            for (const auto& loan : resolved) {
+                                record_origin(loan.var, loan.path);
+                                for (const auto& parent : loan.parents) {
+                                    record_origin(parent.var, parent.path);
+                                }
+                            }
+                        } else {
+                            record_origin(arg_place->var, arg_place->path);
+                        }
+                    }
+                    if (arg_is_text_ref) {
+                        std::vector<int> tvars;
+                        text_loan_owners(arg_facts, tvars);
+                        for (const int tv : tvars) {
+                            record_origin(tv, {});
+                        }
+                        for (const TextLoan& tl : *arg_facts.text_loans) {
+                            if (tl.origin == TextLoan::Origin::Parameter) {
+                                record_origin(static_cast<int>(tl.index), {});
+                            }
+                        }
+                    }
+                    for (auto& [v, p] : origins) {
+                        target_ts->spawn_loans.push_back({v, std::move(p), true});
                     }
                 }
             }
@@ -1678,9 +1760,12 @@ private:
     }
 
     void scope_body(const Expr& e) {
+        const int outer_watermark = static_cast<int>(bindings_.size());
         scopes_.push_back({});
-        declare(e.text, true, e.pos, false, liveness_.var_of(&e)); // 스코프 바인더는 빌릴 수만 있다.
+        const int binder_var = declare(e.text, true, e.pos, false, liveness_.var_of(&e)); // 스코프 바인더는 빌릴 수만 있다.
+        task_scopes_.push_back({binder_var, outer_watermark, {}});
         expr(e.args.back(), Mode::Move);
+        task_scopes_.pop_back();
         scopes_.pop_back();
     }
 
@@ -1743,6 +1828,15 @@ private:
         for (const auto& held : structure_call_loans_)
             if (held.var == place.var && overlaps(held.path, place.path))
                 conflict("cannot move or change '" + describe(place.root, place.path) + "' while a shared structure reference is live");
+        for (const auto& ts : task_scopes_) {
+            for (const auto& held : ts.spawn_loans) {
+                if (held.var == place.var && overlaps(held.path, place.path)) {
+                    throw Diagnostic{pos, "E_BORROW",
+                                     "cannot move or change '" + describe(place.root, place.path) +
+                                         "' while it is borrowed by a child task in task::scope"};
+                }
+            }
+        }
         const auto holds_text = [&](const auto& owners) {
             return std::ranges::find(owners, place.var) != owners.end();
         };

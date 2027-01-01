@@ -89,6 +89,7 @@
 // 입력의 EOF다. 기록하지 않는 세션과 재생은 이전처럼 정지 지점에서만 명령 채널을 읽는다.
 
 #include "mir_breakpoints.hpp"
+#include "mir_precision.hpp"
 #include "mir_reload.hpp"
 #include "editor_text.hpp"
 #include "modules.hpp"
@@ -196,6 +197,11 @@ public:
     virtual bool launch() = 0;
     virtual void finished() {}
     virtual void ended() {}
+    virtual void attach_precision(vm_detail::PrecisionTimeline* timeline) { (void)timeline; }
+    virtual void prepare_rewind() {
+        const std::lock_guard lock(mutex_);
+        tasks_ = 0;
+    }
 
     std::uint64_t task_started() override {
         const std::lock_guard lock(mutex_);
@@ -996,6 +1002,13 @@ public:
                 say(past_end);
                 continue;
             }
+            if (timeline_ && timeline_->at_frozen_boundary() && proceeds(command)) {
+                say("[rewind boundary] halted at end of recorded range (step " +
+                    std::to_string(timeline_->current_step()) + "/" +
+                    std::to_string(*timeline_->frozen_boundary()) + "); no live external effects emitted");
+                continue;
+            }
+            if (precision_command(command, argument)) continue;
             if (command == "c" || command == "continue") return true;
             if (command == "s" || command == "step" || command == "n" || command == "next") {
                 mode_ = Mode::Step; // 프로그램의 첫 문장이다.
@@ -1006,6 +1019,9 @@ public:
             if (command == "o" || command == "out" || command == "bt" || command == "backtrace" ||
                 command == "locals") {
                 say("the program is not running");
+            } else if (command == "back" || command == "sb" || command == "step-back" ||
+                       command == "rewind" || command == "timeline") {
+                say(timeline_ ? "the program is not running" : "time-travel debugging requires --precise");
             } else {
                 say("unknown command; type 'help'");
             }
@@ -1017,11 +1033,20 @@ public:
 
     void finished() override { say("[program finished]"); }
     void ended() override { say(started_ ? "[session ended; program stopped]" : "[session ended]"); }
+    void attach_precision(vm_detail::PrecisionTimeline* timeline) override { timeline_ = timeline; }
+    void prepare_rewind() override {
+        const std::lock_guard lock(mutex_);
+        tasks_ = 0;
+        alive_ = false;
+        callers_.clear();
+        mode_ = Mode::Run;
+    }
 
     void task_finished(std::uint64_t task) noexcept override {
         try {
             const std::lock_guard lock(mutex_);
             if (task == task_) alive_ = false;
+            if (timeline_ && timeline_->fast_forwarding()) return;
             if (!ended_ && task > 1) say("[task " + std::to_string(task) + " finished]");
         } catch (...) {
             // 태스크 종료가 해당 태스크의 되감기를 방해해서는 안 된다.
@@ -1032,6 +1057,23 @@ public:
     void site(const DebugSite& at, const DebugStack& stack, const DebugEvaluate& evaluate) override {
         const std::lock_guard lock(mutex_);
         enter(at, Kind::Site);
+        if (timeline_) {
+            const std::uint64_t step = timeline_->advance_step();
+            if (timeline_->fast_forwarding()) {
+                if (timeline_->reached_fast_forward_target()) {
+                    timeline_->finish_fast_forward();
+                    inspect(at, stack, "[rewind step " + std::to_string(step) + "/" +
+                                           std::to_string(*timeline_->frozen_boundary()) + "]");
+                }
+                advance(at);
+                return;
+            }
+            if (timeline_->at_frozen_boundary()) {
+                inspect(at, stack, "[rewind boundary]");
+                advance(at);
+                return;
+            }
+        }
         // 끝난 정지도 일반 정지와 같이 판을 적용하기 전에 중단점 방문을 센다(적중 횟수·조건 오류 표지). 기록에 없는 실행이
         // 아니므로 이어 가지 않으면 보이지 않고, 조건 오류의 알림은 이어 갈 때 쓴다(resume_command).
         const auto matches = at.revision == live->current().id ? rules().match(at, evaluate) : BreakpointMatches{};
@@ -1050,6 +1092,23 @@ public:
         const std::lock_guard lock(mutex_);
         enter(at, Kind::Panic);
         const std::string reason = std::string(unwinding ? "[panic during unwind]" : "[panic]") + " [E_RUNTIME] " + kind;
+        if (timeline_) {
+            const std::uint64_t step = timeline_->advance_step();
+            if (timeline_->fast_forwarding()) {
+                if (timeline_->reached_fast_forward_target()) {
+                    timeline_->finish_fast_forward();
+                    inspect(at, stack, "[rewind step " + std::to_string(step) + "/" +
+                                           std::to_string(*timeline_->frozen_boundary()) + "] " + reason);
+                }
+                advance(at);
+                return;
+            }
+            if (timeline_->at_frozen_boundary() && break_panics_) {
+                inspect(at, stack, "[rewind boundary] " + reason);
+                advance(at);
+                return;
+            }
+        }
         if (final_stop(at, Kind::Panic)) return close(at, stack, reason);
         if (break_panics_) inspect(at, stack, reason);
         advance(at);
@@ -1151,6 +1210,13 @@ private:
                 say(past_end);
                 continue;
             }
+            if (timeline_ && timeline_->at_frozen_boundary() && proceeds(command)) {
+                say("[rewind boundary] halted at end of recorded range (step " +
+                    std::to_string(timeline_->current_step()) + "/" +
+                    std::to_string(*timeline_->frozen_boundary()) + "); no live external effects emitted");
+                continue;
+            }
+            if (precision_command(command, argument)) continue;
             Mode mode = Mode::Run;
             if (command == "c" || command == "continue") {
                 mode = Mode::Run;
@@ -1273,8 +1339,78 @@ private:
         ui_ << help_commands;
         if (interrupted_replay() && !ending_->resumed)
             ui_ << "  resume        switch to live execution at the end of the interrupted recording\n";
+        if (timeline_) {
+            ui_ << "  back [N]      step backward N recorded statements (aliases: sb, step-back)\n"
+                << "  rewind STEP   rewind execution to an earlier recorded step without re-emitting external effects\n"
+                << "  timeline      show current precision step, recorded range, and mode\n";
+        }
         ui_ << help_footer << std::flush;
         return true;
+    }
+
+    bool precision_command(const std::string& command, const std::string& argument) {
+        if (command == "timeline") {
+            if (!timeline_) {
+                say("time-travel debugging requires --precise");
+                return true;
+            }
+            say("[precision] step " + std::to_string(timeline_->current_step()) + "/" +
+                std::to_string(timeline_->max_recorded_step()) +
+                (timeline_->rewound_mode() ? " (rewound)" : " (live)"));
+            return true;
+        }
+        if (command == "back" || command == "sb" || command == "step-back") {
+            if (!timeline_) {
+                say("time-travel debugging requires --precise");
+                return true;
+            }
+            int steps = 1;
+            if (!argument.empty()) {
+                steps = positive_int(argument);
+                if (!steps) {
+                    say("expected back [STEPS]");
+                    return true;
+                }
+            }
+            const std::uint64_t cur = timeline_->current_step();
+            if (cur <= 1) {
+                say("[precision] already at the first recorded step (step 1)");
+                return true;
+            }
+            const std::uint64_t target = cur > static_cast<std::uint64_t>(steps)
+                ? cur - static_cast<std::uint64_t>(steps)
+                : 1;
+            if (target < timeline_->irreversible_barrier()) {
+                say("[precision] cannot rewind past irreversible native I/O at step " +
+                    std::to_string(timeline_->irreversible_barrier()));
+                return true;
+            }
+            throw vm_detail::RewindRequested{target};
+        }
+        if (command == "rewind") {
+            if (!timeline_) {
+                say("time-travel debugging requires --precise");
+                return true;
+            }
+            const int target = positive_int(argument);
+            if (!target) {
+                say("expected rewind STEP");
+                return true;
+            }
+            const std::uint64_t cur = timeline_->current_step();
+            if (cur <= 1 || static_cast<std::uint64_t>(target) >= cur) {
+                say("[precision] rewind target must be between 1 and " +
+                    std::to_string(cur > 1 ? cur - 1 : 1));
+                return true;
+            }
+            if (static_cast<std::uint64_t>(target) < timeline_->irreversible_barrier()) {
+                say("[precision] cannot rewind past irreversible native I/O at step " +
+                    std::to_string(timeline_->irreversible_barrier()));
+                return true;
+            }
+            throw vm_detail::RewindRequested{static_cast<std::uint64_t>(target)};
+        }
+        return false;
     }
 
     // LINE 또는 FILE_ID:LINE이다. LINE만 쓰면 이전처럼 시작 소스(0번)의 줄이다.
@@ -1432,6 +1568,7 @@ private:
     std::vector<std::uint64_t> callers_;  // 깊이 1부터 단계 실행 중인 프레임까지의 프레임 id이다.
     bool alive_ = false;                  // 선택된 태스크가 아직 끝나지 않았다.
     std::vector<int> deferred_;           // 끝난 정지의 방문에서 계산하지 못한 조건의 규칙 번호다(이어 갈 때 알린다).
+    vm_detail::PrecisionTimeline* timeline_ = nullptr;
 };
 
 } // namespace
@@ -1534,6 +1671,19 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
     // 편집기는 소스 목록(판 1)을 받은 클라이언트가 시작하는 go를 보낸 뒤, 프로그램 효과 전에 판마다 알리고 명령을 받는다.
     const auto start = [&] { code.replay_due(nullptr, [&](unsigned revision) { session->replayed(revision, nullptr); }); };
     if (code.replaying() && !editor) start();
+    if (options.debug_show_strings) {
+        audit << "audit:debug.show_strings reason="
+              << (options.debug_show_strings_reason.empty() ? "unspecified" : options.debug_show_strings_reason)
+              << '\n';
+        audit.flush();
+    }
+    std::shared_ptr<vm_detail::PrecisionTimeline> timeline;
+    RunOptions run_options = options;
+    if (options.precise && !playback && !revisions && !editor) {
+        timeline = std::make_shared<vm_detail::PrecisionTimeline>();
+        run_options.precise_timeline = timeline;
+        session->attach_precision(timeline.get());
+    }
     // 첫 go 전에 끝난 중단 기록의 터미널 재생은 배너 뒤의 프롬프트에서 끝난 자리를 대조하므로 거기서 갈라질 수 있다.
     bool launched = false;
     try {
@@ -1564,8 +1714,20 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
         // 터미널이 첫 프롬프트에서 이어 갔으면(resume) 프로그램을 처음부터 실제로 실행한다.
         if (ending && ending->expected && !ending->resumed && ending->expected->kind == SessionEnd::Kind::Start)
             session->conclude_start();
-        const auto value = run(module, out, audit, hits, options, session.get());
-        if (result) *result = value;
+        for (;;) {
+            if (timeline && !options.tape && !options.choices) {
+                run_options.tape = timeline->active_tape();
+            }
+            try {
+                const auto value = run(module, out, audit, hits, run_options, session.get());
+                if (result) *result = value;
+                break;
+            } catch (const vm_detail::RewindRequested& req) {
+                if (!timeline) throw;
+                timeline->begin_rewind(req.target_step);
+                session->prepare_rewind();
+            }
+        }
     } catch (const SessionEnded&) {
         out.flush();
         if (!session->diverged().empty()) throw ReplayDiverged(session->diverged());

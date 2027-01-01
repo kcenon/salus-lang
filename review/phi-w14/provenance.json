@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "work_item": "W14",
+  "issue_ref": "kcenon/salus-lang#581",
+  "salus_base_revision": "6da663926066e6961dffb08e7247d06de7ef2a0a",
+  "kcenon_lock_sha256": "214cba9ed28cad3adfe43863c57b5f9fcb5668d188073208050d18182a50fe0e",
+  "kcenon_lock_unchanged": true,
+  "captured_at_utc": "2026-12-30T15:11:17Z",
+  "host_target": "Darwin-arm64",
+  "status": "passed",
+  "synthetic_only": true,
+  "sensitive_marker_leaks": 0,
+  "reviewer": "pending_independent_review",
+  "verification_id": "V47",
+  "expected_cases": [
+    "V47-verify-lockfile-10-pins",
+    "V47-clean-cache-network-plus-pacs-build",
+    "V47-warm-cache-network-plus-pacs-reuse",
+    "V47-verify-build-stamp-archives-and-manifest",
+    "V47-tamper-and-drift-rejection"
+  ],
+  "executed_cases": [
+    "kcenon_deps.py --verify-lock",
+    "kcenon_deps.py --build --adapter network --adapter pacs --use-lock runtime/adapters/kcenon.lock.json",
+    "kcenon_deps.py --build --cached --adapter network --adapter pacs --use-lock runtime/adapters/kcenon.lock.json",
+    "kcenon_deps.py --verify-build-stamp (clean + warm)",
+    "test_cmake_disables_fetchcontent_and_lockfile_pins_simdutf",
+    "test_failed_build_unlinks_stale_stamp_and_archive",
+    "test_simdutf_archive_digest_lock_sync_recompute_and_dirty_guard",
+    "test_stamp_v2_required_fields",
+    "test_use_lock_forwards_pinned_shas_to_build_adapters",
+    "test_verify_build_stamp_valid_and_tamper_detection",
+    "test_write_link_manifest_sections_and_sanitizers"
+  ],
+  "evidence_summary": {
+    "verified_lock_entries": {
+      "common_system": "8651ff632381e6b983f77718df803f41413beda1",
+      "container_system": "5921120cacceff11dab382202d380711cfa08680",
+      "database_system": "c972d7daa0f912457b09463ad217c86ca2cb8363",
+      "logger_system": "f85813aa562beeaa5ec4d978b111ca023f6e8c60",
+      "monitoring_system": "71f0769bb309ad3be5d00505c57dbf954e03bce2",
+      "network_system": "af72863806ee9d40ce3aac228f524e9aab748bcc",
+      "pacs_bridge": "8c05d38c5dafc1e59d2e74dcdadd951b3a83797b",
+      "pacs_system": "26cb90cc1ab8eeda2961f1b988aa7a684a7ff5d3",
+      "thread_system": "faf71e7adb9335bf74cb6eef8377527f75935dde",
+      "simdutf": "81dab16ad288e19389144dc981c86daef73b9e8b"
+    },
+    "clean_build_cached": false,
+    "warm_build_cached": true,
+    "build_stamp_report": {
+      "ok": true,
+      "build_dir": "isolated-network-pacs-build",
+      "schema": "salus.build_stamp.v2",
+      "sanitizers": false,
+      "fuzzer": false,
+      "adapters": [
+        "network",
+        "pacs"
+      ],
+      "lockfile_sha256": "214cba9ed28cad3adfe43863c57b5f9fcb5668d188073208050d18182a50fe0e",
+      "manifest_sha256": "a829065fca9669462d2d2510e73b3d8b54d0ae94fa9c2ee81eb1174e26acef59",
+      "sources_sha256": "a1a9d1595c4ed32292d37fe8a7f5f8109e02af274067972d4377cb4865445450",
+      "link_manifest_sha256": "d7123f531dd1b25b81ae3d6ea950cea24c615f519aa0748cfd4f58fdf58dfb7a",
+      "upstream_sha": {
+        "common_system": "8651ff632381e6b983f77718df803f41413beda1",
+        "container_system": "5921120cacceff11dab382202d380711cfa08680",
+        "network_system": "af72863806ee9d40ce3aac228f524e9aab748bcc",
+        "pacs_bridge": "8c05d38c5dafc1e59d2e74dcdadd951b3a83797b",
+        "pacs_system": "26cb90cc1ab8eeda2961f1b988aa7a684a7ff5d3",
+        "simdutf": "81dab16ad288e19389144dc981c86daef73b9e8b",
+        "thread_system": "faf71e7adb9335bf74cb6eef8377527f75935dde"
+      },
+      "archive_count": 17,
+      "archives": [
+        {
+          "path": "deps/network_system/libkcenon_network.a",
+          "sha256": "874a2b0df3e5b48bd87581e1afdb972aa2ef1d4c5686fbb535d0280ec0b2714d",
+          "bytes": 776
+        },
+        {
+          "path": "deps/network_system/libkcenon_network_backend_os.a",
+          "sha256": "720e4b6b9d6ea05a0ce0594e2e84af445faabd937e2211edeff6e65816a719f5",
+          "bytes": 66016
+        },
+        {
+          "path": "deps/network_system/libkcenon_network_core.a",
+          "sha256": "04fd26bf685275320713cf7aa613666715b43bd3290fc094e7146200b4a91ffa",
+          "bytes": 59664
+        },
+        {
+          "path": "deps/network_system/libkcenon_network_facade.a",
+          "sha256": "6bdc50ba6e48a6cd6a359c4b51d1a72dd02da2bdec5ce9319c91cbe91cd17955",
+          "bytes": 1413192
+        },
+        {
+          "path": "deps/network_system/libkcenon_network_http.a",
+          "sha256": "80a440805db814b8ff80ec71259feba8894e954daa1c969bfa7c859a8f28c250",
+          "bytes": 79912
+        },
+        {
+          "path": "deps/network_system/libkcenon_network_integration.a",
+          "sha256": "af27a6e25410ad304f36c371a0670fe36696085134fd083f07e92c40cedadc84",
+          "bytes": 57120
+        },
+        {
+          "path": "deps/network_system/libkcenon_network_tls.a",
+          "sha256": "5c163b079b299dfd620cc1f5e792539d0d3bac750d78c3da03a784389161d834",
+          "bytes": 117552
+        },
+        {
+          "path": "deps/network_system/libkcenon_network_ws.a",
+          "sha256": "5d98b456aa925abac7ceba5210cf2ecd645e01609b7d7a1fc26cd7f7ae89f5ad",
+          "bytes": 113832
+        },
+        {
+          "path": "deps/simdutf/src/libsimdutf.a",
+          "sha256": "5df77b240f0748012fa1fd8f9275361dd1030e2f902bafca648db250e7bda4e7",
+          "bytes": 221840
+        },
+        {
+          "path": "deps/thread_system/libthread_system.a",
+          "sha256": "f69e99a8a8b64537358abfdb1c6d18dc646d80c96892b7016d1b3a15ef9dda1a",
+          "bytes": 2496712
+        },
+        {
+          "path": "lib/libcontainer_system.a",
+          "sha256": "9e1d47570af7f97085c124f0ea6b8d1c44f547d970d5ff85ea56b30ea23ee9a5",
+          "bytes": 1846632
+        },
+        {
+          "path": "lib/libpacs_core.a",
+          "sha256": "6dae6af031e39073a1301e3f63cd3cacda10ca1ead19ee6eb79dd356adcb0f4e",
+          "bytes": 1246664
+        },
+        {
+          "path": "lib/libpacs_encoding.a",
+          "sha256": "22fbea267c3a019357ad763937f6202605d80924a30a238a3b62a815fb357fbe",
+          "bytes": 369408
+        },
+        {
+          "path": "libsalus_pacs_bridge_hl7.a",
+          "sha256": "ef04654b6d8bb28b0481269afe15b57e0ec23a6f97186c1b2d5b08c0a59eae43",
+          "bytes": 584536
+        },
+        {
+          "path": "libsalus_pacs_dimse.a",
+          "sha256": "f16f4dabffc2030ec761df3b9600fbaf3eb63633ffe5ccbe6dd9c728bfa30f32",
+          "bytes": 741360
+        },
+        {
+          "path": "libsalus_rt_kcenon_net.a",
+          "sha256": "5d17e0a9a7c696d16c64b200132e2465f8cb4dae046a558a7d3439709d6c94cc",
+          "bytes": 115248
+        },
+        {
+          "path": "libsalus_rt_kcenon_pacs.a",
+          "sha256": "ec480d08c281ea2aa20396716c55c7009705a09b5b410ce2cd7e4ff598f414aa",
+          "bytes": 246096
+        }
+      ]
+    },
+    "stamp_schema_suite": {
+      "count": 7,
+      "duration_s": 0.203,
+      "cases": [
+        "test_cmake_disables_fetchcontent_and_lockfile_pins_simdutf",
+        "test_failed_build_unlinks_stale_stamp_and_archive",
+        "test_simdutf_archive_digest_lock_sync_recompute_and_dirty_guard",
+        "test_stamp_v2_required_fields",
+        "test_use_lock_forwards_pinned_shas_to_build_adapters",
+        "test_verify_build_stamp_valid_and_tamper_detection",
+        "test_write_link_manifest_sections_and_sanitizers"
+      ]
+    }
+  }
+}

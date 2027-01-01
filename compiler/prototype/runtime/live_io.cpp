@@ -280,22 +280,25 @@ std::unique_ptr<Resource> listen_addr(std::string_view host, std::int32_t port) 
     throw Error("cannot bind or listen on TCP address");
 }
 
+std::int32_t resolve_tcp_addr_bounded(const std::string& host_str, const std::string& port_str,
+                                      std::chrono::steady_clock::time_point end, addrinfo** out_res);
+
 std::unique_ptr<Resource> connect_addr(std::string_view host, std::int32_t port, std::int32_t timeout, bool recover) {
     if (port <= 0 || port > 65535) throw Error("TCP connect requires a port in 1..65535");
     if (host.empty() || host.size() > 255 || host.find('\0') != std::string_view::npos)
         throw Error("TCP connect host is invalid");
     const auto end = deadline(timeout);
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
     addrinfo* result = nullptr;
     const std::string host_str(host);
     const std::string port_str = std::to_string(port);
-    if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &result) != 0 || !result) {
-        if (!recover) throw Error("cannot resolve TCP host");
+    const std::int32_t dns_status = resolve_tcp_addr_bounded(host_str, port_str, end, &result);
+    if (dns_status != 0 || !result) {
+        if (!recover) {
+            throw Error(dns_status == io_timeout ? "TCP connect timed out" : "cannot resolve TCP host");
+        }
         auto stream = std::make_unique<Socket>(Kind::Stream, Fd(-1));
         stream->failed = true;
-        stream->connect_status = io_error;
+        stream->connect_status = (dns_status == io_timeout) ? io_timeout : io_error;
         return stream;
     }
     struct AddrGuard {
@@ -1493,6 +1496,53 @@ private:
     std::vector<std::thread> workers_;
     bool stopping_ = false;
 };
+
+std::int32_t resolve_tcp_addr_bounded(const std::string& host_str, const std::string& port_str,
+                                      std::chrono::steady_clock::time_point end, addrinfo** out_res) {
+    *out_res = nullptr;
+    if (std::chrono::steady_clock::now() >= end) return io_timeout;
+    addrinfo numeric_hints{};
+    numeric_hints.ai_family = AF_UNSPEC;
+    numeric_hints.ai_socktype = SOCK_STREAM;
+    numeric_hints.ai_flags = AI_NUMERICHOST;
+    addrinfo* num_res = nullptr;
+    if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &numeric_hints, &num_res) == 0 && num_res) {
+        *out_res = num_res;
+        return 0;
+    }
+    if (num_res) ::freeaddrinfo(num_res);
+
+    int fds[2]{-1, -1};
+    if (::pipe(fds) != 0) return io_error;
+    Fd read_fd(fds[0]);
+    Fd write_fd(fds[1]);
+    if (::fcntl(read_fd.get(), F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(read_fd.get(), F_SETFL, O_NONBLOCK) < 0 ||
+        ::fcntl(write_fd.get(), F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(write_fd.get(), F_SETFL, O_NONBLOCK) < 0) {
+        return io_error;
+    }
+    auto state = std::make_shared<DnsResolveState>();
+    state->notify_write_fd = write_fd.release();
+    DnsResolverPool::instance().submit(host_str, port_str, state);
+    const std::int32_t waited = wait_for(read_fd.get(), POLLIN, end);
+    std::lock_guard<std::mutex> lk(state->mu);
+    if (!state->done) {
+        state->cancelled = true;
+        if (state->notify_write_fd >= 0) {
+            ::close(std::exchange(state->notify_write_fd, -1));
+        }
+        return (waited == io_timeout) ? io_timeout : io_error;
+    }
+    if (state->gai_rc != 0 || !state->addrs) {
+        if (state->addrs) {
+            ::freeaddrinfo(state->addrs);
+            state->addrs = nullptr;
+        }
+        return io_error;
+    }
+    *out_res = state->addrs;
+    state->addrs = nullptr;
+    return 0;
+}
 
 class ConnectAddrAsyncOp final : public AsyncOp {
 public:

@@ -1,0 +1,11 @@
+#![safety_class(B)]
+module cl49_accept_annotated_plaintext_class_b;
+// claim: CL-49
+// rule: Safety Class B allows plaintext only when explicitly annotated with risk control ID, PHI policy, and non-empty reason.
+// out: allowed=42
+
+fn main() {
+    #[allow(plaintext, risk = "RC-021", phi = "no-phi", reason = "isolated analyzer VLAN")]
+    let x = 42;
+    io::println(f"allowed={x}");
+}

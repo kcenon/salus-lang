@@ -1,0 +1,18 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-49",
+  "status": "tested",
+  "scope": "salus-tls-plaintext-and-pacs-mtls-ae: TLS 1.3/1.2 certificate verification and TLS <=1.1 rejection, Class B/C plaintext #[allow(plaintext, risk=...)] enforcement and audit reporting, and DICOM mTLS SCP peer certificate CN/SAN == Calling AE Title binding (A-ASSOCIATE-RJ on mismatch) verified across standalone C99 and kcenon adapters",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "prototype-quality.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_rt_tls_http_abi.py",
+    "tests/prototype/test_rt_pacs_bridge_abi.py",
+    "tests/backends/test_c99_vs_kcenon_parity.py",
+    "tests/claims/CL-49"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

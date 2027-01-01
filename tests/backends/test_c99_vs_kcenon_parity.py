@@ -1067,6 +1067,99 @@ export fn main() -> i32 {
                 raw = stored.read_bytes()
                 self.assertIn(b"XInterop", raw)
 
+    def test_cl49_mtls_ae_and_cl56_parse_report_parity(self) -> None:
+        """CL-49 & CL-56 parity: mTLS cert-CN/AE binding and ParseReport VR mismatch across standalone and kcenon."""
+        if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1":
+            self.skipTest("SALUS_TEST_KCENON_LIVE != 1")
+        if os.environ.get("SALUS_TEST_KCENON_SKIP_NETWORK", "").strip() == "1":
+            self.skipTest("SALUS_TEST_KCENON_SKIP_NETWORK == 1")
+        spec = importlib.util.spec_from_file_location(
+            "salus_pacs_test_helpers",
+            str(ROOT / "tests/prototype/test_rt_pacs_bridge_abi.py"),
+        )
+        assert spec and spec.loader
+        helpers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helpers)
+        cc = helpers.find_cc()
+        ssl_flags = helpers.find_openssl_flags()
+        if not cc or not ssl_flags:
+            self.skipTest("OpenSSL 3 development headers or C compiler not found")
+        ssl_cflags, ssl_ldflags = ssl_flags
+
+        prog = r"""module pacs_cl49_cl56_parity;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {
+    let td: str = env::arg(0);
+    let ca: str = env::arg(1);
+    let srv_cert: str = env::arg(2);
+    let srv_key: str = env::arg(3);
+    let cli_cert: str = env::arg(4);
+    let cli_key: str = env::arg(5);
+
+    if dicom::store_scp_start_mtls_ae("PARITY_AE_SCP", 0, td, srv_cert, srv_key, "") != -1 { return 10; }
+    match dicom::open_store_scp_mtls_ae("PARITY_AE_SCP", 0, td, srv_cert, srv_key, ca) {
+        Err(_) => return 11,
+        Ok(scp) => {
+            let port = scp.port();
+            if dicom::c_echo_tls("127.0.0.1", port, "SalusPacsClient", "PARITY_AE_SCP", ca, cli_cert, cli_key, 5000) != 0 { return 12; }
+            if dicom::c_echo_tls("127.0.0.1", port, "WRONG_AE", "PARITY_AE_SCP", ca, cli_cert, cli_key, 5000) == 0 { return 13; }
+        },
+    }
+    match dicom::open_new() {
+        Err(_) => return 14,
+        Ok(ds_in) => {
+            var ds = ds_in;
+            if ds.set("00080020", "LO", "20261231").is_err() { return 15; }
+            let dcm = f"{td}/parity_vr.dcm";
+            if ds.write(dcm).is_err() { return 16; }
+            match dicom::open_part10_with_report(dcm) {
+                Err(_) => return 17,
+                Ok(op) => {
+                    if !op.report.has_warnings || op.report.vr_mismatches.len() != 1 { return 18; }
+                    if op.dataset.require_strict_use_time().is_ok() { return 19; }
+                },
+            }
+        },
+    }
+    io::println("CL49_CL56_PARITY_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            certs = helpers.generate_mtls_certs(td)
+            if not certs:
+                self.skipTest("openssl CLI not available")
+            src = td / "parity.sal"
+            src.write_text(prog, encoding="utf-8")
+            subprocess.run(
+                [sys.executable, "-B", str(ROOT / "tools/kcenon_deps.py"),
+                 "--build", "--cached", "--adapter", "pool,container,pacs"],
+                capture_output=True, text=True, check=True,
+            )
+            c99_bin = td / "p_c99"
+            subprocess.run(
+                [str(SALUS), "build", "-o", str(c99_bin), str(src)],
+                check=True, capture_output=True, text=True,
+            )
+            kc_bin = td / "p_kc"
+            subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", "-o", str(kc_bin), str(src)],
+                check=True, capture_output=True, text=True,
+            )
+            for tag, b in (("c99", c99_bin), ("kcenon", kc_bin)):
+                sdir = td / f"s_{tag}"
+                sdir.mkdir()
+                res = subprocess.run(
+                    [str(b), str(sdir), certs["ca"], certs["server_cert"], certs["server_key"],
+                     certs["client_cert"], certs["client_key"]],
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(res.returncode, 0, f"{tag} failed: {res.stderr}")
+                self.assertIn("CL49_CL56_PARITY_OK", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

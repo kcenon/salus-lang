@@ -1,0 +1,18 @@
+// claim: CL-57
+// rule: DICOM research export accepts only PseudonymizedDataset or AnonymizedDataset; passing raw dataset fails statically with E_TYPE.
+module cl57.reject;
+
+import salus.clinical.deid_export;
+
+fn main() {
+    let raw = deid_export::RawDicomSnapshot {
+        sop_uid: "1.2.840.999.57.1",
+        modality: "CT",
+        burned_in_annotation: "NO",
+        patient_id: "PAT-001",
+        patient_name: "DOE^JANE",
+        study_date: "20261231",
+        institution: "SYNTHETIC",
+    };
+    let _ = deid_export::export_pseudonymized_for_research(&raw); // reject: E_TYPE
+}

@@ -1,0 +1,39 @@
+module cl39_accept_scope_join_and_cancel;
+// claim: CL-39
+// rule: task::scope 정상 종료는 자식의 완료를 기다린 뒤 반환하고, 기한 만료(timeout_at) 취소 시에는 같은 스레드 자식의 소멸자를 모두 정리한 뒤 false를 반환해야 한다. 고아 태스크 방치나 취소 시 자식 정리 누락을 가려낸다
+// release
+// out: normal-done
+// out: timed-out
+// audit: child-normal
+// audit: child-cancel-drop
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+async fn quick_child() {
+    let g = Guard { label: "child-normal" };
+    time::sleep_until(time::now() + 2).await;
+    let _ = g;
+}
+
+async fn slow_child() {
+    let g = Guard { label: "child-cancel-drop" };
+    time::sleep_until(time::now() + 50).await;
+    let _ = g;
+}
+
+async fn main() {
+    task::scope(async |s| {
+        s.spawn(quick_child());
+    }).await;
+    io::println("normal-done");
+
+    let completed = task::timeout_at(time::now() + 5, async |s| {
+        s.spawn(slow_child());
+    }).await;
+    if !completed {
+        io::println("timed-out");
+    }
+}

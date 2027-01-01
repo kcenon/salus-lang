@@ -16,7 +16,8 @@ enum salus_pacs_status {
     SALUS_PACS_ERR_BAD_DICM = -3,
     SALUS_PACS_ERR_CHARSET = -4,
     SALUS_PACS_ERR_FULL = -5,
-    SALUS_PACS_ERR_NOT_FOUND = -6
+    SALUS_PACS_ERR_NOT_FOUND = -6,
+    SALUS_PACS_ERR_SANDBOX = -8
 };
 
 /* Cross-backend contract limits enforced identically by standalone C99 and kcenon::pacs. */
@@ -91,6 +92,19 @@ int32_t salus_rt_dicom_read_part10(const char* path);
 int32_t salus_rt_dicom_deidentify_ps315(int32_t handle);
 int32_t salus_rt_dicom_free(int32_t handle);
 
+/* CL-75: Process-isolated sandboxed DICOM frame decoder (separate child process with closed FDs
+ * and resource limits; populates last_str with decoded frame hex and last_i64 with child PID).
+ * fault_mode: 0=normal decode, 1=inject child crash, 2=verify unauthorized open denial, 3=timeout kill. */
+int32_t salus_rt_dicom_decode_frame_sandboxed(const char* dcm_path, int32_t frame_idx,
+                                              int32_t timeout_ms, int32_t fault_mode);
+
+/* CL-68: Deterministic non-contracted IEEE-754 CPU measurement kernels (no FMA contraction,
+ * no SIMD reassociation, no dynamic CPU dispatch; result retrieved via salus_rt_dicom_last_f64). */
+int32_t salus_rt_pacs_det_roi_mean_hu(const char* le16_hex, int32_t signed_rep,
+                                      double slope, double intercept);
+int32_t salus_rt_pacs_det_distance3_mm(double ax, double ay, double az,
+                                       double bx, double by, double bz);
+
 /* HL7 v2 ORM^O01 -> DICOM Modality Worklist (MWL) bridge helpers (UTF-8 and raw-hex strict charset). */
 int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_handle);
 int32_t salus_rt_bridge_hl7_orm_hex_to_mwl(const char* hl7_orm_hex, int32_t dst_dicom_handle);
@@ -109,6 +123,11 @@ int32_t salus_rt_dimse_store_scp_start_tls(const char* ae_title, int32_t port, c
 int32_t salus_rt_dimse_store_scp_start_tls_bind(const char* bind_host, const char* ae_title, int32_t port,
                                                 const char* store_dir,
                                                 const char* cert_pem, const char* key_pem, const char* ca_pem);
+int32_t salus_rt_dimse_store_scp_start_mtls_ae(const char* ae_title, int32_t port, const char* store_dir,
+                                               const char* cert_pem, const char* key_pem, const char* ca_pem);
+int32_t salus_rt_dimse_store_scp_start_mtls_ae_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                                    const char* store_dir,
+                                                    const char* cert_pem, const char* key_pem, const char* ca_pem);
 int32_t salus_rt_dimse_scp_port(int32_t server_handle);
 int32_t salus_rt_dimse_scp_received_count(int32_t server_handle);
 int32_t salus_rt_dimse_scp_stop(int32_t server_handle);

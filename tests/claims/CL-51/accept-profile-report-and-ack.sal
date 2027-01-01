@@ -1,0 +1,32 @@
+// claim: CL-51
+// rule: Interface profile allowances record deviations in ParseReport while strict mode rejects them, and original ACK separates AA, AE, and AR.
+// release
+// out: strict_err:true
+// out: profile_warn:true:1
+// out: acks:AA:AE:AR
+module claims.cl51.accept_profile_report_and_ack;
+
+import salus.clinical.hl7_schema;
+
+fn main() {
+    let strict = hl7_schema::strict_profile();
+    let lenient = hl7_schema::Hl7InterfaceProfile {
+        allow_missing_msh12: true,
+        allow_missing_msh7: false,
+        allow_z_segments: false,
+        configured_charsets: "ASCII,UNICODE UTF-8",
+    };
+    let no_ver = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20261231120000||ADT^A01|CTL-51|P|\rPID|1||MRN-51\r";
+    let strict_err = hl7_schema::parse_v251_with_profile(no_ver, &strict).is_err();
+    io::println(f"strict_err:{strict_err}");
+    match hl7_schema::parse_v251_with_profile(no_ver, &lenient) {
+        Ok(p) => io::println(f"profile_warn:{p.report.has_warnings}:{p.report.allowed_deviations.len()}"),
+        Err(_) => io::println("ERR"),
+    }
+    let valid = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20261231120000||ADT^A01|CTL-52|P|2.5.1\rPID|1||MRN-52\r";
+    let bad = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20261231120000||ADT^A01|CTL-53|P|2.5.1\rPID|1||\r";
+    let a_aa = hl7_schema::classify_original_ack(valid, &strict, true);
+    let a_ae = hl7_schema::classify_original_ack(bad, &strict, true);
+    let a_ar = hl7_schema::classify_original_ack(valid, &strict, false);
+    io::println(f"acks:{a_aa.code}:{a_ae.code}:{a_ar.code}");
+}

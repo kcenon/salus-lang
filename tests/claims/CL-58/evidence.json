@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-58",
+  "status": "tested",
+  "scope": "prototype-3d-volume-assembly: salus.clinical.volume::assemble_series filters LOCALIZER scouts, enforces series/FrameOfReference/matrix/spacing/IOP orientation consistency, sorts slices strictly by dot(IPP, row_cos x col_cos), records within-tolerance spacing jitter as warnings vs hard geometry errors, and rejects missing-slice gaps by default unless MissingSlicePolicy::InterpolateLinear is explicitly selected",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_volume_3d_acceptance.py",
+    "tests/claims/CL-58"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

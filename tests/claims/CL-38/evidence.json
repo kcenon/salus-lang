@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-38",
+  "status": "tested",
+  "scope": "salus-clinical-stream: salus.clinical.stream stage_ordered, stage_partitioned, and stage_run verify default global FIFO preservation under varying work durations, strict per-partition ordering across interleaved patients, and rejection of unpartitioned parallel or empty-key configurations across 3 engines",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_stdlib_core_modules.py",
+    "tests/claims/CL-38"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

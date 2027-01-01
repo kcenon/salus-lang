@@ -1,0 +1,38 @@
+// engines: mir, native
+#![safety_class(B)]
+module cl22_accept_unknown_modifier_blocks_verify;
+// claim: CL-22
+// rule: Unknown modifierExtension fails typed parsing, stays display-only in Unverified<T>, and blocks .verify() promotion, while clean FHIR resources verify normally.
+// out: typed_err=E_FHIR_MODIFIER_EXT
+// out: display_flag=true:true
+// out: promote_err=E_FHIR_MODIFIER_EXT
+// out: clean_verified=true
+
+import salus.fhir;
+
+fn main() {
+    let with_mod = "{\"resourceType\":\"Patient\",\"id\":\"pat-22\",\"gender\":\"female\",\"modifierExtension\":[{\"url\":\"http://example.org/mod\",\"valueBoolean\":true}]}";
+    match fhir::parse_patient(with_mod) {
+        Ok(_) => io::println("typed_err=UNEXPECTED_OK"),
+        Err(e) => io::println(f"typed_err={e.code}"),
+    }
+    match fhir::parse_patient_unverified(with_mod) {
+        Ok(unv) => {
+            let disp = fhir::unverified_patient_display(&unv);
+            io::println(f"display_flag={unv.has_unknown_modifier_extension()}:{disp.unverified_modifier_present}");
+            match unv.verify(true, "reviewed") {
+                Ok(_) => io::println("promote_err=UNEXPECTED_OK"),
+                Err(e) => io::println(f"promote_err={e.code}"),
+            }
+        },
+        Err(e) => io::println(f"unv_err={e.code}"),
+    }
+    let clean = "{\"resourceType\":\"Patient\",\"id\":\"pat-22-ok\",\"gender\":\"female\"}";
+    match fhir::parse_patient_unverified(clean) {
+        Ok(unv_ok) => {
+            let promoted = unv_ok.verify(true, "reviewed");
+            io::println(f"clean_verified={promoted.is_ok()}");
+        },
+        Err(_) => io::println("clean_verified=false"),
+    }
+}

@@ -1,0 +1,26 @@
+#![safety_class(B)]
+module cl29_accept_crash_boundary_restart_recovery;
+// claim: CL-29
+// rule: Restart recovery resumes acknowledged C-STORE instances stopped after archive commit without stalling and reconciles post-FHIR-write crashes to DONE without duplicate external writes.
+// out: archive_stop=STOPPED_AFTER_ARCHIVE
+// out: archive_recover=RECOVERED_REGISTERED_DONE:1:true
+// out: fhir_stop=STOPPED_AFTER_FHIR_BEFORE_COMMIT
+// out: fhir_recover=RECONCILED_DONE_NO_DUP:1:true
+
+import salus.clinical.hazard_models;
+
+fn main() {
+    var j = hazard_models::journal_new();
+    let _ = hazard_models::journal_accept_instance(&mut j, "1.2.29.1", "1.2.29");
+    let s1 = hazard_models::journal_commit_archive(&mut j, "1.2.29.1", true);
+    io::println(f"archive_stop={s1}");
+    let r1 = hazard_models::journal_restart_recover(&mut j, "1.2.29.1");
+    io::println(f"archive_recover={r1}:{j.records[0].fhir_writes}:{j.records[0].quarantine_intact}");
+
+    let _ = hazard_models::journal_accept_instance(&mut j, "1.2.29.2", "1.2.29");
+    let _ = hazard_models::journal_commit_archive(&mut j, "1.2.29.2", false);
+    let s2 = hazard_models::journal_send_fhir(&mut j, "1.2.29.2", true);
+    io::println(f"fhir_stop={s2}");
+    let r2 = hazard_models::journal_restart_recover(&mut j, "1.2.29.2");
+    io::println(f"fhir_recover={r2}:{j.records[1].fhir_writes}:{j.records[1].quarantine_intact}");
+}

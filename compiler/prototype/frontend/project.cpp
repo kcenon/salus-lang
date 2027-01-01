@@ -87,6 +87,20 @@ Manifest load(const std::string& path, std::string_view source) {
     manifest.checks = anchored(base, manifest.checks);
     if (manifest.requirements) manifest.requirements = anchored(base, *manifest.requirements);
     if (manifest.report) manifest.report = anchored(base, *manifest.report);
+    for (const auto& [rel, expected_sha] : manifest.pinned_data) {
+        const std::string resolved = anchored_lock_path(base, rel, path, 1);
+        const auto bytes = cli::read_file(resolved);
+        if (!bytes) {
+            throw LoadError{path, {{1, 1}, "E_PROJECT",
+                "cannot read pinned data file '" + rel + "' declared in manifest [CL-40]"}, 1};
+        }
+        const std::string actual = replay::source_digest(*bytes);
+        if (actual != expected_sha) {
+            throw LoadError{path, {{1, 1}, "E_PROJECT",
+                "pinned data digest mismatch for '" + rel + "': expected " + expected_sha + ", got " + actual + " [CL-40]"}, 1};
+        }
+        manifest.pinned_data_contents.emplace(rel, *bytes);
+    }
     return manifest;
 }
 
@@ -257,6 +271,17 @@ std::string package_entry_signature(std::string_view key, const LockedPackage& p
         granted.append(g);
     }
     append_field(granted);
+    if (!pkg.pinned_data.empty()) {
+        std::string data_spec;
+        for (const auto& [rel, dig] : pkg.pinned_data) {
+            if (!data_spec.empty()) data_spec.push_back(',');
+            data_spec.append(rel);
+            data_spec.push_back(':');
+            data_spec.append(dig);
+        }
+        append_field("data");
+        append_field(data_spec);
+    }
     return blake2b_keyed_hex(key, msg);
 }
 
@@ -371,6 +396,20 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
         else if (key == "git_rev") current->git_rev = val;
         else if (key == "capabilities") current->capabilities = split_csv(val);
         else if (key == "granted") current->granted = split_csv(val);
+        else if (key == "data") {
+            for (const auto& item : split_csv(val)) {
+                const auto colon = item.rfind(':');
+                if (colon == std::string::npos)
+                    throw LoadError{lock_path, {{line_no, 1}, "E_PROJECT", "invalid data pin '" + item + "' in salus.lock [CL-40]"}, 1};
+                const std::string rel = trim(item.substr(0, colon));
+                const std::string dig = trim(item.substr(colon + 1));
+                if (rel.empty() || rel.find("://") != std::string::npos || rel.find("..") != std::string::npos ||
+                    !replay::is_digest(dig)) {
+                    throw LoadError{lock_path, {{line_no, 1}, "E_PROJECT", "invalid data pin '" + item + "' in salus.lock [CL-40]"}, 1};
+                }
+                current->pinned_data[rel] = dig;
+            }
+        }
         else throw LoadError{lock_path, {{line_no, 1}, "E_PROJECT", "unknown key '" + key + "' in salus.lock"}, 1};
     }
     flush_current();
@@ -405,6 +444,16 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
             if (actual_tree != pkg.tree_digest)
                 throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
                     "tree digest mismatch for dependency '" + pkg.name + "': expected " + pkg.tree_digest + ", got " + actual_tree}, 1};
+        }
+        for (const auto& [rel, expected_dig] : pkg.pinned_data) {
+            const std::string data_resolved = anchored_lock_path(base, rel, lock_path, pkg.line);
+            const auto dbytes = cli::read_file(data_resolved);
+            if (!dbytes)
+                throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT", "cannot read pinned data '" + rel + "' for dependency '" + pkg.name + "' [CL-40]"}, 1};
+            const std::string dactual = replay::source_digest(*dbytes);
+            if (dactual != expected_dig)
+                throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
+                    "pinned data digest mismatch for '" + rel + "' in dependency '" + pkg.name + "' [CL-40]"}, 1};
         }
     }
 

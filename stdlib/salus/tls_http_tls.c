@@ -17,9 +17,17 @@ SALUS_NET_INTERNAL int is_method_head(const char* method) {
 }
 
 #endif
+SALUS_NET_INTERNAL void secure_zero_mem(void* ptr, size_t len) {
+    if (!ptr || len == 0u) return;
+    volatile unsigned char* p = (volatile unsigned char*)ptr;
+    while (len--) *p++ = 0u;
+}
+
 SALUS_NET_INTERNAL void free_header_pairs(HttpHeaderPair* headers, size_t count) {
     if (!headers) return;
     for (size_t i = 0; i < count; ++i) {
+        if (headers[i].name) secure_zero_mem(headers[i].name, strlen(headers[i].name));
+        if (headers[i].value) secure_zero_mem(headers[i].value, strlen(headers[i].value));
         free(headers[i].name);
         free(headers[i].value);
     }
@@ -177,7 +185,12 @@ static void clear_net_tls_str(SalusNetTlsState* st) {
 static void net_tls_state_free(void* ptr) {
     SalusNetTlsState* st = (SalusNetTlsState*)ptr;
     if (!st) return;
-    free(st->ret_buf);
+    if (st->ret_buf) {
+        secure_zero_mem(st->ret_buf, st->ret_buf_cap);
+        free(st->ret_buf);
+        st->ret_buf = NULL;
+        st->ret_buf_cap = 0u;
+    }
     clear_net_tls_bytes(st);
     clear_net_tls_str(st);
     free(st);
@@ -230,9 +243,22 @@ SALUS_NET_INTERNAL char* net_alloc_thread_local(size_t size) {
     if (!st) return NULL;
     char* copy = (char*)malloc(size);
     if (!copy) return NULL;
+    if (st->ret_buf) secure_zero_mem(st->ret_buf, st->ret_buf_cap);
     free(st->ret_buf);
     st->ret_buf = copy;
+    st->ret_buf_cap = size;
     return copy;
+}
+
+SALUS_NET_INTERNAL void net_clear_thread_local_ret(void) {
+    SalusNetTlsState* st = get_net_tls_state(0);
+    if (!st) return;
+    if (st->ret_buf) {
+        secure_zero_mem(st->ret_buf, st->ret_buf_cap);
+        free(st->ret_buf);
+        st->ret_buf = NULL;
+        st->ret_buf_cap = 0u;
+    }
 }
 
 SALUS_NET_INTERNAL const char* net_copy_thread_local(const char* src) {
@@ -530,6 +556,139 @@ SALUS_NET_INTERNAL int parse_host_target(
 }
 
 #if !defined(SALUS_NET_PARSER_ONLY)
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    char host[512];
+    char port[16];
+    struct addrinfo* res;
+    int gai_rc;
+    int done;
+    int abandoned;
+} SalusDnsAsyncJob;
+
+static void destroy_dns_async_job(SalusDnsAsyncJob* job) {
+    if (!job) return;
+    if (job->res) {
+        freeaddrinfo(job->res);
+        job->res = NULL;
+    }
+    pthread_cond_destroy(&job->cv);
+    pthread_mutex_destroy(&job->mu);
+    free(job);
+}
+
+static void* dns_async_worker(void* arg) {
+    SalusDnsAsyncJob* job = (SalusDnsAsyncJob*)arg;
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_family = AF_UNSPEC;
+    struct addrinfo* res = NULL;
+    int rc = SALUS_RESOLVE_GETADDRINFO(job->host, job->port, &hints, &res);
+
+    pthread_mutex_lock(&job->mu);
+    if (job->abandoned) {
+        pthread_mutex_unlock(&job->mu);
+        if (res) freeaddrinfo(res);
+        destroy_dns_async_job(job);
+        return NULL;
+    }
+    job->gai_rc = rc;
+    job->res = (rc == 0) ? res : NULL;
+    if (rc != 0 && res) freeaddrinfo(res);
+    job->done = 1;
+    pthread_cond_signal(&job->cv);
+    pthread_mutex_unlock(&job->mu);
+    return NULL;
+}
+
+static int32_t resolve_addrinfo_deadline(
+    const char* bare_host,
+    const char* port_str,
+    int64_t deadline_ms,
+    struct addrinfo** out_res) {
+    *out_res = NULL;
+    if (deadline_ms - monotonic_now_ms() <= 0) {
+        return SALUS_NET_ERR_TIMEOUT;
+    }
+    struct addrinfo numeric_hints;
+    memset(&numeric_hints, 0, sizeof(numeric_hints));
+    numeric_hints.ai_socktype = SOCK_STREAM;
+    numeric_hints.ai_family = AF_UNSPEC;
+    numeric_hints.ai_flags = AI_NUMERICHOST;
+    struct addrinfo* res = NULL;
+    if (getaddrinfo(bare_host, port_str, &numeric_hints, &res) == 0 && res != NULL) {
+        *out_res = res;
+        return SALUS_NET_OK;
+    }
+    if (res) {
+        freeaddrinfo(res);
+        res = NULL;
+    }
+
+    SalusDnsAsyncJob* job = (SalusDnsAsyncJob*)calloc(1u, sizeof(SalusDnsAsyncJob));
+    if (!job) return SALUS_NET_ERR_CONNECT;
+    if (pthread_mutex_init(&job->mu, NULL) != 0) {
+        free(job);
+        return SALUS_NET_ERR_CONNECT;
+    }
+    if (pthread_cond_init(&job->cv, NULL) != 0) {
+        pthread_mutex_destroy(&job->mu);
+        free(job);
+        return SALUS_NET_ERR_CONNECT;
+    }
+    snprintf(job->host, sizeof(job->host), "%s", bare_host);
+    snprintf(job->port, sizeof(job->port), "%s", port_str);
+
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) {
+        destroy_dns_async_job(job);
+        return SALUS_NET_ERR_CONNECT;
+    }
+    (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t tid;
+    int create_rc = pthread_create(&tid, &attr, dns_async_worker, job);
+    pthread_attr_destroy(&attr);
+    if (create_rc != 0) {
+        destroy_dns_async_job(job);
+        return SALUS_NET_ERR_CONNECT;
+    }
+
+    pthread_mutex_lock(&job->mu);
+    while (!job->done) {
+        int64_t rem_ms = deadline_ms - monotonic_now_ms();
+        if (rem_ms <= 0) {
+            job->abandoned = 1;
+            pthread_mutex_unlock(&job->mu);
+            return SALUS_NET_ERR_TIMEOUT;
+        }
+        int64_t slice_ms = rem_ms < 10 ? rem_ms : 10;
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec += (time_t)(slice_ms / 1000);
+        ts.tv_nsec += (long)((slice_ms % 1000) * 1000000L);
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        (void)pthread_cond_timedwait(&job->cv, &job->mu, &ts);
+    }
+    int gai_rc = job->gai_rc;
+    *out_res = job->res;
+    job->res = NULL;
+    pthread_mutex_unlock(&job->mu);
+    destroy_dns_async_job(job);
+    if (gai_rc != 0 || !*out_res) {
+        if (*out_res) {
+            freeaddrinfo(*out_res);
+            *out_res = NULL;
+        }
+        return SALUS_NET_ERR_CONNECT;
+    }
+    return SALUS_NET_OK;
+}
+
 SALUS_NET_INTERNAL int tcp_connect_deadline(const char* host, int32_t port, int64_t deadline_ms) {
     if (!host || host[0] == '\0' || port < 1 || port > 65535) {
         return SALUS_NET_ERR_INVALID;
@@ -542,14 +701,10 @@ SALUS_NET_INTERNAL int tcp_connect_deadline(const char* host, int32_t port, int6
     char port_str[16];
     snprintf(port_str, sizeof(port_str), "%d", port);
 
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_family = AF_UNSPEC;
-
     struct addrinfo* res = NULL;
-    if (getaddrinfo(bare_host, port_str, &hints, &res) != 0 || !res) {
-        return SALUS_NET_ERR_CONNECT;
+    int32_t dns_rc = resolve_addrinfo_deadline(bare_host, port_str, deadline_ms, &res);
+    if (dns_rc != SALUS_NET_OK || !res) {
+        return dns_rc == SALUS_NET_ERR_TIMEOUT ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_CONNECT;
     }
 
     int fd = -1;
@@ -639,13 +794,17 @@ static int alloc_tls_slot_locked(TlsSlot** out_slot) {
 
 SALUS_NET_INTERNAL void free_resp_payload(
     uint8_t* body_bytes,
+    size_t body_len,
     char* body_text,
     HttpHeaderPair* headers,
     size_t header_count,
     char* headers_crlf) {
+    secure_zero_mem(body_bytes, body_len);
     free(body_bytes);
+    if (body_text) secure_zero_mem(body_text, body_len);
     free(body_text);
     free_header_pairs(headers, header_count);
+    if (headers_crlf) secure_zero_mem(headers_crlf, strlen(headers_crlf));
     free(headers_crlf);
 }
 
@@ -661,7 +820,7 @@ SALUS_NET_INTERNAL int alloc_resp_slot_ex(
     if (body_is_utf8) {
         body_text = (char*)malloc(body_len + 1u);
         if (!body_text) {
-            free_resp_payload(body_bytes, NULL, headers, header_count, headers_crlf);
+            free_resp_payload(body_bytes, body_len, NULL, headers, header_count, headers_crlf);
             return SALUS_NET_ERR_IO;
         }
         if (body_len > 0u) memcpy(body_text, body_bytes, body_len);
@@ -688,7 +847,7 @@ SALUS_NET_INTERNAL int alloc_resp_slot_ex(
         }
     }
     pthread_mutex_unlock(&g_net_mu);
-    free_resp_payload(body_bytes, body_text, headers, header_count, headers_crlf);
+    free_resp_payload(body_bytes, body_len, body_text, headers, header_count, headers_crlf);
     return SALUS_NET_ERR_FULL;
 }
 
@@ -872,6 +1031,9 @@ int32_t salus_rt_tls_accept(int32_t listener_handle, int32_t timeout_ms) {
     slot->is_listener = 0;
     slot->fd = cfd;
     slot->ssl = ssl;
+    slot->idle_timeout_ms = 0;
+    slot->last_activity_ms = monotonic_now_ms();
+    slot->idle_expired = 0;
     const char* ver = SSL_get_version(ssl);
     snprintf(slot->proto, sizeof(slot->proto), "%s", ver ? ver : "unknown");
     pthread_mutex_unlock(&g_net_mu);
@@ -991,10 +1153,69 @@ SALUS_NET_INTERNAL int32_t tls_connect_deadline(
     slot->fd = fd;
     slot->ctx = ctx;
     slot->ssl = ssl;
+    slot->idle_timeout_ms = 0;
+    slot->last_activity_ms = monotonic_now_ms();
+    slot->idle_expired = 0;
     const char* ver = SSL_get_version(ssl);
     snprintf(slot->proto, sizeof(slot->proto), "%s", ver ? ver : "unknown");
     pthread_mutex_unlock(&g_net_mu);
     return handle;
+}
+
+static int32_t effective_stream_deadline_locked(
+    TlsSlot* slot,
+    int32_t timeout_ms,
+    int64_t* out_deadline_ms,
+    int64_t* out_idle_deadline_ms) {
+    int64_t now_ms = monotonic_now_ms();
+    int64_t op_deadline = now_ms + (int64_t)timeout_ms;
+    *out_idle_deadline_ms = 0;
+    if (slot->idle_expired) {
+        return SALUS_NET_ERR_TIMEOUT;
+    }
+    if (slot->idle_timeout_ms > 0) {
+        int64_t idle_dl = slot->last_activity_ms + (int64_t)slot->idle_timeout_ms;
+        if (now_ms >= idle_dl) {
+            slot->idle_expired = 1;
+            return SALUS_NET_ERR_TIMEOUT;
+        }
+        *out_idle_deadline_ms = idle_dl;
+        if (idle_dl < op_deadline) {
+            op_deadline = idle_dl;
+        }
+    }
+    *out_deadline_ms = op_deadline;
+    return SALUS_NET_OK;
+}
+
+static void note_stream_io_result(int32_t stream_handle, int progressed, int64_t idle_deadline_ms) {
+    pthread_mutex_lock(&g_net_mu);
+    TlsSlot* slot = get_tls_slot_raw_locked(stream_handle);
+    if (slot && !slot->closing) {
+        int64_t now_ms = monotonic_now_ms();
+        if (progressed) {
+            slot->last_activity_ms = now_ms;
+        } else if (idle_deadline_ms > 0 && now_ms >= idle_deadline_ms) {
+            slot->idle_expired = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_net_mu);
+}
+
+int32_t salus_rt_tls_set_idle_timeout(int32_t stream_handle, int32_t idle_timeout_ms) {
+    if (!valid_timeout(idle_timeout_ms)) return SALUS_NET_ERR_INVALID;
+    ensure_net_init();
+    pthread_mutex_lock(&g_net_mu);
+    TlsSlot* slot = get_tls_slot_locked(stream_handle);
+    if (!slot || slot->is_listener || !slot->ssl) {
+        pthread_mutex_unlock(&g_net_mu);
+        return SALUS_NET_ERR_NOT_FOUND;
+    }
+    slot->idle_timeout_ms = idle_timeout_ms;
+    slot->last_activity_ms = monotonic_now_ms();
+    slot->idle_expired = 0;
+    pthread_mutex_unlock(&g_net_mu);
+    return SALUS_NET_OK;
 }
 
 int32_t salus_rt_tls_connect(
@@ -1021,12 +1242,18 @@ SALUS_NET_INTERNAL int32_t tls_write_bytes_deadline(
     if (!data && total > 0u) return SALUS_NET_ERR_INVALID;
     if (!valid_timeout(timeout_ms) || total > (size_t)MAX_IO_BYTES) return SALUS_NET_ERR_INVALID;
     ensure_net_init();
-    int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
+    int64_t deadline_ms = 0;
+    int64_t idle_deadline_ms = 0;
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = get_tls_slot_locked(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) {
         pthread_mutex_unlock(&g_net_mu);
         return SALUS_NET_ERR_NOT_FOUND;
+    }
+    int32_t id_rc = effective_stream_deadline_locked(slot, timeout_ms, &deadline_ms, &idle_deadline_ms);
+    if (id_rc != SALUS_NET_OK) {
+        pthread_mutex_unlock(&g_net_mu);
+        return id_rc;
     }
     int idx = (stream_handle & 0xFF) - 1;
     int fd = slot->fd;
@@ -1037,6 +1264,7 @@ SALUS_NET_INTERNAL int32_t tls_write_bytes_deadline(
     pthread_mutex_lock(&g_tls_io_mu[idx]);
     int32_t rc = ssl_write_all_deadline(ssl, fd, data ? data : "", total, deadline_ms);
     pthread_mutex_unlock(&g_tls_io_mu[idx]);
+    note_stream_io_result(stream_handle, rc > 0 || (rc == 0 && total == 0u), idle_deadline_ms);
     release_tls_op_and_maybe_free(stream_handle);
     return rc;
 }
@@ -1077,12 +1305,18 @@ int32_t salus_rt_tls_read_bytes_fetch(int32_t stream_handle, int32_t max_bytes, 
         return SALUS_NET_ERR_INVALID;
     }
     if (!st) return SALUS_NET_ERR_IO;
-    int64_t deadline = monotonic_now_ms() + (int64_t)timeout_ms;
+    int64_t deadline = 0;
+    int64_t idle_deadline_ms = 0;
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = get_tls_slot_locked(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) {
         pthread_mutex_unlock(&g_net_mu);
         return SALUS_NET_ERR_NOT_FOUND;
+    }
+    int32_t id_rc = effective_stream_deadline_locked(slot, timeout_ms, &deadline, &idle_deadline_ms);
+    if (id_rc != SALUS_NET_OK) {
+        pthread_mutex_unlock(&g_net_mu);
+        return id_rc;
     }
     int idx = (stream_handle & 0xFF) - 1;
     int fd = slot->fd;
@@ -1134,6 +1368,7 @@ int32_t salus_rt_tls_read_bytes_fetch(int32_t stream_handle, int32_t max_bytes, 
         ssl, fd, (char*)buf, max_bytes, deadline, &timed_out, &clean_eof);
 
     pthread_mutex_unlock(&g_tls_io_mu[idx]);
+    note_stream_io_result(stream_handle, n > 0, idle_deadline_ms);
     release_tls_op_and_maybe_free(stream_handle);
 
     if (n > 0) {
@@ -1165,12 +1400,18 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
         return SALUS_NET_ERR_INVALID;
     }
     if (!st) return SALUS_NET_ERR_IO;
-    int64_t deadline = monotonic_now_ms() + (int64_t)timeout_ms;
+    int64_t deadline = 0;
+    int64_t idle_deadline_ms = 0;
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = get_tls_slot_locked(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) {
         pthread_mutex_unlock(&g_net_mu);
         return SALUS_NET_ERR_NOT_FOUND;
+    }
+    int32_t id_rc = effective_stream_deadline_locked(slot, timeout_ms, &deadline, &idle_deadline_ms);
+    if (id_rc != SALUS_NET_OK) {
+        pthread_mutex_unlock(&g_net_mu);
+        return id_rc;
     }
     int idx = (stream_handle & 0xFF) - 1;
     int fd = slot->fd;
@@ -1307,10 +1548,14 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
             if (next_carry_len > 0) memcpy(slot->utf8_carry, next_carry, next_carry_len);
             slot->utf8_carry_len = next_carry_len;
             if (emit_output) {
+                slot->last_activity_ms = monotonic_now_ms();
                 st->read_str_handle = stream_handle;
                 st->read_str_buf = buf;
                 st->read_str_len = valid_len;
             } else {
+                if (idle_deadline_ms > 0 && monotonic_now_ms() >= idle_deadline_ms) {
+                    slot->idle_expired = 1;
+                }
                 free(buf);
             }
         }

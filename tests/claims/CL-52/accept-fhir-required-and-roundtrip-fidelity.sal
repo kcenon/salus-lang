@@ -1,0 +1,54 @@
+#![safety_class(B)]
+module cl52_accept_fhir_required_and_roundtrip_fidelity;
+// claim: CL-52
+// rule: FHIR R4 resource parsers reject missing required elements and preserve decimal precision (1.50), unknown normal extensions, and value-less _birthDate primitive extensions across round-trip.
+// out: missing_status=E_FHIR_STATUS
+// out: missing_code=E_FHIR_CODE
+// out: obs_roundtrip=true:true
+// out: pat_roundtrip=true:true
+
+import salus.fhir;
+import salus.strings;
+
+fn main() {
+    let no_status = "{\"resourceType\":\"Observation\",\"id\":\"obs-1\",\"code\":{\"text\":\"Glucose\"}}";
+    match fhir::parse_observation_doc(no_status) {
+        Ok(_) => io::println("missing_status=UNEXPECTED_OK"),
+        Err(e) => io::println(f"missing_status={e.code}"),
+    }
+    let no_code = "{\"resourceType\":\"Observation\",\"id\":\"obs-2\",\"status\":\"final\"}";
+    match fhir::parse_observation_doc(no_code) {
+        Ok(_) => io::println("missing_code=UNEXPECTED_OK"),
+        Err(e) => io::println(f"missing_code={e.code}"),
+    }
+
+    let obs_in = "{\"resourceType\":\"Observation\",\"id\":\"obs-3\",\"status\":\"final\",\"code\":{\"coding\":[{\"code\":\"2339-0\",\"display\":\"Glucose\"}]},\"valueQuantity\":{\"value\":1.50,\"unit\":\"mmol/L\"},\"extension\":[{\"url\":\"http://example.org/ext\",\"valueString\":\"keep-me\"}]}";
+    match fhir::parse_observation_doc(obs_in) {
+        Ok(obs) => {
+            match fhir::build_observation_doc_json(&obs) {
+                Ok(out) => {
+                    let has_dec = strings::contains(out, "\"value\":1.50");
+                    let has_ext = strings::contains(out, "keep-me");
+                    io::println(f"obs_roundtrip={has_dec}:{has_ext}");
+                },
+                Err(e) => io::println(f"obs_err={e.code}"),
+            }
+        },
+        Err(e) => io::println(f"obs_parse_err={e.code}"),
+    }
+
+    let pat_in = "{\"resourceType\":\"Patient\",\"id\":\"pat-52\",\"_birthDate\":{\"extension\":[{\"url\":\"http://hl7.org/fhir/StructureDefinition/data-absent-reason\",\"valueCode\":\"unknown\"}]},\"extension\":[{\"url\":\"http://example.org/tag\",\"valueString\":\"retain\"}]}";
+    match fhir::parse_patient_doc(pat_in) {
+        Ok(pat) => {
+            match fhir::build_patient_doc_json(&pat) {
+                Ok(out) => {
+                    let has_bd = strings::contains(out, "\"_birthDate\":") && strings::contains(out, "data-absent-reason");
+                    let has_ext = strings::contains(out, "retain");
+                    io::println(f"pat_roundtrip={has_bd}:{has_ext}");
+                },
+                Err(e) => io::println(f"pat_err={e.code}"),
+            }
+        },
+        Err(e) => io::println(f"pat_parse_err={e.code}"),
+    }
+}

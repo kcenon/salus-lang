@@ -11,7 +11,8 @@
   "verification_tests": [
     "tests/g2/test_engines.py",
     "tests/fuzz/differential/test_differential_parity.py",
-    "tests/g2/test_engine_parity.py"
+    "tests/g2/test_engine_parity.py",
+    "tests/claims/CL-02"
   ],
   "verified_at": "2026-12-19",
   "approved_by": "kcenon"

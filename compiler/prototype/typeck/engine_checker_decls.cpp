@@ -198,13 +198,13 @@ Type Checker::check_cell(const Statement& st, Bindings<BindingType>& scope, cons
     supervised_children_.clear();
     if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
     InferScope infer_scope(*this);
-    const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
-                        st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
-                        st.kind == Statement::Kind::Expression ? check_effect_statement(single_value(st), scope) :
-                        check_expr(single_value(st), scope);
-    finalize_inference(&scope);
+    Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
+                  st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
+                  st.kind == Statement::Kind::Expression ? check_effect_statement(single_value(st), scope) :
+                  check_expr(single_value(st), scope);
+    finalize_inference(&scope, &result, st.pos);
     check_effects(loaded_effects);
-    return st.kind == Statement::Kind::Let ? resolve_type_vars(scope.locals.at(st.name)) : resolve_type_vars(result);
+    return st.kind == Statement::Kind::Let ? resolve_type_vars(scope.locals.at(st.name)) : result;
 }
 
 std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -458,7 +458,7 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
         return info;
     if (e.kind == K::Char) { info.char_literal = e.char_value; return info; }
     if (e.kind == K::String) info.constant_scalar = e.text;
-    else if (e.kind == K::CodeLiteral) info.constant_scalar = e.args.front().text;
+    else if (e.kind == K::CodeLiteral && std::holds_alternative<std::monostate>(info.constant_scalar)) info.constant_scalar = e.args.front().text;
     else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
     else if (e.kind == K::Number) {
         if (info.type.kind == Kind::Float32) info.constant_scalar = info.number32;
@@ -1302,7 +1302,8 @@ void Checker::collect_signatures() {
                name == "salus_rt_crypto_aead_open_bytes_hex_secret" ||
                name == "salus_rt_crypto_pseudonymize_pid_secret" ||
                name == "salus_rt_audit_write_checkpoint_secret" ||
-               name == "salus_rt_audit_verify_with_checkpoint_secret";
+               name == "salus_rt_audit_verify_with_checkpoint_secret" ||
+               name == "salus_rt_https_request_bounded_secret";
     };
     for (const ExternFunction& ext : program_.extern_functions) {
         Signature sig;
@@ -1881,10 +1882,10 @@ void Checker::check_default(const Function& value, const Function& owner, std::s
     const FunctionBodyContext boundary(*this, value, false, owner.local);
     InferScope infer_scope(*this);
     const Expr& expression = value.default_expression();
-    const Type raw_actual = check_expected(expression, Scope{}, expected);
+    Type raw_actual = check_expected(expression, Scope{}, expected);
     require_signature_type(expected, raw_actual, expression.pos, value.name);
-    finalize_inference();
-    const Type actual = resolve_type_vars(raw_actual);
+    finalize_inference(nullptr, &raw_actual, expression.pos);
+    const Type actual = raw_actual;
     if (actual.kind == Kind::Number) {
         using K = Expr::Kind;
         const Expr& magnitude = expression.kind == K::Unary && expression.text == "-" ? expression.args.front() : expression;

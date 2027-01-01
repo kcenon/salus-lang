@@ -19,6 +19,7 @@
 #include "engine_internal.hpp"
 #include "engine_interpreter.hpp"
 #include "engine_checker.hpp"
+#include "mir_repl.hpp"
 #include "duration.hpp"
 #include "float_bounds.hpp"
 #include "i32.hpp"
@@ -98,6 +99,7 @@ struct CellMetadata {
         analysis.signatures.erase(&fn);
         analysis.inferred_results.erase(&fn);
         analysis.method_bindings.erase(&fn);
+        std::erase(analysis.local_functions, &fn);
         std::erase_if(analysis.element_clone_methods, [&](const auto& entry) { return entry.second == &fn; });
         for (const auto& c : fn.contracts) erase(c.predicate);
         for (const auto& def : fn.defaults) {
@@ -773,6 +775,102 @@ char safety_class_of_pos(const Program& program, const Position& pos, std::optio
     return stricter_safety_class(mod_cls, cli_cls);
 }
 
+bool hal_approved_of_pos(const Program& program, const Position& pos) {
+    if (pos.file < program.modules.size()) {
+        return program.modules[pos.file].hal_approved && program.modules[pos.file].safety_class == 'C';
+    }
+    return program.hal_approved && program.safety_class == 'C';
+}
+
+bool pattern_binds_name(const Pattern& pat, std::string_view a, std::string_view b) {
+    if (pat.kind == Pattern::Kind::Binding && (pat.path == a || pat.path == b)) return true;
+    for (const auto& f : pat.fields) {
+        if (pattern_binds_name(f.pattern, a, b)) return true;
+    }
+    return false;
+}
+
+bool body_preserves_seq_and_idx(const Expr& body, std::string_view idx_var, std::string_view seq_var);
+
+bool stmt_preserves_seq_and_idx(const Statement& st, std::string_view idx_var, std::string_view seq_var) {
+    if (st.kind == Statement::Kind::Let && (st.name == idx_var || st.name == seq_var)) return false;
+    for (const auto& p : st.patterns) {
+        if (pattern_binds_name(p, idx_var, seq_var)) return false;
+    }
+    for (const auto& v : st.values) {
+        if (!body_preserves_seq_and_idx(v, idx_var, seq_var)) return false;
+    }
+    return true;
+}
+
+bool body_preserves_seq_and_idx(const Expr& e, std::string_view idx_var, std::string_view seq_var) {
+    if (e.kind == Expr::Kind::Assign && !e.args.empty() && e.args[0].kind == Expr::Kind::Name &&
+        (e.args[0].text == idx_var || e.args[0].text == seq_var)) {
+        return false;
+    }
+    for (const auto& arm : e.arms) {
+        for (const auto& p : arm.patterns) {
+            if (pattern_binds_name(p, idx_var, seq_var)) return false;
+        }
+    }
+    for (const auto& arg : e.args) {
+        if (!body_preserves_seq_and_idx(arg, idx_var, seq_var)) return false;
+    }
+    for (const auto& st : e.body) {
+        if (!stmt_preserves_seq_and_idx(st, idx_var, seq_var)) return false;
+    }
+    return true;
+}
+
+bool is_statically_bounded_class_c_index(
+    const Expr& e, const detail::Analysis& analysis,
+    const std::vector<std::pair<std::string, std::string>>& bounded_seq_loops) {
+    if (e.args.size() != 2) return false;
+    const auto ait = analysis.exprs.find(&e.args[0]);
+    if (ait == analysis.exprs.end()) return false;
+    const detail::Type& arr_ref = ait->second.type.referent();
+    const Expr& idx_expr = e.args[1];
+    if ((arr_ref.kind == Kind::Array || arr_ref.kind == Kind::Slice) &&
+        e.args[0].kind == Expr::Kind::Name && idx_expr.kind == Expr::Kind::Name) {
+        for (const auto& [loop_idx, loop_seq] : bounded_seq_loops) {
+            if (loop_idx == idx_expr.text && loop_seq == e.args[0].text) return true;
+        }
+    }
+    if (arr_ref.kind != Kind::Array || arr_ref.length <= 0) return false;
+    if (idx_expr.kind == Expr::Kind::Number && idx_expr.unit.empty() && !idx_expr.text.empty()) {
+        bool all_digits = true;
+        std::int64_t val = 0;
+        for (char ch : idx_expr.text) {
+            if (ch == '_') continue;
+            if (ch < '0' || ch > '9') {
+                all_digits = false;
+                break;
+            }
+            if (val > 1000000000LL) {
+                all_digits = false;
+                break;
+            }
+            val = val * 10 + (ch - '0');
+        }
+        if (all_digits && val >= 0 && val < static_cast<std::int64_t>(arr_ref.length)) {
+            return true;
+        }
+    }
+    if (const auto rit = analysis.exprs.find(&idx_expr); rit != analysis.exprs.end()) {
+        const detail::Type& rty = rit->second.type.referent();
+        if (rty.kind == Kind::RangeValue && rty.structure && rty.structure->bounded_range()) {
+            if (const auto* ib =
+                    std::get_if<detail::RangeBounds<std::int64_t>>(&rty.structure->bounded_range()->bounds)) {
+                const std::int64_t max_val = ib->inclusive ? ib->upper : (ib->upper - 1);
+                if (ib->lower >= 0 && max_val < static_cast<std::int64_t>(arr_ref.length)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 void check_class_c_static_boxing_expr(StaticClassCBoxClassifier& classifier,
                                       const detail::Analysis& analysis,
                                       const std::function<char(const Position&)>& safety_class_of,
@@ -1063,12 +1161,13 @@ void enforce_expr_and_stmt_safety_class(
         return it == method_origins.end() ? f : it->second;
     };
 
+    std::vector<std::pair<std::string, std::string>> bounded_seq_loops;
     std::function<void(const Expr&, bool, bool, bool, bool)> walk_expr;
     std::function<void(const Statement&, bool, bool, bool, bool)> walk_stmt;
     std::function<void(const std::vector<Statement>&, bool, bool, bool, bool)> walk_stmts;
 
     walk_expr = [&](const Expr& e, bool has_plaintext_allow, bool in_loop, bool expr_init, bool expr_main) {
-        if (cls == 'C' && e.is_unsafe) {
+        if (cls == 'C' && e.is_unsafe && !hal_approved_of_pos(program, e.pos)) {
             throw Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
         }
         if (!is_test) {
@@ -1096,6 +1195,13 @@ void enforce_expr_and_stmt_safety_class(
                     "`." + e.text + "()` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
             }
             if (cls == 'C') {
+                if (analysis && e.kind == Expr::Kind::Index && e.args.size() == 2 &&
+                    e.args[1].kind != Expr::Kind::Range &&
+                    !is_statically_bounded_class_c_index(e, *analysis, bounded_seq_loops)) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "unchecked runtime indexing is forbidden in IEC 62304 Class C; use `.get(i)` or a statically bounded `[T; N]` index [CL-18]"};
+                }
                 if (is_task_concurrency_expr(e, analysis)) {
                     throw Diagnostic{e.pos, "E_PROFILE",
                                      "`task`/concurrency is forbidden in IEC 62304 Class C [CL-13]"};
@@ -1212,13 +1318,47 @@ void enforce_expr_and_stmt_safety_class(
         const bool is_closure_body = is_closure || e.closure_invocation;
         const bool is_loop = e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
                              e.kind == Expr::Kind::For || e.kind == Expr::Kind::Loop;
+        std::optional<std::pair<std::string, std::string>> pushed_seq_loop;
+        if (cls == 'C' && analysis && e.kind == Expr::Kind::For && !e.for_await &&
+            e.args.size() >= 2 && e.arms.size() == 1 && e.arms[0].patterns.size() == 1 &&
+            e.arms[0].patterns[0].kind == Pattern::Kind::Binding) {
+            const Expr& iter = e.args[0];
+            if (iter.kind == Expr::Kind::Range && iter.text == ".." && !iter.range_open_start &&
+                iter.args.size() == 2) {
+                const auto lo_it = analysis->exprs.find(&iter.args[0]);
+                const bool zero_lo =
+                    (lo_it != analysis->exprs.end() && lo_it->second.i32_literal == 0) ||
+                    (iter.args[0].kind == Expr::Kind::Number && iter.args[0].text == "0");
+                const Expr& hi = iter.args[1];
+                if (zero_lo && hi.kind == Expr::Kind::Method && hi.text == "len" &&
+                    hi.args.size() == 1 && hi.args[0].kind == Expr::Kind::Name) {
+                    const auto seq_it = analysis->exprs.find(&hi.args[0]);
+                    if (seq_it != analysis->exprs.end()) {
+                        const Kind sk = seq_it->second.type.referent().kind;
+                        const std::string& iv = e.arms[0].patterns[0].path;
+                        const std::string& sv = hi.args[0].text;
+                        if ((sk == Kind::Slice || sk == Kind::Array) &&
+                            body_preserves_seq_and_idx(e.args[1], iv, sv)) {
+                            pushed_seq_loop = std::pair<std::string, std::string>{iv, sv};
+                        }
+                    }
+                }
+            }
+        }
+        std::vector<std::pair<std::string, std::string>> saved_seq_loops;
+        if (is_closure) {
+            saved_seq_loops.swap(bounded_seq_loops);
+        }
         for (std::size_t ai = 0; ai < e.args.size(); ++ai) {
             bool arg_in_loop = in_loop;
             if (e.kind == Expr::Kind::For) arg_in_loop = (ai == 1) ? true : in_loop;
             else if (is_loop) arg_in_loop = true;
             else if (is_closure) arg_in_loop = false;
+            const bool active_push = (ai == 1 && pushed_seq_loop.has_value());
+            if (active_push) bounded_seq_loops.push_back(*pushed_seq_loop);
             walk_expr(e.args[ai], has_plaintext_allow, arg_in_loop,
                       is_closure ? false : expr_init, is_closure ? false : expr_main);
+            if (active_push) bounded_seq_loops.pop_back();
         }
         const std::vector<Statement>* body_stmts = &e.body;
         if (is_closure_body && analysis) {
@@ -1226,8 +1366,18 @@ void enforce_expr_and_stmt_safety_class(
                 body_stmts = &it->second.closure->body.body;
             }
         }
+        std::vector<std::pair<std::string, std::string>> saved_body_loops;
+        if (is_closure_body && !is_closure) {
+            saved_body_loops.swap(bounded_seq_loops);
+        }
         walk_stmts(*body_stmts, has_plaintext_allow, is_closure_body ? false : (is_loop ? true : in_loop),
                    is_closure_body ? false : expr_init, is_closure_body ? false : expr_main);
+        if (is_closure_body && !is_closure) {
+            bounded_seq_loops.swap(saved_body_loops);
+        }
+        if (is_closure) {
+            bounded_seq_loops.swap(saved_seq_loops);
+        }
     };
 
     walk_stmt = [&](const Statement& st, bool parent_plaintext_allow, bool in_loop, bool st_init, bool st_main) {
@@ -1436,13 +1586,21 @@ struct ReplSession::Impl {
     Checker checker;
     coop::Scheduler scheduler;
     std::ostream& audit;
-    ReplInterpreter interpreter;
+    ReplBackend backend;
+    std::unique_ptr<ReplInterpreter> ast_interpreter;
+    std::unique_ptr<mir::MirReplInterpreter> mir_interpreter;
     detail::CellBindings bindings;
+    std::vector<std::string> binding_order;
     std::size_t module_markers = 0;
 
-    Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors)
+    Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors, ReplBackend mode)
         : module(std::move(program)), checker(module, analysis), scheduler(RunOptions{}), audit(errors),
-          interpreter(analysis, in, out, errors, scheduler, true) {
+          backend(mode) {
+        if (backend == ReplBackend::Mir) {
+            mir_interpreter = std::make_unique<mir::MirReplInterpreter>(in, out, errors);
+        } else {
+            ast_interpreter = std::make_unique<ReplInterpreter>(analysis, in, out, errors, scheduler, true);
+        }
         enforce_pre_typecheck_profile_bans(module, std::nullopt);
         detail::Callers callers;
         checker.check_module(ModuleCheck::Library, &callers);
@@ -1454,13 +1612,16 @@ struct ReplSession::Impl {
     }
 
     void clear_bindings() {
-        interpreter.clear_values();
+        if (ast_interpreter) ast_interpreter->clear_values();
+        if (mir_interpreter) mir_interpreter->clear_values();
         bindings = {};
+        binding_order.clear();
     }
 };
 
-ReplSession::ReplSession(Program module, std::istream& in, std::ostream& out, std::ostream& audit)
-    : impl_(std::make_unique<Impl>(std::move(module), in, out, audit)) {}
+ReplSession::ReplSession(Program module, std::istream& in, std::ostream& out, std::ostream& audit,
+                         ReplBackend backend)
+    : impl_(std::make_unique<Impl>(std::move(module), in, out, audit, backend)) {}
 ReplSession::~ReplSession() = default;
 
 std::string ReplSession::submit(std::string_view source, bool type_only) {
@@ -1600,26 +1761,42 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     auto moves = check_cell_moves(cell, s.bindings.moves, s.checker.move_queries());
     detail::enforce_repl_cell_safety_class(s.module, s.analysis, cell, &s.checker.callers(), nullptr, prev_closures,
                                            prev_instances);
-    if (!type_only) detail::check_ast_repl_cell_supported(s.analysis, cell);
+    if (!type_only && s.backend == ReplBackend::Ast) detail::check_ast_repl_cell_supported(s.analysis, cell);
     committed = true;
     if (type_only) return type_text(type);
 
     std::string result;
     try {
-        s.scheduler.run(s.interpreter.run_cell(cell, result), cell.pos, s.scheduler.now());
+        if (s.backend == ReplBackend::Mir) {
+            std::vector<Parameter> params;
+            detail::Signature sig{{}, cell.kind == Statement::Kind::Tail ? type : void_type()};
+            params.reserve(s.binding_order.size());
+            sig.params.reserve(s.binding_order.size());
+            for (const std::string& name : s.binding_order) {
+                params.push_back(Parameter{cell.pos, name, {}});
+                sig.params.push_back(s.bindings.types.locals.at(name));
+            }
+            result = s.mir_interpreter->run_cell(s.module, s.analysis, cell, params, sig, type);
+        } else {
+            s.scheduler.run(s.ast_interpreter->run_cell(cell, result), cell.pos, s.scheduler.now());
+        }
     } catch (const Diagnostic&) {
         // 이중 패닉은 루트가 재개되기 전에 모든 태스크를 멈출 수 있다. 그
         // 남은 등록은 언어의 정지 규칙에 따라 버려진다.
-        s.interpreter.abandon_after_panic();
+        if (s.ast_interpreter) s.ast_interpreter->abandon_after_panic();
         s.clear_bindings();
         throw;
     }
     s.bindings.types = std::move(types);
     s.bindings.moves = std::move(moves);
-    if (cell.kind == Statement::Kind::Let) return cell.name + " : " + type_text(type);
+    if (cell.kind == Statement::Kind::Let) {
+        s.binding_order.push_back(cell.name);
+        return cell.name + " : " + type_text(type);
+    }
     if (cell.kind == Statement::Kind::LetElse) {
         const auto entry = s.analysis.patterns.find(&cell.patterns.front());
         if (entry != s.analysis.patterns.end()) for (const auto& b : entry->second.bindings) {
+            s.binding_order.push_back(b.name);
             if (!result.empty()) result += ", ";
             result += b.name + " : " + type_text(b.type);
         }
@@ -1642,14 +1819,24 @@ std::string detail::binding_ownership(const CellBindings& bindings, std::string_
 }
 
 void ReplSession::set_trace(bool enabled) {
-    impl_->scheduler.set_trace(enabled ? &impl_->audit : nullptr);
+    if (impl_->mir_interpreter) {
+        impl_->mir_interpreter->set_trace(enabled);
+    } else {
+        impl_->scheduler.set_trace(enabled ? &impl_->audit : nullptr);
+    }
 }
 
 void ReplSession::close() {
     Impl& s = *impl_;
+    if (s.mir_interpreter) {
+        s.bindings = {};
+        s.binding_order.clear();
+        s.mir_interpreter->close_cell_scope();
+        return;
+    }
     s.clear_bindings(); // 등록은 비워질 때까지 모든 살아 있는 소유 값을 유지한다.
-    if (s.interpreter.has_registrations())
-        s.scheduler.run(s.interpreter.close_cell_scope(), {}, s.scheduler.now());
+    if (s.ast_interpreter->has_registrations())
+        s.scheduler.run(s.ast_interpreter->close_cell_scope(), {}, s.scheduler.now());
 }
 
 // 시드 함수와, 그중 하나를 전이적으로 호출할 수 있는 모든 함수이다.
@@ -1898,6 +2085,16 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
         }
     }
 
+    if (program.hal_approved && program.safety_class != 'C') {
+        throw Diagnostic{program.hal_approved_pos, "E_PROFILE",
+                         "#![hal_approved] is only valid on `#![safety_class(C)]` modules [CL-18]"};
+    }
+    for (const auto& lm : program.modules) {
+        if (lm.hal_approved && lm.safety_class != 'C') {
+            throw Diagnostic{lm.hal_approved_pos, "E_PROFILE",
+                             "#![hal_approved] is only valid on `#![safety_class(C)]` modules [CL-18]"};
+        }
+    }
     std::map<std::string, std::vector<std::pair<std::string, Position>>> class_c_edges;
     std::map<std::string, Position> class_c_fns;
     auto record_fn = [&](const Function& fn, bool in_destructor) {

@@ -27,12 +27,15 @@ exec "{salus}" "$@"
 # 실행 중 패닉을 숨기고 정상 종료한 것처럼 끝낸다. 패닉하지 않고 값을 돌려주는 처리계를 흉내 낸다.
 SWALLOWS_PANICS = """#!/bin/sh
 if [ "$1" = run ]; then
-  "{salus}" "$@" 2>"$0.err"; code=$?
-  if grep -q "E_RUNTIME" "$0.err"; then
-    grep -v "E_RUNTIME" "$0.err" >&2
+  err="$0.$$.err"
+  "{salus}" "$@" 2>"$err"; code=$?
+  if grep -q "E_RUNTIME" "$err"; then
+    grep -v "E_RUNTIME" "$err" >&2
+    rm -f "$err"
     exit 0
   fi
-  cat "$0.err" >&2
+  cat "$err" >&2
+  rm -f "$err"
   exit $code
 fi
 exec "{salus}" "$@"
@@ -72,8 +75,10 @@ exec "{salus}" "$@"
 # `check`의 진단을 두 번 낸다.
 REPEATS_DIAGNOSTICS = """#!/bin/sh
 if [ "$1" = check ]; then
-  "{salus}" "$@" 2>"$0.err"; code=$?
-  cat "$0.err" "$0.err" >&2
+  err="$0.$$.err"
+  "{salus}" "$@" 2>"$err"; code=$?
+  cat "$err" "$err" >&2
+  rm -f "$err"
   exit $code
 fi
 exec "{salus}" "$@"
@@ -208,6 +213,18 @@ class ClaimHarness(unittest.TestCase):
 
     def test_repeated_diagnostic_is_caught(self):
         self.assert_caught("CL-03/reject-add.sal", wrapper=REPEATS_DIAGNOSTICS)
+
+    def test_native_only_wrong_output_is_caught(self):
+        self.assert_caught("CL-54/accept-hash-chain-and-external-checkpoint.sal",
+                           lambda cases: replace(cases / "CL-54/accept-hash-chain-and-external-checkpoint.sal",
+                                                 "// out: truncated_rejected=true",
+                                                 "// out: truncated_rejected=false"))
+
+    def test_conflicting_engine_markers_are_caught(self):
+        def add_conflict(cases):
+            path = cases / "CL-54/accept-hash-chain-and-external-checkpoint.sal"
+            path.write_text("// engines: mir, native\n" + path.read_text())
+        self.assert_caught("CL-54/accept-hash-chain-and-external-checkpoint.sal", add_conflict)
 
 
 if __name__ == "__main__":

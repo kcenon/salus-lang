@@ -1,0 +1,26 @@
+module p0_audit_fail_closed;
+import salus.clinical.hazard_models;
+
+fn main() {
+    var st = hazard_models::audit_gate_new(false);
+    let r_rev = hazard_models::gate_normal_reveal(&mut st, "ops-1", "study-15", Phi::new("SYN-PAT-15"), 1000);
+    let r_lnk = hazard_models::gate_normal_patient_link(&mut st, "ops-1", "study-15", "MRN-NEW", 1100);
+    let r_in = hazard_models::gate_receive_study(&mut st, "study-15", 1200);
+    assert(!r_rev.allowed && r_rev.code == "E_AUDIT_BLOCKED");
+    assert(!r_lnk.allowed && r_lnk.code == "E_AUDIT_BLOCKED");
+    assert(r_in.allowed && r_in.code == "QUARANTINED_PENDING_AUDIT");
+    assert(st.quarantined_studies.len() == 1);
+    assert(st.pending_audits.len() == 1);
+    assert(st.alerts.alerts.len() == 3);
+
+    let pol_off = hazard_models::AuditGatePolicy { emergency_enabled: false, max_emergency_ttl_ms: 60000 };
+    let pol_on = hazard_models::AuditGatePolicy { emergency_enabled: true, max_emergency_ttl_ms: 60000 };
+    let e_off = hazard_models::gate_emergency_action(&mut st, &pol_off, "er-1", "emergency_clinician", "study-15", "trauma", 30000, 1300);
+    let e_role = hazard_models::gate_emergency_action(&mut st, &pol_on, "ops-1", "radiology_ops", "study-15", "trauma", 30000, 1300);
+    let e_reason = hazard_models::gate_emergency_action(&mut st, &pol_on, "er-1", "emergency_clinician", "study-15", "   ", 30000, 1300);
+    let e_ttl = hazard_models::gate_emergency_action(&mut st, &pol_on, "er-1", "emergency_clinician", "study-15", "trauma", 90000, 1300);
+    let e_ok = hazard_models::gate_emergency_action(&mut st, &pol_on, "er-1", "emergency_clinician", "study-15", "trauma stat", 30000, 1300);
+    assert(!e_off.allowed && !e_role.allowed && !e_reason.allowed && !e_ttl.allowed);
+    assert(e_ok.allowed && e_ok.expires_ms == 31300);
+    assert(st.pending_audits.len() == 2);
+}

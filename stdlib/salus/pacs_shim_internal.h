@@ -30,10 +30,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 
 #if !defined(SALUS_PACS_NO_TLS)
 #include <openssl/err.h>
@@ -155,6 +160,9 @@ SALUS_PACS_INTERNAL void format_hmac_uid(const uint8_t key[32], const char* doma
 SALUS_PACS_INTERNAL int32_t write_part10_non_overwriting_locked(const DicomDataset* ds, const char* path,
                                                    const char* ts_uid, int* out_conflict);
 SALUS_PACS_INTERNAL int parse_command_set_span(SpanReader* r, DicomDataset* out_cmd, int* out_cmd_bad);
+SALUS_PACS_INTERNAL SalusPacsTlsState* get_pacs_tls_state(int create);
+SALUS_PACS_INTERNAL int32_t pacs_store_fetched_str_n(const char* src, size_t len);
+SALUS_PACS_INTERNAL int32_t parse_part10_bytes(const uint8_t* raw, size_t raw_len, int strict_sorted);
 SALUS_PACS_INTERNAL int parse_dataset_span(SpanReader* r, int explicit_vr, int depth, int stop_at_item_delim,
                               int strict_sorted, DicomDataset* ds, int* out_dup_uid,
                               int* out_dup_tag);

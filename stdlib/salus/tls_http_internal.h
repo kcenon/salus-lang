@@ -37,12 +37,17 @@
 #define MAX_TIMEOUT_MS SALUS_NET_MAX_TIMEOUT_MS
 #define MAX_IO_BYTES SALUS_NET_MAX_IO_BYTES
 
+#ifndef SALUS_RESOLVE_GETADDRINFO
+#define SALUS_RESOLVE_GETADDRINFO getaddrinfo
+#endif
+
 typedef struct {
     char* name;
     char* value;
 } HttpHeaderPair;
 
 SALUS_NET_INTERNAL void free_header_pairs(HttpHeaderPair* headers, size_t count);
+SALUS_NET_INTERNAL void secure_zero_mem(void* ptr, size_t len);
 SALUS_NET_INTERNAL char* dup_range(const char* s, size_t len);
 SALUS_NET_INTERNAL int has_crlf_or_ctl(const char* s, int forbid_space);
 SALUS_NET_INTERNAL int validate_utf8_stream_prefix(
@@ -83,6 +88,9 @@ typedef struct {
     unsigned char utf8_carry[4];
     size_t utf8_carry_len;
     char proto[32];
+    int32_t idle_timeout_ms;
+    int64_t last_activity_ms;
+    int idle_expired;
 } TlsSlot;
 
 typedef struct {
@@ -100,6 +108,7 @@ typedef struct {
 
 typedef struct {
     char* ret_buf;
+    size_t ret_buf_cap;
     int32_t read_bytes_handle;
     char* read_bytes_hex;
     size_t read_bytes_hex_len;
@@ -123,6 +132,7 @@ SALUS_NET_INTERNAL int is_method_head(const char* method);
 SALUS_NET_INTERNAL const char* http_reason_phrase(int32_t code);
 SALUS_NET_INTERNAL char* net_alloc_thread_local(size_t size);
 SALUS_NET_INTERNAL const char* net_copy_thread_local(const char* src);
+SALUS_NET_INTERNAL void net_clear_thread_local_ret(void);
 SALUS_NET_INTERNAL TlsSlot* get_tls_slot_locked(int32_t handle);
 SALUS_NET_INTERNAL void release_tls_op_and_maybe_free(int32_t handle);
 SALUS_NET_INTERNAL HttpRespSlot* get_resp_slot_locked(int32_t handle);
@@ -140,6 +150,7 @@ SALUS_NET_INTERNAL int drive_ssl_read_once_deadline(
 SALUS_NET_INTERNAL int tcp_connect_deadline(const char* host, int32_t port, int64_t deadline_ms);
 SALUS_NET_INTERNAL void free_resp_payload(
     uint8_t* body_bytes,
+    size_t body_len,
     char* body_text,
     HttpHeaderPair* headers,
     size_t header_count,

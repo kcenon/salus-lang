@@ -1,0 +1,18 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-29",
+  "status": "tested",
+  "scope": "salus-gateway-durable-recovery: salus.clinical.gateway enforces exclusive SQLite WAL lock rejection (-9) on concurrent instances, durable WAL receive/archive/FHIR journaling, post-FHIR-write crash recovery (E6) reconciling to DONE without duplicate external writes, M4-S01..M4-S08 differential parity, and HZ-P0-18 acceptance scenarios (storage fsync fidelity and hardware backup remain deployment scope)",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "prototype-quality.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_gateway_product_claims.py",
+    "tests/prototype/test_rt_db_crash_recovery.py",
+    "tests/acceptance/test_acceptance.py",
+    "tests/claims/CL-29"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

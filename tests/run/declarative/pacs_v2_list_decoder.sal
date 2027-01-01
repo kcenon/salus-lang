@@ -1,0 +1,295 @@
+// engines: mir, native
+// forbid-output: TEST-001
+// forbid-output: TEST-002
+// forbid-output: TEST-003
+// forbid-output: SAMPLE^A
+// forbid-output: 합성^시험
+// forbid-output: SYN-REF-
+// expect-stdout: T002 ok=true count=2 total=2 has_rows=true has_more=false allow_name=true bytes=8:13
+// expect-stdout: T007 ok=true count=2 total=2 has_rows=true has_more=false allow_name=false bytes=0:0
+// expect-stdout: T012 ok=true count=0 total=0 has_rows=false has_more=false allow_name=false bytes=0:0
+// expect-stdout: T022 ok=true count=3 total=3 has_rows=true has_more=false allow_name=true bytes=8:8:13
+// expect-stdout: T026 ok=true count=1 total=2 has_rows=true has_more=true allow_name=true bytes=8
+// expect-stdout: T027 ok=true count=1 total=2 has_rows=true has_more=true allow_name=true bytes=13
+// expect-stdout: T028 ok=true count=0 total=2 has_rows=false has_more=true allow_name=true bytes=0:0
+// expect-stdout: T029 ok=true count=1 total=1 has_rows=true has_more=false allow_name=true bytes=8
+// expect-stdout: T030 ok=true count=0 total=0 has_rows=false has_more=false allow_name=true bytes=0:0
+// expect-stdout: T031 ok=true count=1 total=1 has_rows=true has_more=false allow_name=false bytes=0
+// expect-stdout: DIFF t012_vs_t028=true t002_vs_t007=true bytes_ok=true phi_chain=5
+// expect-stdout: REJ status=ErrorStatus mt=InvalidMediaType enc_hdr=InvalidEncoding enc_bytes=InvalidEncoding enc_bom=InvalidEncoding json=MalformedJson dup=DuplicateKey dup_esc=DuplicateKey schema=InvalidSchema u2_empty_name=DisallowedField blocked=DisallowedField miss=MissingField null=NullValue empty=EmptyValue type=InvalidType cnt=CountMismatch
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-case-name
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-case-name
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-case-name
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-case-name
+// expect-audit: v42-case-name
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-case-name
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-case-name
+// expect-audit: v42-case-meta
+// expect-audit: v42-case-order
+// expect-audit: v42-case-ref
+// expect-audit: v42-case-name
+// expect-audit: v42-diff-t012-t028
+// expect-audit: v42-diff-t002-t007
+// expect-audit: v42-bytes-ok
+// expect-audit: v45-phi-chain
+// expect-audit: v45-phi-chain-val
+module decl.pacs_v2_list_decoder;
+
+import salus.pacs.v2;
+
+fn name_byte_len(page: &v2::ProtectedPatientListPage, idx: i32) -> i32 {
+    let p = page.row_name_phi(idx).map(|opt| match opt {
+        Some(s) => text::byte_len(s),
+        None => 0,
+    });
+    p.reveal("v42-case-name")
+}
+
+fn check_ref_nonempty(page: &v2::ProtectedPatientListPage, idx: i32) -> bool {
+    let p = page.row_ref_phi(idx).map(|opt| match opt {
+        Some(s) => text::byte_len(s) > 0,
+        None => false,
+    });
+    p.reveal("v42-case-ref")
+}
+
+fn verify_w03_case(
+    case_id: str,
+    body: str,
+    policy: &v2::ListFieldPolicy,
+    exp_ids: &Vec<PatientId>,
+    exp_count: i64,
+    exp_total: i64,
+    exp_has_rows: bool,
+    exp_has_more: bool,
+    exp_allow_name: bool,
+    exp_bytes_summary: str
+) {
+    match v2::decode_patient_list(200, "application/json; charset=utf-8", body, policy) {
+        Err(e) => {
+            let kn = v2::kind_name(&e.kind);
+            io::println(f"{case_id} err={kn}");
+        }
+        Ok(page) => {
+            let meta = page.meta_phi().map(|m| v2::PageMeta {
+                http_status: m.http_status,
+                count: m.count,
+                total: m.total,
+                has_rows: m.has_rows,
+                has_more: m.has_more,
+                allow_patient_name: m.allow_patient_name,
+            }).reveal("v42-case-meta");
+            let meta_ok =
+                meta.http_status == 200 &&
+                meta.count == exp_count &&
+                meta.total == exp_total &&
+                meta.has_rows == exp_has_rows &&
+                meta.has_more == exp_has_more &&
+                meta.allow_patient_name == exp_allow_name;
+            let order_ok = page.matches_patient_order(exp_ids).reveal("v42-case-order");
+            var refs_ok = true;
+            var i: i32 = 0;
+            while i < exp_ids.len() {
+                if !check_ref_nonempty(&page, i) {
+                    refs_ok = false;
+                }
+                i += 1;
+            }
+            if exp_ids.len() == 0 {
+                // Keep audit cardinality uniform across empty and non-empty pages without revealing raw data.
+                let _ = Phi::<bool>::new(true).reveal("v42-case-ref");
+            }
+            var bytes_summary = "";
+            if exp_ids.len() == 0 {
+                let b0 = name_byte_len(&page, 0);
+                let b1 = name_byte_len(&page, 1);
+                bytes_summary = f"{b0}:{b1}";
+            } else if exp_ids.len() == 1 {
+                let b0 = name_byte_len(&page, 0);
+                bytes_summary = f"{b0}";
+            } else if exp_ids.len() == 2 {
+                let b0 = name_byte_len(&page, 0);
+                let b1 = name_byte_len(&page, 1);
+                bytes_summary = f"{b0}:{b1}";
+            } else {
+                let b0 = name_byte_len(&page, 0);
+                let b1 = name_byte_len(&page, 1);
+                let b2 = name_byte_len(&page, 2);
+                bytes_summary = f"{b0}:{b1}:{b2}";
+            }
+            let ok = meta_ok && order_ok && refs_ok && bytes_summary == exp_bytes_summary;
+            io::println(
+                f"{case_id} ok={ok} count={exp_count} total={exp_total} has_rows={exp_has_rows} has_more={exp_has_more} allow_name={exp_allow_name} bytes={bytes_summary}"
+            );
+        }
+    }
+}
+
+fn reject_kind(status: i32, ct: str, body: str, policy: &v2::ListFieldPolicy) -> str {
+    match v2::decode_patient_list(status, ct, body, policy) {
+        Ok(_) => "UNEXPECTED_OK",
+        Err(e) => v2::kind_name(&e.kind),
+    }
+}
+
+fn main() {
+    let pol_name = v2::policy_with_name();
+    let pol_noname = v2::policy_without_name();
+
+    var ids_p1_p3 = Vec::<PatientId>::new();
+    ids_p1_p3.push(PatientId::new("TEST-001"));
+    ids_p1_p3.push(PatientId::new("TEST-003"));
+
+    var ids_p2_p3 = Vec::<PatientId>::new();
+    ids_p2_p3.push(PatientId::new("TEST-002"));
+    ids_p2_p3.push(PatientId::new("TEST-003"));
+
+    var ids_empty = Vec::<PatientId>::new();
+
+    var ids_all = Vec::<PatientId>::new();
+    ids_all.push(PatientId::new("TEST-001"));
+    ids_all.push(PatientId::new("TEST-002"));
+    ids_all.push(PatientId::new("TEST-003"));
+
+    var ids_p1 = Vec::<PatientId>::new();
+    ids_p1.push(PatientId::new("TEST-001"));
+
+    var ids_p3 = Vec::<PatientId>::new();
+    ids_p3.push(PatientId::new("TEST-003"));
+
+    let t002 = "{\"data\":[{\"patient_ref\":\"SYN-REF-U1-P1\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\"},{\"patient_ref\":\"SYN-REF-U1-P3\",\"patient_id\":\"TEST-003\",\"patient_name\":\"합성^시험\"}],\"pagination\":{\"count\":2,\"total\":2}}";
+    let t007 = "{\"data\":[{\"patient_ref\":\"SYN-REF-U2-P2\",\"patient_id\":\"TEST-002\"},{\"patient_ref\":\"SYN-REF-U2-P3\",\"patient_id\":\"TEST-003\"}],\"pagination\":{\"count\":2,\"total\":2}}";
+    let t012 = "{\"data\":[],\"pagination\":{\"count\":0,\"total\":0}}";
+    let t022 = "{\"data\":[{\"patient_ref\":\"SYN-REF-UA-P1\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\"},{\"patient_ref\":\"SYN-REF-UA-P2\",\"patient_id\":\"TEST-002\",\"patient_name\":\"SAMPLE^A\"},{\"patient_ref\":\"SYN-REF-UA-P3\",\"patient_id\":\"TEST-003\",\"patient_name\":\"합성^시험\"}],\"pagination\":{\"count\":3,\"total\":3}}";
+    let t026 = "{\"data\":[{\"patient_ref\":\"SYN-REF-U1-P1\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\"}],\"pagination\":{\"count\":1,\"total\":2}}";
+    let t027 = "{\"data\":[{\"patient_ref\":\"SYN-REF-U1-P3\",\"patient_id\":\"TEST-003\",\"patient_name\":\"합성^시험\"}],\"pagination\":{\"count\":1,\"total\":2}}";
+    let t028 = "{\"data\":[],\"pagination\":{\"count\":0,\"total\":2}}";
+    let t029 = "{\"data\":[{\"patient_ref\":\"SYN-REF-U1-P1\",\"patient_id\":\"TEST-001\",\"patient_name\":\"SAMPLE^A\"}],\"pagination\":{\"count\":1,\"total\":1}}";
+    let t030 = "{\"data\":[],\"pagination\":{\"count\":0,\"total\":0}}";
+    let t031 = "{\"data\":[{\"patient_ref\":\"SYN-REF-U2-P3\",\"patient_id\":\"TEST-003\"}],\"pagination\":{\"count\":1,\"total\":1}}";
+
+    verify_w03_case("T002", t002, &pol_name, &ids_p1_p3, 2, 2, true, false, true, "8:13");
+    verify_w03_case("T007", t007, &pol_noname, &ids_p2_p3, 2, 2, true, false, false, "0:0");
+    verify_w03_case("T012", t012, &pol_noname, &ids_empty, 0, 0, false, false, false, "0:0");
+    verify_w03_case("T022", t022, &pol_name, &ids_all, 3, 3, true, false, true, "8:8:13");
+    verify_w03_case("T026", t026, &pol_name, &ids_p1, 1, 2, true, true, true, "8");
+    verify_w03_case("T027", t027, &pol_name, &ids_p3, 1, 2, true, true, true, "13");
+    verify_w03_case("T028", t028, &pol_name, &ids_empty, 0, 2, false, true, true, "0:0");
+    verify_w03_case("T029", t029, &pol_name, &ids_p1, 1, 1, true, false, true, "8");
+    verify_w03_case("T030", t030, &pol_name, &ids_empty, 0, 0, false, false, true, "0:0");
+    verify_w03_case("T031", t031, &pol_noname, &ids_p3, 1, 1, true, false, false, "0");
+
+    // Distinct comparisons: T012 (0/0) vs T028 (0/2), and T002 (has name) vs T007 (omits name).
+    let d12 = v2::decode_patient_list(200, "application/json", t012, &pol_noname);
+    let d28 = v2::decode_patient_list(200, "application/json", t028, &pol_name);
+    var t012_vs_t028 = false;
+    if let Ok(p12) = d12 {
+        if let Ok(p28) = d28 {
+            let p12_ok = p12.meta_phi().map(|m| m.count == 0 && m.total == 0 && !m.has_more);
+            let p28_ok = p28.meta_phi().map(|m| m.count == 0 && m.total == 2 && m.has_more);
+            t012_vs_t028 = p12_ok.reveal("v42-diff-t012-t028") && p28_ok.reveal("v42-diff-t002-t007");
+        }
+    }
+
+    let d02 = v2::decode_patient_list(200, "application/json", t002, &pol_name);
+    let d07 = v2::decode_patient_list(200, "application/json", t007, &pol_noname);
+    var t002_vs_t007 = false;
+    if let Ok(p02) = d02 {
+        if let Ok(p07) = d07 {
+            t002_vs_t007 = p02.row_has_name_phi(0).reveal("v42-bytes-ok") &&
+                           !p07.row_has_name_phi(0).reveal("v45-phi-chain");
+        }
+    }
+
+    let raw_ok = bytes::from_text(t002, 4096);
+    var bytes_ok = false;
+    var phi_chain: i64 = -1;
+    match v2::decode_patient_list_bytes(200, "Application/JSON; charset=\"UTF-8\"", raw_ok, &pol_name) {
+        Ok(pb) => {
+            let chained = pb.count_phi().map(|c| c * 2).map(|c| c + 1);
+            bytes_ok = true;
+            phi_chain = chained.reveal("v45-phi-chain-val");
+        }
+        Err(_) => {}
+    }
+    io::println(f"DIFF t012_vs_t028={t012_vs_t028} t002_vs_t007={t002_vs_t007} bytes_ok={bytes_ok} phi_chain={phi_chain}");
+
+    let r_status = reject_kind(403, "application/json", t012, &pol_noname);
+    let r_mt = reject_kind(200, "text/plain", t012, &pol_noname);
+    let r_enc_hdr = reject_kind(200, "application/json; charset=iso-8859-1", t012, &pol_noname);
+
+    let bad_utf8 = bytes::new(4);
+    bytes::push(bad_utf8, 255);
+    bytes::push(bad_utf8, 254);
+    let r_enc_bytes = match v2::decode_patient_list_bytes(200, "application/json", bad_utf8, &pol_noname) {
+        Ok(_) => "UNEXPECTED_OK",
+        Err(e) => v2::kind_name(&e.kind),
+    };
+
+    let bom = bytes::new(8);
+    bytes::push(bom, 239);
+    bytes::push(bom, 187);
+    bytes::push(bom, 191);
+    bytes::push(bom, 123);
+    bytes::push(bom, 125);
+    let r_enc_bom = match v2::decode_patient_list_bytes(200, "application/json", bom, &pol_noname) {
+        Ok(_) => "UNEXPECTED_OK",
+        Err(e) => v2::kind_name(&e.kind),
+    };
+
+    let r_json = reject_kind(200, "application/json", "{\"data\":[", &pol_noname);
+    let r_dup = reject_kind(200, "application/json", "{\"data\":[],\"data\":[],\"pagination\":{\"count\":0,\"total\":0}}", &pol_noname);
+    let r_dup_esc = reject_kind(200, "application/json", "{\"data\":[],\"\\u0064ata\":[],\"pagination\":{\"count\":0,\"total\":0}}", &pol_noname);
+    let r_schema = reject_kind(200, "application/json", "{\"data\":[],\"pagination\":{\"count\":0,\"total\":0},\"extra\":1}", &pol_noname);
+    let r_u2_name = reject_kind(200, "application/json", "{\"data\":[{\"patient_ref\":\"SYN-REF-1\",\"patient_id\":\"TEST-001\",\"patient_name\":\"\"}],\"pagination\":{\"count\":1,\"total\":1}}", &pol_noname);
+    let r_blocked = reject_kind(200, "application/json", "{\"data\":[{\"patient_ref\":\"SYN-REF-1\",\"patient_id\":\"TEST-001\",\"pk\":\"\"}],\"pagination\":{\"count\":1,\"total\":1}}", &pol_noname);
+    let r_miss = reject_kind(200, "application/json", "{\"data\":[{\"patient_ref\":\"SYN-REF-1\"}],\"pagination\":{\"count\":1,\"total\":1}}", &pol_noname);
+    let r_null = reject_kind(200, "application/json", "{\"data\":[{\"patient_ref\":\"SYN-REF-1\",\"patient_id\":null}],\"pagination\":{\"count\":1,\"total\":1}}", &pol_noname);
+    let r_empty = reject_kind(200, "application/json", "{\"data\":[{\"patient_ref\":\"SYN-REF-1\",\"patient_id\":\"   \"}],\"pagination\":{\"count\":1,\"total\":1}}", &pol_noname);
+    let r_type = reject_kind(200, "application/json", "{\"data\":[],\"pagination\":{\"count\":\"0\",\"total\":0}}", &pol_noname);
+    let r_cnt = reject_kind(200, "application/json", "{\"data\":[],\"pagination\":{\"count\":1,\"total\":1}}", &pol_noname);
+
+    io::println(
+        f"REJ status={r_status} mt={r_mt} enc_hdr={r_enc_hdr} enc_bytes={r_enc_bytes} enc_bom={r_enc_bom} json={r_json} dup={r_dup} dup_esc={r_dup_esc} schema={r_schema} u2_empty_name={r_u2_name} blocked={r_blocked} miss={r_miss} null={r_null} empty={r_empty} type={r_type} cnt={r_cnt}"
+    );
+}

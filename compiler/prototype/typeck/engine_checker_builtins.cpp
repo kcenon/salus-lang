@@ -130,6 +130,17 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             recv_val = materialize_default(recv_val, e.args[0].pos);
         }
     }
+    if (recv_val.is_numeric_var() && name == "checked_div") {
+        recv_val = materialize_default(recv_val, e.args[0].pos);
+    }
+    if (name == "checked_div" &&
+        (recv_val.kind == Kind::Number || recv_val.kind == Kind::Float32 ||
+         recv_val.kind == Kind::Int8 || recv_val.kind == Kind::Int16 ||
+         recv_val.kind == Kind::Int32 || recv_val.kind == Kind::Int64 ||
+         recv_val.kind == Kind::UInt8 || recv_val.kind == Kind::UInt16 ||
+         recv_val.kind == Kind::UInt32 || recv_val.kind == Kind::UInt64 ||
+         recv_val.kind == Kind::USize))
+        return check_checked_div_method(e, scope, recv_val);
     if (recv_val.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
         return check_float_method(e, scope, recv_val);
     if (recv_val.kind == Kind::Slice)
@@ -1287,7 +1298,15 @@ Type Checker::check_scope_method(const Expr& e, const Scope& scope, const Type& 
              "`.spawn` needs a direct call of an async function returning void, e.g. `" + scope_name +
                  ".spawn(worker(channel))`");
     }
-    check_operand(task, scope);
+    {
+        struct ScopedSpawnGuard {
+            const Expr*& slot;
+            const Expr* saved;
+            ScopedSpawnGuard(const Expr*& s, const Expr* next) : slot(s), saved(std::exchange(s, next)) {}
+            ~ScopedSpawnGuard() { slot = saved; }
+        } scoped_spawn_guard{scoped_spawn_call_, job ? nullptr : &task};
+        check_operand(task, scope);
+    }
     const ExprInfo& inner = analysis_.exprs.at(&task);
     if (inner.closure) fail(task.pos, "E_TYPE", inner.closure->body.local
                            ? "a local closure cannot be submitted as a task"
@@ -1310,10 +1329,23 @@ Type Checker::check_scope_method(const Expr& e, const Scope& scope, const Type& 
     const auto check_argument = [&](std::size_t param, Position at) {
         const Type& param_type = sig.params[param];
         const Kind leaf = leaf_type(param_type).kind;
-        if (param_type.is_borrowed_value()) {
+        const bool allow_scoped_shared_borrow =
+            !job &&
+            ((param_type.is_borrowed_value() && param_type.borrow_kind() == BorrowKind::Shared &&
+              !param_type.is_slice() && !param_type.referent().is_slice() && !param_type.is_cell_ref() &&
+              is_sync_type(param_type.referent())) ||
+             (param_type.is_str_ref() && !param_type.is_exclusive_borrow()));
+        if (param_type.is_borrowed_value() && !allow_scoped_shared_borrow) {
             if (job && !is_sync_type(param_type))
                 fail(at, "E_TYPE",
                      "a CPU job cannot share non-Sync type `" + type_text(param_type) + "` across threads");
+            if (!job && param_type.borrow_kind() == BorrowKind::Shared &&
+                !param_type.is_slice() && !param_type.referent().is_slice() &&
+                (param_type.is_cell_ref() || !is_sync_type(param_type.referent()))) {
+                fail(at, "E_BORROW",
+                     "a child task cannot borrow non-Sync or interior-mutable type `" +
+                         type_text(param_type.referent()) + "`");
+            }
             fail(at, "E_BORROW", "a child task cannot capture a shared structure reference");
         }
         if (job && param_type.is_cell_ref())
@@ -1325,13 +1357,13 @@ Type Checker::check_scope_method(const Expr& e, const Scope& scope, const Type& 
         if (job && !is_send_type(param_type))
             fail(at, "E_TYPE",
                  "cannot send non-Send type `" + type_text(param_type) + "` to a CPU job across threads");
-        if (is_owned(param_type) && !is_arc(param_type)) {
+        if (!allow_scoped_shared_borrow && is_owned(param_type) && !is_arc(param_type)) {
             fail(at, "E_MOVE",
                  "cannot pass move-only " + type_text(param_type) +
                      (job ? " to a CPU job in the reference executor" :
                             " to a spawned task; spawned tasks receive copies only"));
         }
-        if (!job && !is_send_type(param_type)) {
+        if (!job && !allow_scoped_shared_borrow && !is_send_type(param_type)) {
             const std::string ty = param_type.is_str_ref() ? "&str" : type_text(param_type);
             fail(at, "E_TYPE",
                  "cannot send non-Send type `" + ty + "` to a spawned task");

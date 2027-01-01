@@ -50,11 +50,11 @@ Salus는 임상 도메인 불변식을 타입 시스템에 직접 내장하고, 
 1. **차원·임상 안전 타입 (1계층 — 런타임 비용 0)**:
    - **UCUM 물리 단위** (`f64[mg]`, `f64[mL/h]`): 차원 불일치나 암묵적 배율 환산(`mg` ↔ `g`) 시 `E_UNIT` 컴파일 오류가 발생하며 모호한 `cc` 표기를 거부합니다 (`CL-03`, `CL-17`).
    - **환자 좌표계** (`Point3<Lps>` vs `Point3<Ras>`): DICOM LPS와 NIfTI/3D RAS 혼용을 `E_SPACE`로 차단하며 `Affine::<Ras, Lps>` 명시 변환만 허용합니다 (`CL-11`).
-   - **PHI 격리 (`Phi<T>`)**: 평문 로그/네트워크 출력(sink)을 `E_PHI`로 차단하고 순수 변환(`Phi::map`)만 허용하며, 명시적 `reveal(reason)` 호출 시 공백이 아닌 사유와 감사 로그 기록을 강제합니다(`CL-04`, `CL-10` — 프로토타입 한계는 [safety-manual.ko.md](safety-manual.ko.md) 참조; `Secret<T>` 자동 0 덮어쓰기는 `설계만(Design only)`, `CL-43`).
+   - **PHI 격리 (`Phi<T>`) 및 고정 비밀값 (`Secret<T>`)**: 평문 로그/네트워크 출력(sink)을 `E_PHI`로 차단하고 순수 변환(`Phi::map`)만 허용하며, 명시적 `reveal(reason)` 호출 시 공백이 아닌 사유와 감사 로그 기록을 강제합니다(`CL-04`, `CL-10` — 프로토타입 한계는 [safety-manual.ko.md](safety-manual.ko.md) 참조). 힙 고정 이동 전용 `Secret<T>` 소멸 시 0으로 덮어쓰기(zeroization)와 상수 시간 비교는 범위 명시 `시험함` 상태입니다(`CL-43`).
    - **Nominal 범위 및 코드 체계**: `HeartRate`, `loinc!`, `snomed!`, `kcd!`가 값 범위와 코드 체계 구분을 정적으로 강제합니다 (`CL-12`).
 2. **단일 소유권, NLL borrow 및 결정론적 소멸 (1–4계층)**:
    - NLL(Non-Lexical Lifetimes) 기반 `&T`/`&mut T`와 개별 필드 borrow 분할(disjoint field borrow) 검사로 데이터 경쟁과 dangling 참조를 컴파일 타임에 제거합니다 (`CL-05`, `CL-07`).
-   - 정상 종료나 태스크 패닉 시 Supervisor에게 먼저 알린 뒤 역순 소멸자(`~T()`)가 실행됩니다(`CL-34`, `CL-76`; `Secret<T>` 버퍼 zeroization은 `설계만(Design only)`).
+   - 정상 종료나 태스크 패닉 시 Supervisor에게 먼저 알린 뒤 역순 소멸자(`~T()`)가 실행됩니다(`CL-34`, `CL-76`; `Secret<T>` `-O3` 소멸·스택 unwinding 0으로 덮어쓰기(zeroization)는 `CL-43` 범위 명시 `시험함`).
 
 ![PHI 정보 흐름 및 소유권 소멸 생명주기](images/diagrams/phi-ownership-flow.ko.svg)
 

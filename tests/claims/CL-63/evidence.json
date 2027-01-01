@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-63",
+  "status": "tested",
+  "scope": "prototype-pkg-lock: salus.lock keyed BLAKE2b signature and content/tree digest pinning with rejection of tampered bytes, invalid signatures, and undeclared unsafe/ffi package capabilities",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_cli_pkg_lock.py",
+    "tests/prototype/test_pkg_lock_imports.py"
+  ],
+  "verified_at": "2026-12-31",
+  "approved_by": "kcenon"
+}

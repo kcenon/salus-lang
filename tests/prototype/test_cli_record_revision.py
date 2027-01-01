@@ -2281,6 +2281,26 @@ class PrototypeCLIRecordRevision(PrototypeCLIBase):
                                      (2, plain.stdout, plain.stderr + (self.NOT_SAVED if noted else b"")))
                 self.assertFalse(destination.exists())
 
+    def test_cl47_pseudonymize_phi_recording_replay_and_wrong_key_rejection(self):
+        state = self.key_state()
+        wrong_state = self.source.parent / "wrong_state"
+        wrong_state.mkdir()
+        self.write('module rec47;\nfn main() {\n    io::println(io::read_line());\n}\n')
+        fixture = self.source.with_name("phi47.txt")
+        fixture.write_bytes(b"79927398713 Lee^Mina\n")
+        rec = self.source.with_name("pseudo47.salrec")
+        r = self.recorded("run", "--record", rec, "--embed-input", "--pseudonymize-phi",
+                          "--input", fixture, self.source, state=state)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(b"79927398713", r.stdout)
+        self.assertNotIn(b"Lee", r.stdout)
+        self.assertNotIn(b"79927398713", rec.read_bytes())
+        self.assertNotIn(r.stdout.strip(), rec.read_bytes())
+        rep = self.recorded("replay", rec, state=state)
+        self.assertEqual((rep.returncode, rep.stdout), (0, r.stdout), rep.stderr)
+        bad = self.recorded("replay", rec, state=wrong_state)
+        self.assertEqual(bad.returncode, 2)
+
 
 if __name__ == "__main__":
     run_cli_unittest(globals())

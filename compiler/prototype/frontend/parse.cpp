@@ -204,8 +204,18 @@ void Parser::check_program(Program& program) {
 void Parser::parse_module_attribute(Program& program) {
     const Position attr_pos = cur_.pos;
     advance(); // '#!['
+    if (is_word("hal_approved")) {
+        advance();
+        expect_punct("]", "to close module attribute");
+        if (program.hal_approved) {
+            syntax_error(attr_pos, "duplicate #![hal_approved] attribute");
+        }
+        program.hal_approved = true;
+        program.hal_approved_pos = attr_pos;
+        return;
+    }
     if (!is_word("safety_class")) {
-        syntax_error(cur_.pos, "unknown module attribute; supported: #![safety_class(A|B|C)]");
+        syntax_error(cur_.pos, "unknown module attribute; supported: #![safety_class(A|B|C)], #![hal_approved]");
     }
     advance();
     expect_punct("(", "after safety_class");
@@ -1835,7 +1845,48 @@ using namespace salus::parse_detail;
 project::Manifest project::parse(std::string_view source) {
     Lexer lexer(source);
     std::optional<std::string> entry, checks, requirements, runtime_backend, kcenon_adapters, report, report_format;
+    std::map<std::string, std::string> pinned_data;
     for (Token key = lexer.next(); key.kind != Tok::End; key = lexer.next()) {
+        if (key.kind == Tok::Ident && key.text == "data") {
+            const Token rel = lexer.next();
+            if (rel.kind != Tok::String) {
+                project_error(rel.pos, "expected a double-quoted relative path after 'data', found " + describe(rel));
+            }
+            if (rel.text.empty() || rel.text.find('\0') != std::string::npos ||
+                rel.text.find("://") != std::string::npos) {
+                project_error(rel.pos, "invalid manifest 'data' path '" + rel.text + "'; network URIs and NUL bytes are forbidden [CL-40]");
+            }
+            const std::filesystem::path dp(rel.text);
+            if (dp.is_absolute()) {
+                project_error(rel.pos, "manifest 'data' path '" + rel.text + "' must be relative [CL-40]");
+            }
+            for (const auto& part : dp) {
+                if (part == "..") {
+                    project_error(rel.pos, "manifest 'data' path '" + rel.text + "' cannot escape the project directory [CL-40]");
+                }
+            }
+            if (pinned_data.contains(rel.text)) {
+                project_error(rel.pos, "duplicate manifest 'data' path '" + rel.text + "'");
+            }
+            const Token kw = lexer.next();
+            if (kw.kind != Tok::Ident || kw.text != "sha256") {
+                project_error(kw.pos, "expected 'sha256' after manifest 'data' path, found " + describe(kw));
+            }
+            const Token hex = lexer.next();
+            const bool valid_sha = hex.kind == Tok::String && hex.text.size() == 64 &&
+                std::ranges::all_of(hex.text, [](char c) {
+                    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                });
+            if (!valid_sha) {
+                project_error(hex.pos, "expected a 64-character lowercase hex sha256 digest after 'sha256' [CL-40]");
+            }
+            const Token end = lexer.next();
+            if (end.kind != Tok::Punct || end.text != ";") {
+                project_error(end.pos, "expected ';' after manifest 'data' declaration, found " + describe(end));
+            }
+            pinned_data.emplace(rel.text, hex.text);
+            continue;
+        }
         std::optional<std::string>* slot = nullptr;
         if (key.kind == Tok::Ident) {
             if (key.text == "entry") slot = &entry;
@@ -1849,8 +1900,8 @@ project::Manifest project::parse(std::string_view source) {
         if (!slot) {
             project_error(key.pos, key.kind == Tok::Ident
                 ? "unknown manifest key '" + key.text +
-                      "'; expected 'entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'"
-                : "expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'), found " +
+                      "'; expected 'entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', 'report_format', or 'data'"
+                : "expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', 'report_format', or 'data'), found " +
                       describe(key));
         }
         if (*slot) project_error(key.pos, "duplicate manifest key '" + key.text + "'; each key may appear only once");
@@ -1892,6 +1943,7 @@ project::Manifest project::parse(std::string_view source) {
     manifest.kcenon_adapters = std::move(kcenon_adapters);
     manifest.report = std::move(report);
     manifest.report_format = std::move(report_format);
+    manifest.pinned_data = std::move(pinned_data);
     return manifest;
 }
 

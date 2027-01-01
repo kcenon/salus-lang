@@ -1,0 +1,15 @@
+// claim: CL-51
+// rule: Generated HL7 version types prevent mixing v2.3.1 and v2.5.1 messages at compile time (05 5.2).
+module claims.cl51.reject_mixed_hl7_versions;
+
+import salus.clinical.hl7_schema;
+
+fn main() {
+    let raw231 = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20261231120000||ADT^A01|C231|P|2.3.1\rPID|1||MRN-231\r";
+    match hl7_schema::parse_v231(raw231) {
+        Ok(m231) => {
+            let _id = hl7_schema::v251_control_id(&m231); // reject: E_TYPE
+        },
+        Err(_) => {},
+    }
+}

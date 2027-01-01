@@ -149,12 +149,37 @@ private:
     bool hit_ = false;
 };
 
+// --pseudonymize-phi 입력 필터: 한 줄 단위로 길이·문자 부류·Luhn 검사 자릿수를 보존하며 가명화한다(CL-47).
+class PseudonymizeInput : public std::streambuf {
+public:
+    PseudonymizeInput(std::streambuf* source, std::array<std::uint8_t, 32> subkey)
+        : source_(source), subkey_(subkey) {}
+private:
+    int_type underflow() override {
+        if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+        std::string line;
+        for (;;) {
+            const int_type ch = source_->sbumpc();
+            if (traits_type::eq_int_type(ch, traits_type::eof())) break;
+            line.push_back(traits_type::to_char_type(ch));
+            if (line.back() == '\n' || line.size() >= 65536) break;
+        }
+        if (line.empty()) return traits_type::eof();
+        buf_ = replay::pseudonymize_phi_bytes(line, subkey_);
+        setg(buf_.data(), buf_.data(), buf_.data() + buf_.size());
+        return traits_type::to_int_type(*gptr());
+    }
+    std::streambuf* source_;
+    std::array<std::uint8_t, 32> subkey_;
+    std::string buf_;
+};
+
 } // namespace
 
 mir::Module lower_linked(const Program& program, const std::vector<modules::File>& files, bool debug,
-                         std::optional<char> safety_class) {
+                         std::optional<char> safety_class, bool allow_precise_io) {
     try {
-        auto module = mir::lower(program, debug, safety_class);
+        auto module = mir::lower(program, debug, safety_class, allow_precise_io);
         if (files.size() > 1) for (const auto& file : files) module.sources.push_back(file.path);
         return module;
     } catch (mir::VerificationFailure& failure) {
@@ -207,7 +232,7 @@ int recorded_run(const Program& program, const std::vector<modules::File>& files
                   bool debug, bool editor, std::ostream* hits, RunOptions options,
                   const std::optional<std::filesystem::path>& keep,
                   const replay::SourceReader* sources_from, ResumedRecordNotice* notice, bool authenticate,
-                  std::optional<char> safety_class) {
+                  std::optional<char> safety_class, bool pseudonymize_phi) {
     const auto& path = files.front().path;
     // 여러 판 기록의 재생(--sources-from)은 디버거가 있든 없든 디버그 로워링한 MIR을 디버그 세션의 VM 경로로 실행한다.
     // 교체 지점의 순번은 그 경로에서만 센다(mir.hpp의 DebugSite::sequence).
@@ -346,6 +371,8 @@ int recorded_run(const Program& program, const std::vector<modules::File>& files
     if (reading || resumable) source = &waiting.emplace(source);
     std::optional<BoundaryInput> boundaries;
     if (chained || !r.input_boundaries.empty()) source = &boundaries.emplace(source, r.input_boundaries);
+    std::optional<PseudonymizeInput> pseudo;
+    if (!playback && pseudonymize_phi) source = &pseudo.emplace(source, replay::recording_pseudonym_key());
     replay::CaptureInput capture(source);
     std::istream observed(&capture);
     observed.tie(&std::cout); // 프로그램이 입력을 기다리며 블록되기 전에 대화형 프롬프트가 보인다.
