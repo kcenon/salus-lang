@@ -22,18 +22,12 @@ from dataclasses import dataclass
 import os
 import random
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
-    SALUS = Path(sys.argv[1])
-    UNITTEST_ARGV = [sys.argv[0], *sys.argv[2:]]
-else:
-    SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
-    UNITTEST_ARGV = sys.argv
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 
 CONSTRUCTION_SEED = 20270101
 HELDOUT_SEED = 20270999
@@ -362,4 +356,4 @@ class IndependentOracleTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(argv=UNITTEST_ARGV)
+    unittest.main()
