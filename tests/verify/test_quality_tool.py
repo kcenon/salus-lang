@@ -278,6 +278,24 @@ class ResultFiles(unittest.TestCase):
         (m,) = quality.mutation_metrics(self.root, FakeGit(), HEAD, mutate)
         self.assertEqual(m["state"], "not_measured")
 
+    def test_mutation_resolves_modularized_layer_subdirectory(self):
+        source = "int f(int a, int b) { return a < b; }\n"
+        layered = self.root / "compiler/prototype/frontend/layered.cpp"
+        layered.parent.mkdir(parents=True, exist_ok=True)
+        layered.write_text(source, encoding="utf-8")
+        digest = mutate.sha256(source.encode())
+        self.write("review/mutation/layered.json", {
+            "schema": 1, "tool": "tools/mutate.py", "file": "layered.cpp",
+            "source_sha256": digest, "commit": HEAD, "updated": "2027-01-01",
+            "mutants": [{"id": "layered.cpp:1:32:lt-le", "status": "killed"}],
+        })
+        (m,) = quality.mutation_metrics(self.root, FakeGit(), HEAD, mutate)
+        self.assertEqual(m["state"], "measured")
+        self.assertNotIn("source_changed", m["source"])
+        layered.write_text("changed\n", encoding="utf-8")
+        (m,) = quality.mutation_metrics(self.root, FakeGit(), HEAD, mutate)
+        self.assertEqual((m["state"], m["source"].get("source_changed")), ("stale", True))
+
 
 def verify_report(stages, mode="full", commit=HEAD):
     return {"mode": mode, "status": "failed", "git_head": commit, "date": "2026-11-27", "stages": stages}

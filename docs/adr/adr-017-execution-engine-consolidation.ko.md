@@ -108,19 +108,20 @@ AST 출력을 복사해 만든 골든 파일은 대체 오라클 근거로 인�
 |---|---|---|---|---|
 | 2026-12-28 | 기준선 (`8bfbbea4`, `#611`) | AST 동결 기준선에서 기록부 개설 | 동결 이후 신규 항목 없음; `#591`–`#593` 동안 AST 비교 단독 검출 결함 발생 시 즉시 추가 | 기준선 |
 | 2026-12-28 | Phase 4 평가 (`8bfbbea4..d8cfa678`, `#608`, `#591`, `#592`) | `mir_lower.cpp` 변경 커밋 3건 (`6f52a2fb`, `dbefbb7f`, `d8cfa678`): `+669 / -189` LOC (`858`줄 변경); `engine_interpreter.cpp` `+280 / -0` LOC (`4,422 -> 4,702`)은 `E_AST` 동결 게이트 전용 | `#608`, `#591`, `#592` 기간 동안 동결 기능 집합에서 AST 비교 단독 검출 lowering 결함 `0`건 | 없음 (0건) |
+| 2027-01-01 | M24 이후 평가 (`d8cfa678..f9ff8c4e`, `#620`, `#631`, `#633`, `#634`, `#635`, `#639`) | `mir_lower*` 변경 커밋 5건 (`c593e038`, `49ccf664`, `ec21278d`, `8abb16d7`, `e6a8cd7f`), `mir_lower.cpp` / `mir_lower_expr.cpp` / `mir_lower_internal.hpp` 모듈 분리 포함: `+4,351 / -3,854` LOC (`8,205`줄 변경); `engine_interpreter.cpp` `+26 / -1` LOC (`4,702 -> 4,727`)은 `E_AST` 동결 게이트 전용 | `#620`–`#639` 기간 동안 동결 기능 집합에서 AST 비교 단독 검출 lowering 결함 `0`건 | 없음 (0건) |
 
 ### 4.4 Phase 4 (`#593`) 제거 조건 평가 및 동결 유지 판정
 
-`#611`, `#608`, `#591`, `#592` 반영 직후인 `develop @ d8cfa678` 시점에서 4.2절의 4개 필수 제거 조건을 저장소 실측 상태로 평가했습니다:
+`develop @ d8cfa678` 시점 평가에 이어, M24 이후 독립 외부 오라클(`tests/fuzz/differential/test_independent_oracle.py`)을 추가한 뒤 4.2절의 4개 필수 제거 조건을 재평가했습니다:
 
-| # | 필수 조건 (4.2절) | `d8cfa678` 충족 여부 | 실측 근거 |
+| # | 필수 조건 (4.2절) | M24 이후 충족 여부 | 실측 근거 |
 |---|---|---|---|
-| 1 | 사용자 정의 열거형·`async` 코드·분기/반복문 소유권 이동까지 포함하는 독립 외부 오라클 | **미충족** | `tests/fuzz/differential/mir_vs_llvm_fuzz.cc`와 `tests/fuzz/differential/test_three_engine_fuzz.py`가 단일 템플릿 하네스에 머물러 사용자 정의 열거형·`async`·분기/반복문 이동 합성을 다루지 못함 |
-| 2 | 오라클 제작·조정에 쓰지 않은 분리 평가(held-out) 프로그램 검출 실적 | **미충족** | 조건 1을 만족하는 외부 오라클이 부재하여 분리 평가 검출 실적을 산출할 수 없음 |
-| 3 | 대상 기간·`mir_lower.cpp` 변경량을 포함한 AST 단독 검출 lowering 결함 기록 | **기록 완료** | `8bfbbea4..d8cfa678` 기간 `mir_lower.cpp` 3건(`+669 / -189` LOC)에서 동결 집합 AST 단독 결함 `0`건 기록; 조건 1·2·4 미충족 상태에서는 단독으로 제거 근거가 되지 않음 |
-| 4 | 동작하는 MIR 기반 `salus repl`(`MirReplSession`, 게이트 2) 및 기존 AST `.salrec` 재생 지원 | **충족 (게이트 2 완료)** | 기본 `salus repl`(`--engine mir`)이 지속형 MIR VM 세션(`mir/mir_repl.cpp`)에서 동결 이후 기능(`#591`, `#592`, `#629`)까지 실행하며, `salus repl --engine ast`와 `salus replay --engine ast`는 동결 집합 및 기존 AST 기록 재생을 계속 지원함 |
+| 1 | 사용자 정의 열거형·`async` 코드·분기/반복문 소유권 이동까지 포함하는 독립 외부 오라클 | **기준선 구축 완료** | `tests/fuzz/differential/test_independent_oracle.py`(`tools/verify.py` `safety-pr` 및 `.github/workflows/prototype-quality.yml` 등록)가 사용자 정의 단위/튜플/구조체 페이로드 `enum`, 결정론적 `async fn` + `task::scope`, 분기/반복문 RAII `~Lease()` 소유권 이동, `.checked_div()`를 조합한 합성 프로그램을 독립 순수 Python 참조 평가기로 MIR·네이티브 Debug·네이티브 `--release`와 대조 검증함 |
+| 2 | 오라클 제작·조정에 쓰지 않은 분리 평가(held-out) 프로그램 검출 실적 | **기준선 구축 완료 (`60/60`)** | 비중첩 결정론적 시드(`20270101` 제작용 `12`건, `20270999` 분리 평가용 `12`건)에서 MIR·네이티브·릴리스 100% 일치 및 5종 합성 결함(열거형 페이로드, `.checked_div()`, RAII 소멸자 누락/역전, 반복문 산술, `async` 태스크 누락) 대상 `60/60`(`100%`) 검출 달성 |
+| 3 | 대상 기간·`mir_lower.cpp` 변경량을 포함한 AST 단독 검출 lowering 결함 기록 | **기록 완료 (`0`건)** | `8bfbbea4..f9ff8c4e` 기간 `mir_lower*` 커밋 8건(`8bfbbea4..d8cfa678` 3건 `+669 / -189` LOC, `d8cfa678..f9ff8c4e` 5건 `+4,351 / -3,854` LOC)에서 동결 집합 AST 단독 결함 `0`건 기록 |
+| 4 | 동작하는 MIR 기반 `salus repl`(`MirReplSession`, 게이트 2) 및 기존 AST `.salrec` 재생 지원 | **충족 (게이트 2 완료)** | 기본 `salus repl`(`--engine mir`)이 지속형 MIR VM 세션(`mir/mir_repl.cpp`)에서 동결 이후 기능(`#591`, `#592`, `#629`, `#633`, `#635`, `#639`)까지 실행하며, `salus repl --engine ast`와 `salus replay --engine ast`는 동결 집합 및 기존 AST 기록 재생을 계속 지원함 |
 
-**Phase 4 (`#593`) 판정 — 동결 유지(Keep Frozen)**: 게이트 2(`MirReplSession`) 완료로 조건 4가 충족되었으나 조건 1·2가 여전히 **미충족**이므로(`#593` 기준상 하나라도 빠지면 동결 유지) `compiler/prototype/typeck/engine_interpreter.cpp`(`4,702` LOC)는 제거 일정을 두지 않고 **동결 상태를 유지**합니다.
+**판정 — 동결 유지(Keep Frozen)**: 4개 조건 모두 구체적 기준선 구현과 CI 게이트를 갖추었으나(조건 1·2 `test_independent_oracle.py`, 조건 3 `8bfbbea4..f9ff8c4e` 기록부, 조건 4 `MirReplSession`), 신규 독립 오라클이 향후 lowering 변경에 걸쳐 장기 관측 실적을 축적하는 동안 동결 집합의 저비용 lowering 이전 교차 검증 수단을 보존하기 위해 `compiler/prototype/typeck/engine_interpreter.cpp`(`4,727` LOC)는 즉시 제거 일정을 두지 않고 **동결 상태(`Keep Frozen`)를 유지**합니다.
 
 - `CL-62`는 `salus run`, `salus test`, `salus repl`의 기본 엔진을 MIR VM으로 반영하며(`#610`, 게이트 2), `--engines=both`, `salus verify`, 명시적 `salus repl --engine ast`는 동결 이전 기능 집합에 대해 동결된 AST 엔진을 계속 사용합니다.
 - 동결 코드에 불필요한 기계적 변경을 넣지 않기 위해 `tools/check_boundary.py`(`TCB_SOURCE_LINE_EXEMPTIONS`)에 `compiler/prototype/typeck/engine_interpreter.cpp`의 `#593` `2,500` LOC 모놀리스 상한 예외를 명시적으로 기록합니다.
