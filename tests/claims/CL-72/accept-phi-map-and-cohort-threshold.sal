@@ -1,7 +1,7 @@
 // engines: mir, native
 // release
 // claim: CL-72
-// rule: Phi::map keeps values wrapped in Phi<T>, and Phi::aggregate_count/aggregate_sum_i32 unwrap only when len >= min_cohort and min_cohort >= 1.
+// rule: Phi::map keeps values wrapped in Phi<T>, and Phi::aggregate_count/aggregate_sum_i32 unwrap only when min_cohort >= 3 and len >= min_cohort.
 // out: none
 // out: none
 // out: 3

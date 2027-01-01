@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-72",
   "status": "tested",
-  "scope": "prototype-phi-propagation-and-cohort-threshold: Phi::map taint preservation and Phi::aggregate_count/aggregate_sum_i32 minimum-cohort-size gate (min_cohort >= 1 and len >= min_cohort); k-anonymity/differential-privacy against auxiliary-data re-identification out of scope",
+  "scope": "prototype-phi-propagation-and-cohort-threshold: Phi::map taint preservation and Phi::aggregate_count/aggregate_sum_i32 minimum-cohort-size gate with a language-enforced floor of 3 (min_cohort >= 3 and len >= min_cohort, otherwise None); cohort padding, differencing across cohorts, and k-anonymity/differential-privacy against auxiliary-data re-identification out of scope",
   "ci_workflows": [
     "prototype-units.yml",
     "prototype-regression.yml"

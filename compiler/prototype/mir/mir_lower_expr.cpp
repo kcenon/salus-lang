@@ -2,6 +2,10 @@
 
 namespace salus::mir::lower_detail {
 
+// Phi 집계가 평문을 내주는 최소 집단 크기의 하한이다. 한두 명의 집계는 그 자체로 개인정보이므로
+// 호출자가 더 낮은 임계값을 주면 슬라이스 길이와 무관하게 None을 반환한다(03 3.7, CL-72).
+constexpr int phi_aggregate_cohort_floor = 3;
+
 Index Lowerer::lower_slice_borrow(const Expr& e, Scope& scope, const detail::ExprInfo& meta) {
     const Expr& operand = e.args.front();
     const bool has_range = operand.kind == Expr::Kind::Index && operand.args.size() == 2 &&
@@ -1874,14 +1878,15 @@ Index Lowerer::expression(const Expr& e, Scope& scope, bool borrow) {
         const Index result = slot(type);
         const Index len = slot(Type::I32);
         append(Op::SliceLen, e.pos, len, {slice});
-        const Index zero = integer(Type::I32, 0, e.pos);
-        const Index ok_min = compare_branch(min_cohort, zero, e.pos, ">");
+        const Index floor = integer(Type::I32, phi_aggregate_cohort_floor, e.pos);
+        const Index ok_min = compare_branch(min_cohort, floor, e.pos, ">=");
         fn_.code[ok_min].target = fn_.code.size();
         const Index ok_len = compare_branch(len, min_cohort, e.pos, ">=");
         fn_.code[ok_len].target = fn_.code.size();
         const Index ok_mark = active_.size();
         Index value_slot = len;
         if (is_sum) {
+            const Index zero = integer(Type::I32, 0, e.pos);
             const Index acc = slot(Type::I32);
             const Index idx = slot(Type::I32);
             const Index one = integer(Type::I32, 1, e.pos);

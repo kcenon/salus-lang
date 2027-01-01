@@ -4429,9 +4429,9 @@ void test_mir_verify() {
                 "    let _ = p1.is_empty();\n"
                 "    let c = loinc!(\"2345-7\");\n"
                 "    let _ = c.as_str();\n"
-                "    let vals: [Phi<i32>; 2] = [Phi::new(10), Phi::new(20)];\n"
-                "    let _ = Phi::aggregate_count(&vals, 2);\n"
-                "    let _ = Phi::aggregate_sum_i32(&vals, 2);\n"
+                "    let vals: [Phi<i32>; 3] = [Phi::new(10), Phi::new(20), Phi::new(30)];\n"
+                "    let _ = Phi::aggregate_count(&vals, 3);\n"
+                "    let _ = Phi::aggregate_sum_i32(&vals, 3);\n"
                 "}\n");
             salus::detail::Effects effects;
             const auto analysis = salus::detail::analyze(prog, true, nullptr, &effects);
