@@ -1,0 +1,76 @@
+// engines: both
+// expect-stdout: other
+// expect-stdout: some
+// expect-stdout: 5
+// expect-stdout: positive
+// expect-stdout: 7
+// expect-stdout: 8
+// expect-stdout: 9
+// expect-stdout: 9
+// expect-stdout: 11
+// expect-stdout: i8 elements
+// expect-stdout: i16 elements
+// expect-stdout: open elements
+// expect-stdout: 7
+// expect-stdout: done
+module inferred_integer_pattern_coverage;
+
+fn main() {
+    let k = 5;
+    if let 0 = k { io::println("zero"); } else { io::println("other"); }
+
+    // `Some(0)` leaves other payloads, so the next `Some` arm is reachable.
+    let a = Some(5);
+    match a { Some(0) => io::println("zero"), Some(_) => io::println("some"), None => io::println("none") }
+    let b = Some(5);
+    match b { Some(0) => io::println("zero"), Some(x) => io::println(x), None => io::println("none") }
+
+    let c = Some(5);
+    match c {
+        Some(-2147483648..=-1) => io::println("negative"),
+        Some(0..=2147483647) => io::println("positive"),
+        None => io::println("none"),
+    }
+
+    // A variable that is already i8 or i16 keeps the narrower range inside a payload.
+    let n = 7;
+    let o = Some(n);
+    let narrow: i8 = n;
+    match o { Some(-128..=127) => io::println(narrow), None => io::println("none") }
+    let m = 8;
+    let p = Some(m);
+    let wide: i16 = m;
+    match p { Some(-32768..=-1) => io::println("negative"), Some(0..=32767) => io::println(wide), None => io::println("none") }
+
+    // A name or `_` does not fix the type of the integer.
+    let open = 9;
+    if let x = open { io::println(x); }
+    let late: i8 = open;
+    io::println(late);
+    let skipped = 11;
+    if let _ = skipped { let after: i64 = skipped; io::println(after); }
+
+    // The loop tests the payload, so 5 does not enter the body.
+    let q = Some(5);
+    while let Some(0) | None = q { io::println("loop"); break; }
+
+    // A Vec element that `push` has fixed to i8 or i16 has that range, not the i32 range.
+    var bytes = Vec::<i32>::new().map(|x| 1);
+    bytes.push(7 as i8);
+    for -128..=127 in &bytes { io::println("i8 elements"); }
+    var shorts = Vec::<i32>::new().map(|x| 1);
+    shorts.push(7 as i16);
+    for -32768..=-1 | 0..=32767 in &shorts { io::println("i16 elements"); }
+
+    // Without such a use, the pattern fixes the element to i32.
+    var ints = Vec::<i32>::new().map(|x| 1);
+    for -2147483648..=2147483647 in &ints {}
+    ints.push(3);
+    for -2147483648..=2147483647 in &ints { io::println("open elements"); }
+
+    // The loop variable has the element type that `push` fixed, so `*x` can read it.
+    var fixed = Vec::<i32>::new().map(|x| 1);
+    fixed.push(7 as i32);
+    for x in &fixed { io::println(*x); }
+    io::println("done");
+}

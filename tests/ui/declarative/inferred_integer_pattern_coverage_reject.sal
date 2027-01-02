@@ -1,0 +1,37 @@
+module inferred_integer_pattern_coverage_reject;
+
+fn mk(a: i32) -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(a);
+    v
+}
+fn eat(v: Vec<i32>) {}
+
+// An integer pattern on an inferred integer covers i32 values, not every value.
+fn let_literal() { let k = 5; let 0 = k; } // expect-error: E_MATCH refutable let pattern: missing -2147483648
+fn let_payload() { let o = Some(5); let Some(0) | None = o; } // expect-error: E_MATCH a payload of Option<i32>::Some
+fn for_literal() { for 0 in [5, 6] {} } // expect-error: E_MATCH refutable for pattern: missing -2147483648
+fn for_payload() { for Some(0) | None in [Some(5), Some(6)] {} } // expect-error: E_MATCH a payload of Option<i32>::Some
+fn match_payload() { let o = Some(5); match o { Some(0) => {}, None => {} } } // expect-error: E_MATCH a payload of Option<i32>::Some
+fn match_nested() { let o = Some(Some(5)); match o { Some(Some(0)) => {}, Some(None) => {}, None => {} } } // expect-error: E_MATCH a payload of
+
+// The payload still names the variable after `b` has fixed it to i8.
+fn match_i8_payload() { let k = 5; let o = Some(k); let b: i8 = k; match o { Some(0..=127) => {}, None => {} } } // expect-error: E_MATCH a payload of
+
+// A Vec element that `push` has fixed to i8 or i16 is missing a value of that type.
+fn for_i8_zero() { var v = Vec::<i32>::new().map(|x| 1); v.push(7 as i8); for 0 in &v {} } // expect-error: E_MATCH refutable for pattern: missing -128.
+fn for_i8_upper() { var v = Vec::<i32>::new().map(|x| 1); v.push(7 as i8); for -128..=126 in &v {} } // expect-error: E_MATCH refutable for pattern: missing 127.
+fn for_i16_upper() { var v = Vec::<i32>::new().map(|x| 1); v.push(7 as i16); for -32768..=32766 in &v {} } // expect-error: E_MATCH refutable for pattern: missing 32767.
+fn for_i16_as_i8() { var v = Vec::<i32>::new().map(|x| 1); v.push(7 as i16); for -128..=127 in &v {} } // expect-error: E_MATCH refutable for pattern: missing -32768.
+
+// An element that is still open is i32, even if a later use asks for i8.
+fn for_open() { var v = Vec::<i32>::new().map(|x| 1); for -128..=127 in &v {} } // expect-error: E_MATCH refutable for pattern: missing -2147483648.
+fn for_open_then_i8() { var v = Vec::<i32>::new().map(|x| 1); for -128..=127 in &v {} v.push(7 as i8); } // expect-error: E_MATCH refutable for pattern: missing -2147483648.
+
+// The branch for the other values can run, so its moves count.
+fn if_let_range() { let v = mk(1); let k = 5; if let -3..=3 = k {} else { eat(v); } eat(v); } // expect-error: E_MOVE
+fn if_let_alternatives() { let v = mk(1); let k = 5; if let 0 | 1 = k {} else { eat(v); } eat(v); } // expect-error: E_MOVE
+fn if_let_payload() { let v = mk(1); let o = Some(5); if let Some(0) | None = o {} else { eat(v); } eat(v); } // expect-error: E_MOVE
+fn let_else() { let v = mk(1); let k = 5; let 0 = k else { eat(v); eat(v); return; }; } // expect-error: E_MOVE
+
+fn main() {}

@@ -1591,8 +1591,9 @@ private:
                                            std::numeric_limits<std::int8_t>::max()};
             if (kind == Kind::Int16) return {std::numeric_limits<std::int16_t>::min(),
                                             std::numeric_limits<std::int16_t>::max()};
-            if (kind == Kind::Int32) return {std::numeric_limits<std::int32_t>::min(),
-                                            std::numeric_limits<std::int32_t>::max()};
+            // 정수 패턴은 아직 정해지지 않은 정수 변수를 i32로 정한다(check_scalar_pattern).
+            if (kind == Kind::Int32 || kind == Kind::IntVar)
+                return {std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()};
             if (kind == Kind::Char) return {0, 0x10FFFF};
             return {0, 0};
         }
@@ -1669,7 +1670,11 @@ private:
                 // 그 행들이 나머지 경우를 덮으면 이 열의 개별 리터럴도 모두 덮는다.
                 return specialize([&](const Pattern& p) { return chosen && p.literal == chosen->literal; });
             }
-            const auto [lo, hi] = chosen ? std::pair{chosen->lo, chosen->hi} : scalar_bounds(subject.kind);
+            // 추론 중인 페이로드 칸은 변수가 정해진 뒤에도 변수로 남는다. 이 열의 패턴이 검사한 타입을 쓴다.
+            Kind kind = subject.kind;
+            if (subject.is_numeric_var())
+                for (const Row& r : prior) if (r[col]) kind = analysis.patterns.at(r[col]).scalar_kind;
+            const auto [lo, hi] = chosen ? std::pair{chosen->lo, chosen->hi} : scalar_bounds(kind);
             if (work / 2 < prior.size()) return Coverage::Unknown;
             work -= 2 * prior.size();
             std::vector<std::int32_t> boundaries{lo};
@@ -1779,6 +1784,8 @@ private:
 
     // 누락된 변형은 패턴을 쓴 파일의 표기로 알려 준다.
     PatternDomain domain_for(Type type, Position at) const {
+        // Vec 원소처럼 StructInfo에서 꺼낸 타입은 변수가 정해진 뒤에도 변수로 남는다. 범위를 구하기 전에 푼다.
+        type = resolve_type_vars(type);
         std::string spelling = is_enum(type) ? spelled(*type.struct_info(), at.file) : std::string();
         return PatternDomain(std::move(type), std::move(spelling), analysis_);
     }
