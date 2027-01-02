@@ -1,0 +1,24 @@
+module cl31_reject_match_guard_changes_scrutinee;
+// claim: CL-31
+// rule: The scrutinee stays borrowed while a guard runs, because a later arm inspects it again after the guard fails.
+
+enum Slot {
+    Items(Vec<i32>),
+    Number(i32),
+}
+
+fn pair() -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(41);
+    v.push(42);
+    v
+}
+
+fn main() {
+    var e: Slot = Slot::Items(pair());
+    match &e {
+        Slot::Number(n) => io::println(n),
+        _ if { e = Slot::Number(1); false } => io::println(0), // reject: E_BORROW
+        Slot::Items(v) => io::println(v[1]),
+    }
+}

@@ -1,0 +1,73 @@
+module cl05_accept_array_payload_reference_returned;
+// claim: CL-05
+// rule: A pattern binding over a borrowed scrutinee refers to the payload inside the owner, not to a copy in the frame of the function that made it. A function may therefore return a reference to an array payload, and the caller still reads the owner's values after other calls. Hand-computed: 1007 from the call between, then 11, 21, 31, 41
+// release
+// out: 1007
+// out: 11
+// out: 21
+// out: 31
+// out: 41
+
+enum Holder {
+    Items([Vec<i32>; 1]),
+    Empty,
+}
+
+enum One {
+    Items([Vec<i32>; 1]),
+}
+
+fn pair(a: i32) -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(a);
+    v.push(a + 1);
+    v
+}
+
+fn same(a: &[Vec<i32>; 1]) -> &[Vec<i32>; 1] { a }
+
+fn by_let(h: &One) -> &[Vec<i32>; 1] {
+    let One::Items(a) = &*h;
+    { a }
+}
+
+fn by_tuple(t: &([Vec<i32>; 1], i32)) -> &[Vec<i32>; 1] {
+    let (a, _) = &*t;
+    same(a)
+}
+
+fn by_if_let(h: &Holder, other: &[Vec<i32>; 1]) -> &[Vec<i32>; 1] {
+    if let Holder::Items(a) = h { return same(a); }
+    other
+}
+
+fn by_match(h: &Holder, other: &[Vec<i32>; 1]) -> &[Vec<i32>; 1] {
+    match h {
+        Holder::Items(a) => same(a),
+        Holder::Empty => same(other),
+    }
+}
+
+// Overwrites the stack and heap that a dangling reference would point to.
+fn churn(x: i32) -> i32 {
+    let a: [i32; 8] = [x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7];
+    let v = pair(900);
+    a[7] + v[0] - 900
+}
+
+fn main() {
+    let one: One = One::Items([pair(10)]);
+    let both: ([Vec<i32>; 1], i32) = ([pair(20)], 2);
+    let first: Holder = Holder::Items([pair(30)]);
+    let second: Holder = Holder::Items([pair(40)]);
+    let other: [Vec<i32>; 1] = [pair(50)];
+    let a = by_let(&one);
+    let b = by_tuple(&both);
+    let c = by_if_let(&first, &other);
+    let d = by_match(&second, &other);
+    io::println(churn(1000));
+    io::println(a[0][1]);
+    io::println(b[0][1]);
+    io::println(c[0][1]);
+    io::println(d[0][1]);
+}

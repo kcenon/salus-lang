@@ -1,0 +1,20 @@
+module cl31_reject_match_string_binding_copied;
+// claim: CL-31
+// rule: A String payload is bound as a borrowed string. Binding that name again with `let` keeps the original owner borrowed.
+
+enum Text {
+    Name(String),
+    Empty,
+}
+
+fn main() {
+    var t: Text = Text::Name(String::from("abc"));
+    match &t {
+        Text::Name(s) => {
+            let copy = s;
+            t = Text::Empty; // reject: E_BORROW
+            io::println(copy);
+        }
+        Text::Empty => io::println("empty"),
+    }
+}

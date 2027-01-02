@@ -1,0 +1,23 @@
+module cl31_reject_if_let_binding_owner_reassigned;
+// claim: CL-31
+// rule: A binding made by `if let` over a borrowed Option borrows that Option until its last use.
+
+enum Slot {
+    Items(Vec<i32>),
+    Number(i32),
+}
+
+fn pair() -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(41);
+    v.push(42);
+    v
+}
+
+fn main() {
+    var o: Option<Vec<i32>> = Some(pair());
+    if let Some(v) = &o {
+        o = None; // reject: E_BORROW
+        io::println(v[1]);
+    }
+}

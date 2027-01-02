@@ -1,0 +1,38 @@
+module cl05_accept_pattern_let_borrows_payload;
+// claim: CL-05
+// rule: `let ... else`, `while let` and a tuple `let` over `&owner` borrow the payload instead of taking it. The owner stays readable (3, 3, 4, 4, 5, 5) and each value is dropped exactly once, after "end", in reverse declaration order
+// audit: pair
+// audit: held
+// out: 3
+// out: 3
+// out: 4
+// out: 4
+// out: 5
+// out: 5
+// out: end
+
+struct Guard {
+    label: str;
+    id: i32;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn main() {
+    let held: Option<Guard> = Some(Guard { label: "held", id: 3 });
+    let Some(first) = &held else { return; };
+    io::println(first.id);
+    let Some(again) = &held else { return; };
+    io::println(again.id);
+
+    let both: (Guard, i32) = (Guard { label: "pair", id: 4 }, 5);
+    let (guard, count) = &both;
+    io::println(guard.id);
+    io::println(both.0.id);
+    var left: i32 = 2;
+    while let (_, n) = &both {
+        io::println(n);
+        left = left - 1;
+        if left == 0 { break; }
+    }
+    io::println("end");
+}

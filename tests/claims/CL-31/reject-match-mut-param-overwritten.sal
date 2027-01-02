@@ -1,0 +1,30 @@
+module cl31_reject_match_mut_param_overwritten;
+// claim: CL-31
+// rule: A binding made through a `&mut` parameter keeps the referent borrowed, so `*e = ...` conflicts with it.
+
+enum Slot {
+    Items(Vec<i32>),
+    Number(i32),
+}
+
+fn pair() -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(41);
+    v.push(42);
+    v
+}
+
+fn poke(e: &mut Slot) -> i32 {
+    match &*e {
+        Slot::Items(v) => {
+            *e = Slot::Number(1); // reject: E_BORROW
+            v[1]
+        }
+        Slot::Number(n) => n,
+    }
+}
+
+fn main() {
+    var e: Slot = Slot::Items(pair());
+    io::println(poke(&mut e));
+}

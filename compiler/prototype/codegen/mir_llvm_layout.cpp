@@ -129,9 +129,12 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
     }
     for (const auto& fn : module.functions) {
         for (const auto& ins : fn.code) {
+            // Cell 캡처의 주소를 잡는 클로저 환경은 힙 객체로 둔다. 패턴이 묶은 Cell 칸은 소유자 안에서
+            // 주소를 계산하므로 소유자를 옮기지 않는다. 튜플, Option, Result의 shape은 구조가 같으면 공유된다.
             if (ins.op == Op::CellAddress && ins.target != none && !ins.args.empty()) {
                 const Index s = ins.args.at(0);
-                if (s < fn.slots.size() && fn.slots[s].kind == Type::Struct && fn.slots[s].shape < ns) {
+                if (s < fn.slots.size() && fn.slots[s].kind == Type::Struct && fn.slots[s].shape < ns &&
+                    module.structures[fn.slots[s].shape].is_closure) {
                     struct_ok[fn.slots[s].shape] = false;
                 }
             }

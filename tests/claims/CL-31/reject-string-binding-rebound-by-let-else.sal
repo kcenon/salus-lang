@@ -1,0 +1,16 @@
+module cl31_reject_string_binding_rebound_by_let_else;
+// claim: CL-31
+// rule: A borrowed string that is bound again by a `let ... else` pattern still borrows the original owner, as it does with a plain `let`.
+
+enum Text {
+    Name(String),
+    Empty,
+}
+
+fn main() {
+    var t: Text = Text::Name(String::from("abc"));
+    let Text::Name(s) = &t else { return; };
+    let copy = s else { return; };
+    t = Text::Empty; // reject: E_BORROW
+    io::println(copy);
+}

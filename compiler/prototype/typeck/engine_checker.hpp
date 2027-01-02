@@ -1800,7 +1800,7 @@ private:
         }
     }
 
-    void align_alternatives(const Pattern& p, const Pattern& first, const Scope& names, const Scope& expected);
+    void align_alternatives(const Pattern& p, const Pattern& first, const Scope& names, Scope& expected);
 
     Scope check_alternatives(const std::vector<Pattern>& patterns, PatternDomain& domain,
                              const Scope& outer, bool guarded, bool& reachable, bool borrowed_subject = false);
@@ -1810,6 +1810,9 @@ private:
 
     // `loop`은 break로만 끝난다. break가 없으면 발산하고, 값 없는 break만 있으면 void, 값 있는 break가 있으면 그 값의 타입이다.
     Type check_loop(const Expr& e, const Scope& scope, const Type* expect);
+
+    static bool borrowed_pattern_subject(const Type& type, const std::vector<Pattern>& patterns);
+    void require_reference_let(const Statement& st) const;
 
     Type check_while(const Expr& e, const Scope& scope);
 

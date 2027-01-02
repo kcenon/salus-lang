@@ -81,6 +81,14 @@ struct MoveQueries {
     std::function<std::vector<UpdateField>(const Expr&)> update_fields;
     std::function<void(std::size_t, CaptureAccess)> parameter_access{};
     std::function<bool(const Pattern&, std::string_view)> pattern_binding_holds_sync_guard{};
+    // 대여한 대상의 패턴이 묶은 이름이 대상 안을 가리키는 방식이다. 복사한 스칼라와 str은 Value다.
+    // slots는 대상에서 그 자리까지 이름으로 적을 수 있는 튜플 위치다. 변형의 페이로드부터는 적을 수 없다.
+    struct PatternView {
+        enum class Kind { Value, Reference, Text };
+        Kind kind = Kind::Value;
+        std::vector<std::string> slots{};
+    };
+    std::function<PatternView(const Pattern&, std::string_view)> pattern_view{};
     std::function<bool(const Function&, std::size_t)> param_holds_sync_guard{};
     // 지역 `var` 선언이 담는 값이 버리면 안 되는 Result나 소유 퓨처인지 알려 준다.
     // 비어 있으면 재대입 검사를 하지 않는다.

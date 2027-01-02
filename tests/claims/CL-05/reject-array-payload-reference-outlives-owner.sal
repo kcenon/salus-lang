@@ -1,0 +1,28 @@
+module cl05_reject_array_payload_reference_outlives_owner;
+// claim: CL-05
+// rule: A reference to an array payload may leave a function only when the owner outlives the call. Here the owner is a local value, so the returned reference would dangle.
+
+enum Holder {
+    Items([Vec<i32>; 1]),
+}
+
+fn pair() -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(41);
+    v.push(42);
+    v
+}
+
+fn same(a: &[Vec<i32>; 1]) -> &[Vec<i32>; 1] { a }
+
+fn first(other: &[Vec<i32>; 1]) -> &[Vec<i32>; 1] {
+    let h: Holder = Holder::Items([pair()]);
+    let Holder::Items(a) = &h;
+    same(a) // reject: E_BORROW
+}
+
+fn main() {
+    let other: [Vec<i32>; 1] = [pair()];
+    let r = first(&other);
+    io::println(r[0][1]);
+}

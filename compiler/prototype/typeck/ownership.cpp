@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -191,6 +192,7 @@ private:
         Position declared{};
         bool exclusive = false;
         bool holds_sync_guard = false;
+        bool text_view = false; // 대여한 대상의 String 페이로드를 묶은 이름이나 그 이름을 옮겨 묶은 이름이다.
         int cfg_var = -1;
         MoveQueries::CheckedValue checked = MoveQueries::CheckedValue::None;
         std::vector<Scope::LocalBorrow> lock_loans{};
@@ -599,6 +601,7 @@ private:
             }
             if (owner >= 0) scopes_.back().loan_owners.push_back(owner);
             text_loan_owners(facts_(value), scopes_.back().text_loan_owners);
+            inherit_text_views(facts_(value), id);
         } else if (s.kind == Statement::Kind::LetElse) {
             if (s.values.size() == 2 && !facts_(s.values.front()).pattern_exhaustive) {
                 State success = state_;
@@ -606,7 +609,8 @@ private:
                 state_ = std::move(success);
             }
             const int before_vars = static_cast<int>(bindings_.size());
-            declare_pattern(s.patterns.front(), s.patterns.front(), false);
+            declare_pattern(s.patterns.front(), s.patterns.front(), is_tracked_ref(s.values.front()),
+                            subject_loans(s.values.front()), subject_var(s.values.front()));
             if (state_.live && before_vars < static_cast<int>(bindings_.size()) &&
                 !all_err_patterns(s.patterns, &s.values.front())) {
                 if (const auto* ll = lock_loans_of(s.values.front())) {
@@ -1064,7 +1068,7 @@ private:
                                              all_err_patterns(arm.patterns, &e.args.front());
                 State next = state_; // 패턴이 일치하지 않으면 가드와 본문을 모두 건너뛴다.
                 if (arm.guard) {
-                    arm_expression(arm, e.args[*arm.guard], true, &e.args.front(), skip_lock_loans);
+                    arm_expression(arm, e.args[*arm.guard], true, &e.args.front(), skip_lock_loans, nullptr, true);
                     next = merge(std::move(next), state_); // 거짓인 가드는 그 이동을 유지한다.
                 }
                 arm_expression(arm, e.args[arm.value], shared, &e.args.front(), skip_lock_loans, &match_locks);
@@ -1540,11 +1544,12 @@ private:
         const bool always = patterned ? facts_(head).pattern_exhaustive : constant && head.text == "true";
         analyze_loop(e, true, [&](LoopFlow& flow) {
             expr(head, Mode::Move);
-            if (!always && state_.live) flow.exits = state_;
+            // 조건식 안의 break가 먼저 남긴 출구 상태와 합친다.
+            if (!always && state_.live) flow.exits = merge(std::move(flow.exits), state_);
             if (!constant || always) {
                 if (patterned) {
                     const bool skip_lock_loans = all_err_patterns(e.arms.front().patterns, &head);
-                    arm_expression(e.arms.front(), e.args.back(), false, &head, skip_lock_loans);
+                    arm_expression(e.arms.front(), e.args.back(), is_tracked_ref(head), &head, skip_lock_loans);
                 } else {
                     expr(e.args.back(), Mode::Move);
                 }
@@ -1697,25 +1702,93 @@ private:
         state_ = merge(std::move(taken), state_);
     }
 
-    void declare_pattern(const Pattern& root, const Pattern& pattern, bool borrowed) {
+    // 패턴의 대상이 참조이면 그 참조가 가리키는 장소의 대여다. 이름이나 `*r`이 대상일 때는
+    // `let v = &r.field`처럼 공유로 다시 빌리고, 그 밖의 식은 식이 만든 대여를 그대로 쓴다.
+    // 패턴이 묶은 String 대여가 대상이면 원래 소유자의 대여를 이어받는다.
+    std::vector<Scope::LocalBorrow> subject_loans(const Expr& subject) const {
+        std::vector<Scope::LocalBorrow> loans;
+        if (!state_.live) return loans;
+        if (!is_tracked_ref(subject)) return text_view_loans(facts_(subject));
+        if (const auto place = place_of(subject)) resolve_place_borrows(*place, false, loans);
+        else if (const auto* borrows = borrows_of(subject)) loans = *borrows;
+        return loans;
+    }
+
+    // 대상이 이름과 필드로 적은 장소이면 그 뿌리 변수다. 이때만 대여 경로가 대상의 자리와 정확히 같다.
+    int subject_var(const Expr& subject) const {
+        const bool address = subject.kind == Expr::Kind::Unary && (subject.text == "&" || subject.text == "&mut");
+        const auto place = place_of(address ? subject.args.front() : subject);
+        return place ? place->var : -1;
+    }
+
+    // 패턴이 묶은 String 대여에서 나온 값이 계속 빌리는 원래 소유자의 대여다.
+    std::vector<Scope::LocalBorrow> text_view_loans(const MoveFacts& facts) const {
+        std::vector<int> owners;
+        text_loan_owners(facts, owners);
+        std::vector<Scope::LocalBorrow> loans;
+        for (const int owner : owners) {
+            if (!bindings_.at(owner).text_view) continue;
+            for (const Scope& scope : scopes_)
+                std::ranges::copy_if(scope.local_borrows, std::back_inserter(loans),
+                                     [&](const Scope::LocalBorrow& b) { return b.ref_var == owner; });
+        }
+        return loans;
+    }
+
+    // 그 값을 `let`으로 옮겨 묶으면 원래 소유자의 대여도 새 이름을 따라간다.
+    void inherit_text_views(const MoveFacts& facts, int id) {
+        for (auto& loan : text_view_loans(facts)) {
+            bindings_[id].text_view = true;
+            loan.ref_var = id;
+            scopes_.back().local_borrows.push_back(std::move(loan));
+        }
+    }
+
+    // loans는 대여한 대상의 대여다. 대상 안을 가리키는 바인딩마다 같은 자리를 빌린 `let`처럼 등록한다.
+    void declare_pattern(const Pattern& root, const Pattern& pattern, bool borrowed,
+                         const std::vector<Scope::LocalBorrow>& loans = {}, int exact_var = -1) {
         if (pattern.kind == Pattern::Kind::Binding &&
             !(pattern.contextual_none && queries_.variant_pattern(pattern))) {
             const int id = declare(pattern.path, borrowed, pattern.pos, false, liveness_.var_of(&pattern));
             if (queries_.pattern_binding_holds_sync_guard &&
                 queries_.pattern_binding_holds_sync_guard(root, pattern.path))
                 bindings_[id].holds_sync_guard = true;
+            using View = MoveQueries::PatternView;
+            const View view = loans.empty() || !queries_.pattern_view ? View{} : queries_.pattern_view(root, pattern.path);
+            bindings_[id].text_view = view.kind == View::Kind::Text;
+            if (view.kind != View::Kind::Value) {
+                for (auto loan : loans) {
+                    // 대상이 소유자의 장소 자체이면 `&t`의 튜플 자리도 `let v = &t.0`처럼 그 필드만 빌린다.
+                    // 대상이 `&mut` 참조이면 `let v = &r.0`처럼 그 참조를 거친 경로도 같은 자리로 좁힌다.
+                    const auto narrow = [&](Path& path) { path.insert(path.end(), view.slots.begin(), view.slots.end()); };
+                    if (exact_var == loan.var) narrow(loan.path);
+                    if (exact_var >= 0) for (auto& parent : loan.parents) narrow(parent.path);
+                    loan.ref_var = id;
+                    scopes_.back().local_borrows.push_back(std::move(loan));
+                }
+            }
         }
-        for (const PatternField& f : pattern.fields) declare_pattern(root, f.pattern, borrowed);
+        for (const PatternField& f : pattern.fields) declare_pattern(root, f.pattern, borrowed, loans, exact_var);
     }
 
     // 머리 식이 운반하는 대여는 패턴의 분기 스코프까지 유지한다. 예를 들어
     // 패턴으로 꺼낸 문자열을 쓰는 몸체에서 그 원래 소유자를 이동할 수 없다.
     void arm_expression(const MatchArm& arm, const Expr& value, bool borrowed, const Expr* subject = nullptr,
-                        bool skip_lock_loans = false, std::vector<Scope::LocalBorrow>* out_lock_loans = nullptr) {
+                        bool skip_lock_loans = false, std::vector<Scope::LocalBorrow>* out_lock_loans = nullptr,
+                        bool guard = false) {
         const int arm_first_local = static_cast<int>(bindings_.size());
         scopes_.emplace_back();
         if (subject) text_loan_owners(facts_(*subject), scopes_.back().text_loan_owners);
-        declare_pattern(arm.patterns.front(), arm.patterns.front(), borrowed);
+        const auto loans = subject ? subject_loans(*subject) : std::vector<Scope::LocalBorrow>{};
+        declare_pattern(arm.patterns.front(), arm.patterns.front(), borrowed, loans,
+                        subject ? subject_var(*subject) : -1);
+        if (guard) {
+            // 가드 뒤에는 같은 대상에서 바인딩을 다시 꺼내거나 다음 arm을 검사하므로 대상의 대여가 살아 있다.
+            for (const auto& loan : loans) {
+                scopes_.back().local_borrows.push_back(loan);
+                scopes_.back().local_borrows.back().ref_var = -1;
+            }
+        }
         if (subject && !skip_lock_loans) {
             if (const auto* ll = lock_loans_of(*subject)) {
                 append_lock_loans(scopes_.back().lock_loans, *ll);
@@ -1738,12 +1811,7 @@ private:
             std::vector<Scope::LocalBorrow> resolved;
             for (const auto& b : *vb) {
                 if (b.var >= arm_first_local) {
-                    if (borrowed && subject) {
-                        if (const auto* sb = borrows_of(*subject); sb && !sb->empty()) {
-                            resolved.insert(resolved.end(), sb->begin(), sb->end());
-                            continue;
-                        }
-                    }
+                    // 대상 안을 가리키는 바인딩은 대상의 대여로 풀린다. 남는 것은 사본이나 소유한 바인딩이다.
                     throw Diagnostic{value.pos, "E_BORROW",
                         "cannot return reference borrowing local value '" +
                         std::string(bindings_.at(b.var).name) + "' from match arm"};

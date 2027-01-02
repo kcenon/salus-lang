@@ -1,0 +1,28 @@
+module cl31_reject_match_arm_condition_changes_owner;
+// claim: CL-31
+// rule: A binding read only inside a branch of the arm is already live while the branch condition runs.
+
+enum Slot {
+    Items(Vec<i32>),
+    Number(i32),
+}
+
+fn pair() -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(41);
+    v.push(42);
+    v
+}
+
+fn reset(e: &mut Slot) -> bool {
+    *e = Slot::Number(1);
+    true
+}
+
+fn main() {
+    var e: Slot = Slot::Items(pair());
+    match &e {
+        Slot::Items(v) => if reset(&mut e) { io::println(v[1]); }, // reject: E_BORROW
+        Slot::Number(n) => io::println(n),
+    }
+}
