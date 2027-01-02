@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-28",
   "status": "tested",
-  "scope": "salus-gateway-decision-ref-and-audit-gate: salus.audit linear DecisionRef vs distinct PendingDecisionRef rejects audit-outage tokens on normal apply_decision with E_TYPE, enforces job_version/order_version matching, and salus.clinical.gateway enforces open correction-task locking across MIR, Native, and release builds",
+  "scope": "salus-gateway-decision-ref-and-audit-gate: in salus.audit, audit::decide issues a linear DecisionRef and audit::decide_emergency a distinct PendingDecisionRef; apply_decision rejects a PendingDecisionRef with E_TYPE, and both apply functions refuse a job_id, job_version, or order_version mismatch (claim cases run the emergency path on MIR, native, and release builds; gateway tests run the normal path natively). salus.clinical.gateway appends an initiation audit before each FHIR registration request and classifies the response as success, failure, or uncertain; native tests cover the three outcomes and survival of the initiation audit across one SIGKILL point. Not covered: salus.clinical.gateway takes version strings instead of a DecisionRef, does not propagate result-audit append errors, records no initiation audit for archive writes, and has no correction-task lock (see CL-30)",
   "ci_workflows": [
     "prototype-regression.yml"
   ],

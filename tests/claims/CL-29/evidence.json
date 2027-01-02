@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-29",
   "status": "tested",
-  "scope": "salus-gateway-durable-recovery: salus.clinical.gateway enforces exclusive SQLite WAL lock rejection (-9) on concurrent instances, durable WAL receive/archive/FHIR journaling, post-FHIR-write crash recovery (E6) reconciling to DONE without duplicate external writes, M4-S01..M4-S08 differential parity, and HZ-P0-18 acceptance scenarios (storage fsync fidelity and hardware backup remain deployment scope)",
+  "scope": "salus-gateway-durable-recovery: salus.clinical.gateway provides exclusive SQLite WAL lock rejection (-9) of a second instance, a receive record and ingest journal row committed in one transaction, and restart recovery (E6) that probes FHIR and reconciles a write committed before a crash or lost response to DONE without a duplicate write; test_gateway_product_claims.py runs these natively with one SIGKILL point (FHIR request in flight) and M4-S01..M4-S08 differential parity (the M4-S05 and M4-S07 release decisions run in salus.clinical.ops). The eight-boundary SIGKILL test in test_rt_db_crash_recovery.py runs a separate support program (tests/prototype/support/imaging_recovery.sal), not salus.clinical.gateway, and the HZ-P0-18 acceptance scenarios and CL-29 claim cases run the in-memory journal model in salus.clinical.hazard_models. Not covered: archive-phase recovery in salus.clinical.gateway; storage fsync fidelity and hardware backup remain deployment scope",
   "ci_workflows": [
     "prototype-regression.yml",
     "prototype-quality.yml"

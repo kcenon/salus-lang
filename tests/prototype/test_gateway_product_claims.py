@@ -14,11 +14,13 @@ Compiles a real native Salus gateway driver binary using `salus build` and verif
 """
 from __future__ import annotations
 
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -612,6 +614,62 @@ class GatewayProductClaimsTests(unittest.TestCase):
             # ADT_A40 confirmed merge auto-rematches survivor MRN
             ch3 = self.run_driver("hl7-change", db_path, audit_path, "sop-30", "ADT_A40", "MRN-30", "MRN-30-SURV", "ORD-30")
             self.assertEqual(ch3, "res=LINKED|ver=2|pat=MRN-30-SURV")
+
+    def test_cl30_a40_merge_invalidates_decision_taken_before_merge(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = str(Path(td) / "gw30a40.db")
+            audit_path = str(Path(td) / "gw30a40.audit")
+            sop = "sop-30-a40"
+            self.run_driver("enqueue", db_path, audit_path, sop, "study-30", "MRN-30", str(Path(td) / "q.dcm"))
+            merged = self.run_driver("hl7-change", db_path, audit_path, sop, "ADT_A40", "MRN-30", "MRN-30-SURV", "ORD-30")
+            self.assertEqual(merged, "res=LINKED|ver=2|pat=MRN-30-SURV")
+            target = ("fhir-register", db_path, audit_path, sop, "127.0.0.1", str(self._fhir.port), f"/ImagingStudy/{sop}")
+            # The pre-merge decision (patient_ver=1) is refused before the initiation audit and the FHIR write.
+            self.assertEqual(self.run_driver(*target, "1", "1", "0"), "result=E_STALE_VERSION_BLOCKED")
+            self.assertEqual(self._fhir.write_counts.get(sop, 0), 0)
+            self.assertNotIn("fhir.initiate", Path(audit_path).read_text(encoding="utf-8"))
+            # Control: a decision on the post-merge patient version proceeds and writes once.
+            self.assertEqual(self.run_driver(*target, "1", "2", "0"), "result=DONE")
+            self.assertEqual(self._fhir.write_counts.get(sop, 0), 1)
+            self.assertIn("fhir.initiate", Path(audit_path).read_text(encoding="utf-8"))
+
+    def test_cl30_a40_unreadable_patient_version_fails_closed(self) -> None:
+        cases = (
+            ("read-error", b"\xff", "E_DB_GET"),  # invalid UTF-8: DbHandle.get_checked returns Err
+            ("not-a-number", "3?", "E_A40_PATIENT_VER"),
+            ("empty", "", "E_A40_PATIENT_VER"),
+            ("zero", "0", "E_A40_PATIENT_VER"),
+            ("negative", "-3", "E_A40_PATIENT_VER"),
+        )
+        for name, stored, code in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                db_path = str(Path(td) / "gw30inv.db")
+                audit_path = str(Path(td) / "gw30inv.audit")
+                sop = f"sop-30-{name}"
+
+                def rows() -> list[tuple[object, ...]]:
+                    with closing(sqlite3.connect(db_path)) as con:
+                        con.text_factory = bytes
+                        return con.execute("SELECT k, v, ts FROM kv_journal ORDER BY k").fetchall()
+
+                self.run_driver("enqueue", db_path, audit_path, sop, "study-30", "MRN-30", str(Path(td) / "q.dcm"))
+                for _ in range(2):
+                    self.run_driver("hl7-change", db_path, audit_path, sop, "ADT_A08", "", "", "")
+                with closing(sqlite3.connect(db_path)) as con, con:
+                    changed = con.execute("UPDATE kv_journal SET v = ? WHERE k = ?", (stored, f"job:{sop}:patient_ver"))
+                    self.assertEqual(changed.rowcount, 1)
+                before = rows()
+                merged = self.run_driver("hl7-change", db_path, audit_path, sop, "ADT_A40", "MRN-30", "MRN-30-SURV", "ORD-30")
+                self.assertEqual(merged, f"res={code}|ver=1|pat=MRN-30")
+                self.assertEqual(rows(), before)
+                self.assertNotIn("patient.a40_auto_rematch", Path(audit_path).read_text(encoding="utf-8"))
+                # The decision taken on patient_ver=2 was stale before the merge and stays refused.
+                stale = self.run_driver(
+                    "fhir-register", db_path, audit_path, sop, "127.0.0.1", str(self._fhir.port),
+                    f"/ImagingStudy/{sop}", "1", "2", "0",
+                )
+                self.assertEqual(stale, "result=E_STALE_VERSION_BLOCKED")
+                self.assertEqual(self._fhir.write_counts.get(sop, 0), 0)
 
     def test_cl78_dicom_first_write_coercion_and_post_coercion_hash(self) -> None:
         with tempfile.TemporaryDirectory() as td:

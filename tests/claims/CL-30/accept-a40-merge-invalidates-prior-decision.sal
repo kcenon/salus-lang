@@ -1,0 +1,59 @@
+// engines: native
+// release
+#![safety_class(B)]
+module cl30_accept_a40_merge_invalidates_prior_decision;
+// claim: CL-30
+// rule: ADT A40 increments the patient version (05 5.8, gateway-transitions E5), so salus.clinical.gateway refuses a decision taken before the merge without a fhir.initiate audit, while a decision on the new patient version still passes the check. Catches an A40 branch that relinks the survivor MRN but leaves the patient version unchanged.
+// out: before=true
+// out: a40=LINKED:MRN-SURV
+// out: stale=false
+// out: execute=E_STALE_VERSION_BLOCKED
+// out: fresh=true
+// out: state=LINKED
+// out: audit_a40=true
+// out: audit_initiate=false
+
+import salus.audit;
+import salus.clinical.alert;
+import salus.clinical.gateway;
+import salus.db;
+import salus.fs;
+import salus.strings;
+
+fn code(r: Result<str, gateway::GatewayError>) -> str {
+    match r {
+        Ok(s) => s,
+        Err(e) => e.code
+    }
+}
+
+fn main() {
+    let audit_path = "cl30_a40.audit";
+    var dbh = match gateway::open_gateway_db("cl30_a40.db") {
+        Ok(d) => d,
+        Err(_) => return
+    };
+    var alog = match audit::open_raii(audit_path) {
+        Ok(a) => a,
+        Err(_) => return
+    };
+    var hub = alert::hub_new();
+    let _ = gateway::enqueue_inbound(&mut dbh, &mut alog, &mut hub, "sop-a40", "study-a40", "MRN-OLD", "/q/a40.dcm", "h", true, 1000);
+    io::println(f"before={gateway::check_initiation_versions(&dbh, "sop-a40", "1", "1")}");
+
+    let merged = code(gateway::apply_hl7_order_or_patient_change(&mut dbh, &mut alog, "sop-a40", "ADT_A40", "MRN-OLD", "MRN-SURV", "ORD-1", 1100));
+    let patient = dbh.get("job:sop-a40:patient").unwrap_or("");
+    io::println(f"a40={merged}:{patient}");
+
+    io::println(f"stale={gateway::check_initiation_versions(&dbh, "sop-a40", "1", "1")}");
+    // The version check runs before any network use, so no FHIR peer is needed.
+    let ran = code(gateway::execute_fhir_registration(&mut dbh, &mut alog, "sop-a40", "1", "1", "127.0.0.1", 9, "/ImagingStudy/sop-a40", "{}", 500, false, 1200));
+    io::println(f"execute={ran}");
+    io::println(f"fresh={gateway::check_initiation_versions(&dbh, "sop-a40", "1", "2")}");
+    let state = dbh.get("job:sop-a40:state").unwrap_or("");
+    io::println(f"state={state}");
+
+    let log_text = fs::read_text(audit_path, 65536);
+    io::println(f"audit_a40={strings::contains(log_text, "patient.a40_auto_rematch")}");
+    io::println(f"audit_initiate={strings::contains(log_text, "fhir.initiate")}");
+}
