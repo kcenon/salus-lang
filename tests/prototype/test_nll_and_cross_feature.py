@@ -1,5 +1,6 @@
 """Track L6 tests: Non-Lexical Lifetimes (NLL), loop borrows, assoc-type cycle guard, and cross-feature integration."""
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -621,6 +622,60 @@ class NllAndCrossFeatureTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as td:
             self.assert_three_engines(self.write_case(Path(td), "pattern_let.sal", code), "42\n41\n41\n7\nkim\nkim\n")
+
+    def test_pattern_binding_to_array_payload_refers_to_the_owner_three_engines(self):
+        # An array payload is stored inline, so the binding must be the address of the owner's field, not of a copy.
+        payloads = {
+            "boxed_array": ("[Vec<i32>; 1]", "[mk({0})]", "x[0][1]"),
+            "nested_array": ("[[Vec<i32>; 1]; 2]", "[[mk({0} + 5)], [mk({0})]]", "x[1][0][1]"),
+            "string_array": ("[String; 2]", "[String::from(\"a\"), String::from(\"v{1}\")]", "x[1]"),
+            "array_of_tuples": ("[(Vec<i32>, i32); 1]", "[(mk({0}), 4)]", "x[0].0[1]"),
+            "array_in_option": ("Option<[Vec<i32>; 1]>", "Some([mk({0})])", "(if let Some(v) = x { v[0][1] } else { 0 })"),
+        }
+        code = (
+            "module m;\n"
+            "enum One { A(T), }\n"
+            "enum Many { A(T), B(i32, T), C((i32, T)), D(One), N, }\n"
+            "fn mk(a: i32) -> Vec<i32> { var v: Vec<i32> = Vec::<i32>::new(); v.push(a); v.push(a + 1); v }\n"
+            "fn id(x: &T) -> &T { x }\n"
+            "fn seen(x: &T) -> bool { true }\n"
+            "fn by_let(h: &One) -> &T { let One::A(a) = &*h; id(a) }\n"
+            "fn by_tuple(t: &((i32, T), i32)) -> &T { let ((_, a), _) = &*t; id(a) }\n"
+            "fn by_else(h: &Many, d: &T) -> &T { let Many::A(a) = &*h else { return d; }; id(a) }\n"
+            "fn by_if(h: &Many, d: &T) -> &T { if let Many::A(a) = h { return id(a); } d }\n"
+            "fn by_while(h: &Many, d: &T) -> &T { while let Many::A(a) = &*h { return id(a); } d }\n"
+            "fn by_match(h: &Many, d: &T) -> &T {\n"
+            "    match h {\n"
+            "        Many::C((_, a)) => id(a),\n"
+            "        Many::D(One::A(a)) if seen(a) => id(a),\n"
+            "        Many::A(a) | Many::B(_, a) => id(a),\n"
+            "        _ => id(d),\n"
+            "    }\n"
+            "}\n"
+            "fn churn(x: i32) -> i32 { let a: [i32; 4] = [x, x, x, x]; let v = mk(900); a[3] + v[0] }\n"
+            "fn show(x: &T) { io::println(SHOW); }\n"
+            "fn main() {\n"
+            "    let d: T = NEW9;\n"
+            "    let one = One::A(NEW1); let both = ((0, NEW2), 0); let a = Many::A(NEW3);\n"
+            "    let b = Many::B(0, NEW4); let c = Many::C((0, NEW5)); let e = Many::D(One::A(NEW6)); let n = Many::N;\n"
+            "    let r1 = by_let(&one); let r2 = by_tuple(&both); let r3 = by_else(&a, &d); let r4 = by_if(&a, &d);\n"
+            "    let r5 = by_while(&a, &d); let r6 = by_match(&b, &d); let r7 = by_match(&c, &d);\n"
+            "    let r8 = by_match(&e, &d); let r9 = by_match(&n, &d);\n"
+            "    io::println(churn(1));\n"
+            "    show(r1); show(r2); show(r3); show(r4); show(r5); show(r6); show(r7); show(r8); show(r9);\n"
+            "}\n"
+        )
+        order = (1, 2, 3, 3, 3, 4, 5, 6, 9)
+        with tempfile.TemporaryDirectory() as td:
+            for name, (payload, build, shown) in payloads.items():
+                text = code.replace("SHOW", shown)
+                for n in range(1, 10):
+                    text = text.replace(f"NEW{n}", build.format(n * 10, n * 10 + 1))
+                text = re.sub(r"\bT\b", lambda _: payload, text)
+                prefix = "v" if name == "string_array" else ""
+                expected = "901\n" + "".join(f"{prefix}{n * 10 + 1}\n" for n in order)
+                with self.subTest(payload=name):
+                    self.assert_three_engines(self.write_case(Path(td), f"{name}.sal", text), expected)
 
     def test_prompt_rejects_reference_bindings_from_patterns(self):
         cells = "let t = (Vec::<i32>::new(), 2)\nlet (a, b) = &t\nt.0.len()\n"

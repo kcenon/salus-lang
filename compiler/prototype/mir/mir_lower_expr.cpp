@@ -530,18 +530,11 @@ void Lowerer::project(const std::vector<Pattern>& patterns, const std::vector<In
             for (std::size_t depth = 0; depth + 1 < path.size(); ++depth)
                 parent = borrowed_payload(parent, path[depth], p.pos);
             const auto& leaf = path.back();
-            if (dst_t.kind == Type::Ref && !info.bindings[i].type.is_mut()) {
-                const Type elem_t = types_.ref_element(dst_t);
-                const Index val_slot = slot(elem_t, true);
-                auto& load = fn_.code[append(Op::Field, p.pos, val_slot, {parent})];
-                load.target = leaf.slot();
-                if (leaf.variant) load.integer = leaf.variant->tag;
-                append(Op::RefAddress, p.pos, dst, {val_slot});
-            } else {
-                auto& load = fn_.code[append(move ? Op::TakeField : Op::Field, p.pos, dst, {parent})];
-                load.target = leaf.slot();
-                if (leaf.variant) load.integer = leaf.variant->tag;
-            }
+            // 대상 안을 빌린 바인딩은 지역 사본이 아니라 대상의 칸을 가리켜야 이 함수보다 오래 살 수 있다.
+            const bool place = dst_t.kind == Type::Ref && types_.lower(leaf.type(), p.pos) != dst_t;
+            auto& load = fn_.code[append(place ? Op::RefField : move ? Op::TakeField : Op::Field, p.pos, dst, {parent})];
+            load.target = leaf.slot();
+            if (leaf.variant) load.integer = leaf.variant->tag;
         }
         if (!misses.empty()) {
             exits.push_back(append(Op::Jump, p.pos));

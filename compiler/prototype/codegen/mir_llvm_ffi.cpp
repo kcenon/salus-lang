@@ -262,14 +262,16 @@ void FunctionEmitter::ref_field(const Instruction& ins) {
     if (dst_t.kind != Type::Ref || dst_t.shape >= ctx_.module.refs.size())
         invalid("RefField destination must be Ref");
     const StructShape& sh = structure_of(ctx_.module, base_t);
-    if (ctx_.module.refs[dst_t.shape].element != sh.fields.at(ins.target))
+    if (ctx_.module.refs[dst_t.shape].element != sh.layout(ins.integer).at(ins.target))
         invalid("RefField element type mismatch");
     std::string cell;
     if (ctx_.unboxed.is_unboxed_struct(base_t)) {
         const auto& st = ctx_.unboxed.structs[base_t.shape];
+        const std::string& gep_ty =
+            st.is_enum ? st.variant_types.at(static_cast<std::size_t>(ins.integer)) : st.llvm_type;
         const std::string struct_ptr = from_ref ? load(base) : unboxed_ptr(base);
         cell = temp();
-        line(cell + " = getelementptr inbounds " + st.llvm_type + ", ptr " + struct_ptr +
+        line(cell + " = getelementptr inbounds " + gep_ty + ", ptr " + struct_ptr +
              ", i32 0, i32 " + std::to_string(ins.target));
     } else {
         std::string obj_handle;
