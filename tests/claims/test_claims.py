@@ -22,12 +22,13 @@
 
 대장에서 "시험함"이나 "증거 확보"인 주장은 PROMOTED와 EXTERNAL 가운데 정확히 한 곳에 있어야 한다.
 OBSERVED는 아직 올리지 않은 주장의 목록이므로 그런 주장이 있으면 안 된다.
-사례가 없는 주장은 EXTERNAL에 적고, `evidence.json`의 `verification_tests`가 실제 시험 파일을 가리켜야 한다.
+사례가 없는 주장은 EXTERNAL에 적고, `evidence.json`의 `verification_tests`가 실제 파일만 가리키되 `tests/claims/` 밖의
+시험 파일(`tests/` 아래의 `test_*.py`)을 하나 이상 포함해야 한다. 대장이나 이 하네스는 그 주장을 시험하지 않는다.
 """
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import json
 import os
 import re
@@ -39,6 +40,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "tools/doccheck"))
+import claims as claim_registry  # noqa: E402  (tools/doccheck/claims.py)
+
 SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 # 대장에서 "시험함"으로 올린 주장이다. 주장마다 거부 사례와 허용 사례가 모두 있어야 한다.
 PROMOTED = (
@@ -145,15 +149,17 @@ def native_compiler():
 
 
 def ledger_statuses():
-    """주장 대장의 표에서 (주장, 상태 칸) 목록을 읽는다."""
-    rows = []
-    for row in (ROOT / "spec/claims.md").read_text().splitlines():
-        if re.match(r"\|\s*CL-\d+\s*\|", row):
-            cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", row)[1:-1]]
-            if len(cells) != 8:
-                raise ValueError(f"{cells[0]}: 대장의 행은 8칸이어야 한다({len(cells)}칸)")
-            rows.append((cells[0], cells[6]))
-    return rows
+    """주장 대장의 표에서 (주장, 상태 칸) 목록을 읽는다. 문서 검사와 읽는 행이 어긋나지 않게 그 파서를 쓴다."""
+    rows, issues = claim_registry.parse_registry((ROOT / "spec/claims.md").read_text(encoding="utf-8"))
+    if issues:
+        raise ValueError("대장을 읽지 못했다: " + "; ".join(f"{i['path']}:{i['line']}: {i['message']}" for i in issues))
+    return [(row["id"], row["cells"][6]) for row in rows]
+
+
+def is_external_test(path):
+    """`tests/claims/` 밖에 있는 시험 파일의 경로인지 본다. 파일이 있는지는 따로 확인한다."""
+    parts = PurePosixPath(os.path.normpath(path)).parts
+    return parts[0] == "tests" and parts[1:2] != ("claims",) and re.fullmatch(r"test_\w+\.py", parts[-1]) is not None
 
 
 class ClaimLedger(unittest.TestCase):
@@ -181,6 +187,8 @@ class ClaimLedger(unittest.TestCase):
                 # 폴더는 사례가 없어도 존재하므로 근거로 치지 않는다.
                 self.assertEqual([test for test in tests if not (ROOT / test).is_file()], [],
                                  f"{claim}: 없는 시험 파일을 가리킨다")
+                self.assertTrue(any(map(is_external_test, tests)),
+                                f"{claim}: tests/claims/ 밖의 시험 파일(test_*.py)이 하나도 없다")
 
 
 @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")

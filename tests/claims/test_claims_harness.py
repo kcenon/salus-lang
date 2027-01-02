@@ -94,6 +94,8 @@ def run_copy(mutate=None, wrapper=None, options=()):
         (copy / "spec").mkdir()
         shutil.copy(ROOT / "spec/grammar.ebnf", copy / "spec/grammar.ebnf")
         shutil.copy(ROOT / "spec/claims.md", copy / "spec/claims.md")
+        # 대장을 읽는 파서(tools/doccheck/claims.py)도 바꾸지 않으므로 잇는다.
+        (copy / "tools").symlink_to(ROOT / "tools")
         # 외부 검증 주장이 가리키는 시험 파일은 있는지만 보므로 복사하지 않고 잇는다.
         for entry in (ROOT / "tests").iterdir():
             if entry.name != "claims":
@@ -204,6 +206,19 @@ class ClaimHarness(unittest.TestCase):
         self.assertIn("CL-02: 대장에서 올린 주장이므로 OBSERVED에서 PROMOTED로 옮긴다", report)
         self.assertIn("FAILED (failures=1)", report)
 
+    def test_indented_unlisted_claim_is_caught(self):
+        # 문서 검사는 들여쓴 행도 대장의 행으로 읽는다. 계정 검사만 건너뛰면 새 주장이 말없이 빠진다.
+        for indent in ("", " ", "   "):
+            def add(cases, indent=indent):
+                path = cases.parents[1] / "spec/claims.md"
+                rows = path.read_text().splitlines(keepends=True)
+                found = [n for n, row in enumerate(rows) if row.startswith("| CL-78 |")]
+                self.assertEqual(len(found), 1)
+                rows.insert(found[0] + 1, indent + rows[found[0]].replace("| CL-78 |", "| CL-79 |", 1))
+                path.write_text("".join(rows))
+            with self.subTest(indent=len(indent)):
+                self.assert_ledger_caught("CL-79: PROMOTED와 EXTERNAL 가운데 한 곳에만 적는다", add)
+
     def test_listed_claim_not_verified_in_the_ledger_is_caught(self):
         def demote(cases):
             path = cases.parents[1] / "spec/claims.md"
@@ -230,6 +245,14 @@ class ClaimHarness(unittest.TestCase):
         # 사례가 없는 폴더도 존재는 한다. 폴더를 근거로 받으면 시험이 없는 주장이 통과한다.
         self.assert_ledger_caught("CL-74: 없는 시험 파일을 가리킨다",
                                   lambda cases: name_tests(cases, ["tests/claims/CL-74"]))
+
+    def test_external_claim_naming_only_the_ledger_or_this_suite_is_caught(self):
+        # 모두 실제 파일이지만 CL-74를 시험하지 않는다. 이것만 남으면 근거를 잃은 주장이 통과한다.
+        for target in ("tests/claims/test_claims.py", "tests/claims/README.md", "spec/claims.md",
+                       "tests/prototype/../claims/test_claims.py"):
+            with self.subTest(target=target):
+                self.assert_ledger_caught("CL-74: tests/claims/ 밖의 시험 파일(test_*.py)이 하나도 없다",
+                                          lambda cases, target=target: name_tests(cases, [target]))
 
     # ---- 소스가 바뀌어 기대와 달라진 경우
 

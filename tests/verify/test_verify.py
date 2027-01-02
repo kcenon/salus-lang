@@ -1326,6 +1326,25 @@ class ChangeSelection(unittest.TestCase):
                 self.assertIsNone(reason)
                 self.assertIn(stage, chosen)
 
+    def test_a_file_named_as_claim_evidence_selects_the_claim_stages(self):
+        # 주장 단계는 evidence.json이 가리키는 파일이 있는지 본다. 그 파일을 지우거나 옮긴 변경에서도 돌아야 한다.
+        stages = {"claims", "claims-evidence", "claims-harness"}
+        evidence = ROOT / "tests/claims/CL-74/evidence.json"
+        for path in json.loads(evidence.read_text(encoding="utf-8"))["verification_tests"]:
+            with self.subTest(path=path):
+                chosen, reason, _ = self.select(path)
+                self.assertIsNone(reason)
+                self.assertLessEqual(stages, chosen)
+        self.assertEqual(self.select("tests/prototype/test_cli.py")[0] & stages, set())
+        # 목록은 evidence.json에서 읽는다. 형식이 틀린 파일이 있어도 검증 도구는 뜨고 나머지를 읽는다.
+        with tempfile.TemporaryDirectory() as tmp:
+            for claim, text in (("CL-01", '{"verification_tests": ["tests/new/test_a.py", "tests/claims/CL-01"]}'),
+                                ("CL-02", "{"), ("CL-03", "[]"), ("CL-04", '{"verification_tests": 1}')):
+                folder = Path(tmp) / "tests/claims" / claim
+                folder.mkdir(parents=True)
+                (folder / "evidence.json").write_text(text, encoding="utf-8")
+            self.assertEqual(self.verify.claim_test_inputs(Path(tmp)), (self.verify.Broad("tests/new/test_a.py"),))
+
     def test_a_broad_entry_does_not_make_an_unread_path_known(self):
         # suite-registry는 tests/·review/ 아래 시험 파일의 이름만 본다. 그 항목에만 걸리는 경로를 아는 경로로 치면
         # 새 도우미나 새 디렉터리의 자료가 suite-registry만 돌리고 끝난다. 다른 단계가 내용을 읽는 경로는 그대로 고른다.
@@ -1398,6 +1417,8 @@ class StageInputsCoverReads(unittest.TestCase):
         ("design-syntax", "spec/claims.md"): "위와 같다",
         ("design-syntax", "spec/diagnostics.md"): "위와 같다",
         ("g1-comparison", "README.md"): "prepare.py가 만드는 묶음 안의 파일 이름이다(내용은 review/g1-comparison/participant.md)",
+        ("claims", "tools/doccheck"): "sys.path에 넣는 디렉터리다. 가져오는 모듈은 claims.py뿐이며 그 파일은 대응표에 있다",
+        ("claims", "README.md"): "가져온 tools/doccheck/claims.py의 _resolve_doc이 선언 위치를 찾을 때 읽는 이름이다. 주장 시험은 parse_registry만 부른다",
         ("suite-registry", "compiler/prototype"): "격리된 사본에 만드는 빈 디렉터리 이름이다",
         ("multiplatform-docker", "default.profraw"): ".dockerignore에 포함되어야 하는 패턴 문자열을 검증할 뿐 파일을 읽지 않는다",
         **{(sid, name): "확장 package.json/package.cjs의 파일 목록이다(패키징 산출물이며 해당 시험 단계가 직접 읽지 않는다)"
