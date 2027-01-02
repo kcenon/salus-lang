@@ -706,6 +706,41 @@ class NllAndCrossFeatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             self.assert_three_engines(self.write_case(Path(td), "cell_slot.sal", code), "8\nb\n12\n14\n21\n22\n36\n37\n")
 
+    def test_cell_slot_binding_leaves_class_c_values_off_the_heap(self):
+        # A tuple, Option or Result with a Cell slot has the same MIR shape as one with a plain slot.
+        # A forced heap layout for that shape would be E_PROFILE in the Class C module.
+        rebind = "{0}; if let {1} = &o {{ c.set(c.get() + 1); }} if let {1} = &o {{ io::println(c.get()); }}"
+        cases = {
+            "tuple": (rebind.format("let o = (Cell::new(7), 1)", "(c, _)"),
+                      "let t = (a, 1); let (x, y) = &t; x + y"),
+            "option": (rebind.format("let o: Option<Cell<i32>> = Some(Cell::new(7))", "Some(c)"),
+                       "let p: Option<i32> = Some(a); match p { Some(v) => v + 1, None => 0, }"),
+            "result": (rebind.format("let o: Result<Cell<i32>, high::Bad> = Ok(Cell::new(7))", "Ok(c)"),
+                       "let p: Result<i32, Bad> = Ok(a); match p { Ok(v) => v + 1, Err(e) => e.code, }"),
+            "cell_in_class_c": ("io::println(high::hold(Cell::new(7)));", "a + 1"),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            for name, (body, plain) in cases.items():
+                with self.subTest(case=name):
+                    (Path(td) / name).mkdir()
+                    self.write_case(Path(td) / name, "high.sal", (
+                        "#![safety_class(C)]\nmodule high;\n"
+                        "export struct Bad { code: i32; }\n"
+                        "#[req(\"REQ-1\")]\n"
+                        f"export fn plain(a: i32) -> i32 {{ {plain} }}\n"
+                        "#[req(\"REQ-2\")]\n"
+                        "export fn hold(c: Cell<i32>) -> i32 { let t = (c, 7); let (d, n) = &t; n + 1 }\n"
+                    ))
+                    main = self.write_case(Path(td) / name, "main.sal", (
+                        f"module main;\nimport high;\nfn main() {{ {body} io::println(high::plain(5)); }}\n"
+                    ))
+                    self.assert_three_engines(main, "8\n6\n")
+                    binary = Path(td) / name / "release"
+                    built = self.run_salus("build", "--release", "-o", str(binary), str(main))
+                    self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                    ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+                    self.assertEqual((ran.returncode, ran.stdout), (0, "8\n6\n"))
+
     def test_or_pattern_borrow_does_not_depend_on_the_order_of_alternatives(self):
         items = (
             "enum Msg { Fixed(str), Built(String), Pair((i32, String)), }\n"

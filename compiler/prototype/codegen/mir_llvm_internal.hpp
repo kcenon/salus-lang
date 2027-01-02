@@ -344,6 +344,7 @@ private:
     void spawn(const Instruction& ins);
     void supervise(const Instruction& ins);
     void ref_address(const Instruction& ins);
+    std::string field_address(Index base, std::int64_t variant, Index field);
     void ref_field(const Instruction& ins);
     void ref_index(const Instruction& ins);
     void ref_read(const Instruction& ins);

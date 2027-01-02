@@ -129,12 +129,6 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
     }
     for (const auto& fn : module.functions) {
         for (const auto& ins : fn.code) {
-            if (ins.op == Op::CellAddress && ins.target != none && !ins.args.empty()) {
-                const Index s = ins.args.at(0);
-                if (s < fn.slots.size() && fn.slots[s].kind == Type::Struct && fn.slots[s].shape < ns) {
-                    struct_ok[fn.slots[s].shape] = false;
-                }
-            }
             if ((ins.op == Op::Spawn || ins.op == Op::SpawnJob || ins.op == Op::Supervise) &&
                 ins.target < module.functions.size()) {
                 const auto& callee = module.functions[ins.target];

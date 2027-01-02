@@ -561,7 +561,7 @@ void FunctionEmitter::instruction(const Instruction& ins) {
         return;
     case Op::CellAddress:
         store(ins.dst, Type::CellRef, ins.target == none ? slot_name(ins.args.at(0)) :
-            owned_cell(load(ins.args.at(0)), std::to_string(ins.target)));
+            field_address(ins.args.at(0), ins.integer, ins.target));
         return;
     case Op::CellRead: {
         const Type elem = slot_type(ins.dst);

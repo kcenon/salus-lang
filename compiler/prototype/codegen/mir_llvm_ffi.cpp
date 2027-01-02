@@ -251,6 +251,34 @@ void FunctionEmitter::ref_address(const Instruction& ins) {
     store(ins.dst, dst_t, addr);
 }
 
+// 소유자 안에 있는 필드 칸의 주소. 대여한 unboxed 슬롯은 소유자를 가리키므로 사본의 주소가 되지 않는다.
+std::string FunctionEmitter::field_address(Index base, std::int64_t variant, Index field) {
+    const Type raw_base_t = slot_type(base);
+    const bool from_ref = raw_base_t.kind == Type::Ref;
+    const Type base_t = from_ref ? ctx_.module.refs.at(raw_base_t.shape).element : raw_base_t;
+    std::string cell;
+    if (ctx_.unboxed.is_unboxed_struct(base_t)) {
+        const auto& st = ctx_.unboxed.structs[base_t.shape];
+        const std::string& gep_ty =
+            st.is_enum ? st.variant_types.at(static_cast<std::size_t>(variant)) : st.llvm_type;
+        const std::string struct_ptr = from_ref ? load(base) : unboxed_ptr(base);
+        cell = temp();
+        line(cell + " = getelementptr inbounds " + gep_ty + ", ptr " + struct_ptr +
+             ", i32 0, i32 " + std::to_string(field));
+    } else {
+        std::string obj_handle;
+        if (from_ref) {
+            const std::string ref_ptr = load(base);
+            obj_handle = temp();
+            line(obj_handle + " = load ptr, ptr " + ref_ptr);
+        } else {
+            obj_handle = load(base);
+        }
+        cell = owned_cell(obj_handle, std::to_string(field));
+    }
+    return cell;
+}
+
 void FunctionEmitter::ref_field(const Instruction& ins) {
     if (ctx_.repl) throw std::runtime_error("native REPL module requires unsupported reference operation");
     if (ins.args.size() != 1) invalid("RefField takes one operand");
@@ -264,27 +292,7 @@ void FunctionEmitter::ref_field(const Instruction& ins) {
     const StructShape& sh = structure_of(ctx_.module, base_t);
     if (ctx_.module.refs[dst_t.shape].element != sh.layout(ins.integer).at(ins.target))
         invalid("RefField element type mismatch");
-    std::string cell;
-    if (ctx_.unboxed.is_unboxed_struct(base_t)) {
-        const auto& st = ctx_.unboxed.structs[base_t.shape];
-        const std::string& gep_ty =
-            st.is_enum ? st.variant_types.at(static_cast<std::size_t>(ins.integer)) : st.llvm_type;
-        const std::string struct_ptr = from_ref ? load(base) : unboxed_ptr(base);
-        cell = temp();
-        line(cell + " = getelementptr inbounds " + gep_ty + ", ptr " + struct_ptr +
-             ", i32 0, i32 " + std::to_string(ins.target));
-    } else {
-        std::string obj_handle;
-        if (from_ref) {
-            const std::string ref_ptr = load(base);
-            obj_handle = temp();
-            line(obj_handle + " = load ptr, ptr " + ref_ptr);
-        } else {
-            obj_handle = load(base);
-        }
-        cell = owned_cell(obj_handle, std::to_string(ins.target));
-    }
-    store(ins.dst, dst_t, cell);
+    store(ins.dst, dst_t, field_address(base, ins.integer, ins.target));
 }
 
 void FunctionEmitter::ref_index(const Instruction& ins) {
