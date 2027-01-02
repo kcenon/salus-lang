@@ -677,6 +677,35 @@ class NllAndCrossFeatureTests(unittest.TestCase):
                 with self.subTest(payload=name):
                     self.assert_three_engines(self.write_case(Path(td), f"{name}.sal", text), expected)
 
+    def test_pattern_binding_to_cell_slot_refers_to_the_owner_three_engines(self):
+        code = (
+            "module m;\n"
+            "enum E { A(Cell<i32>), B(i32, Cell<i32>), C((Cell<i32>, i32)), N, }\n"
+            "fn bump(c: &Cell<i32>) -> i32 { c.set(c.get() + 1); c.get() }\n"
+            "fn step(e: &E) -> i32 {\n"
+            "    match e {\n"
+            "        E::A(c) if bump(c) > 100 => 0,\n"
+            "        E::A(c) | E::B(_, c) => bump(c),\n"
+            "        E::C((c, n)) => bump(c) + n,\n"
+            "        E::N => -1,\n"
+            "    }\n"
+            "}\n"
+            "fn main() {\n"
+            "    let t = ((Cell::new(7), 1), Cell::new(\"a\"));\n"
+            "    let ((c, n), s) = &t;\n"
+            "    c.set(c.get() + n); s.set(\"b\");\n"
+            "    let ((d, _), u) = &t;\n"
+            "    io::println(d.get()); io::println(u.get());\n"
+            "    let a = E::A(Cell::new(10)); let b = E::B(0, Cell::new(20)); let p = E::C((Cell::new(30), 5));\n"
+            "    io::println(step(&a)); io::println(step(&a));\n"
+            "    io::println(step(&b)); io::println(step(&b));\n"
+            "    io::println(step(&p)); io::println(step(&p));\n"
+            "}\n"
+        )
+        # The guard of `E::A` adds one more step to each call.
+        with tempfile.TemporaryDirectory() as td:
+            self.assert_three_engines(self.write_case(Path(td), "cell_slot.sal", code), "8\nb\n12\n14\n21\n22\n36\n37\n")
+
     def test_prompt_rejects_reference_bindings_from_patterns(self):
         cells = "let t = (Vec::<i32>::new(), 2)\nlet (a, b) = &t\nt.0.len()\n"
         for engine in ("ast", "mir"):

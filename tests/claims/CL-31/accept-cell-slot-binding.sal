@@ -1,0 +1,40 @@
+module cl31_accept_cell_slot_binding;
+// claim: CL-31
+// rule: A pattern over a borrowed tuple or enum binds a `Cell` slot as a reference to that cell. A write through the binding reaches the owner, so the next pattern reads it. Hand-computed: 7, then 9 after `set`, 10 after the call, 5 and 6 from the enum payload
+// out: 7
+// out: 9
+// out: 10
+// out: 5
+// out: 6
+
+enum Counter {
+    On(i32, Cell<i32>),
+    Off,
+}
+
+fn bump(c: &Cell<i32>) -> i32 {
+    c.set(c.get() + 1);
+    c.get()
+}
+
+fn main() {
+    let t = (Cell::new(7), 2);
+    let (first, _) = &t;
+    io::println(first.get());
+    first.set(9);
+    match &t {
+        (c, _) => io::println(c.get()),
+    }
+    while let (c, _) = &t {
+        io::println(bump(c));
+        break;
+    }
+
+    let e: Counter = Counter::On(1, Cell::new(5));
+    if let Counter::On(_, c) = &e {
+        io::println(c.get());
+        bump(c);
+    }
+    let Counter::On(_, last) = &e else { return; };
+    io::println(last.get());
+}

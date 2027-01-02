@@ -531,8 +531,9 @@ void Lowerer::project(const std::vector<Pattern>& patterns, const std::vector<In
                 parent = borrowed_payload(parent, path[depth], p.pos);
             const auto& leaf = path.back();
             // 대상 안을 빌린 바인딩은 지역 사본이 아니라 대상의 칸을 가리켜야 이 함수보다 오래 살 수 있다.
-            const bool place = dst_t.kind == Type::Ref && types_.lower(leaf.type(), p.pos) != dst_t;
-            auto& load = fn_.code[append(place ? Op::RefField : move ? Op::TakeField : Op::Field, p.pos, dst, {parent})];
+            const bool place = (dst_t.kind == Type::Ref || dst_t == Type::CellRef) && types_.lower(leaf.type(), p.pos) != dst_t;
+            const Op view = dst_t == Type::CellRef ? Op::CellAddress : Op::RefField;
+            auto& load = fn_.code[append(place ? view : move ? Op::TakeField : Op::Field, p.pos, dst, {parent})];
             load.target = leaf.slot();
             if (leaf.variant) load.integer = leaf.variant->tag;
         }

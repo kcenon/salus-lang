@@ -1,0 +1,10 @@
+module cl31_reject_cell_slot_binding_owner_reassigned;
+// claim: CL-31
+// rule: A `Cell` slot bound from a borrowed tuple is a reference into the owner, not a copy of the number. The owner cannot be replaced before the last read of the binding.
+
+fn main() {
+    var t = (Cell::new(7), 2);
+    let (c, _) = &t;
+    t = (Cell::new(1), 2); // reject: E_BORROW
+    io::println(c.get());
+}
