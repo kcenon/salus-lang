@@ -415,13 +415,16 @@ class Phase3SecretPhiDogfoodingTests(unittest.TestCase):
                         Err(e) => io::println(f"ismp={e.code}"),
                     }
 
-                    // CL-72 cohort threshold
+                    // CL-72 cohort threshold: a caller threshold below the floor of 3 never unwraps
                     var vals: Vec<Phi<i32>> = Vec::<Phi<i32>>::new();
                     vals.push(Phi::new(10));
                     vals.push(Phi::new(20));
                     let sl: &[Phi<i32>] = &vals[..];
                     io::println(f"cohort_lt={Phi::aggregate_count(sl, 3).is_none()}");
-                    io::println(f"cohort_ge={Phi::aggregate_count(sl, 2).unwrap_or(-1)}:{Phi::aggregate_sum_i32(sl, 2).unwrap_or(-1)}");
+                    io::println(f"cohort_floor={Phi::aggregate_count(sl, 2).is_none()}:{Phi::aggregate_sum_i32(sl, 2).is_none()}");
+                    vals.push(Phi::new(30));
+                    let sl3: &[Phi<i32>] = &vals[..];
+                    io::println(f"cohort_ge={Phi::aggregate_count(sl3, 3).unwrap_or(-1)}:{Phi::aggregate_sum_i32(sl3, 3).unwrap_or(-1)}");
 
                     let mac = crypto::pseudonymize_patient_id(&key, &pid);
                     io::println(f"pseudo_len={text::byte_len(mac)}");
@@ -434,7 +437,8 @@ class Phase3SecretPhiDogfoodingTests(unittest.TestCase):
                 "temp_cel=true\n"
                 "ismp=E_FHIR_ISMP_UNIT\n"
                 "cohort_lt=true\n"
-                "cohort_ge=2:30\n"
+                "cohort_floor=true:true\n"
+                "cohort_ge=3:60\n"
                 "pseudo_len=64\n"
             )
             for engine in ("mir", "native"):

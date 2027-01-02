@@ -176,8 +176,8 @@ class TestAstFreeze611(unittest.TestCase):
             "    None\n"
             "}\n"
             "fn cohort_total() -> i32 {\n"
-            "    let xs: [Phi<i32>; 2] = [Phi::new(10), Phi::new(25)];\n"
-            "    Phi::aggregate_sum_i32(&xs, 2).unwrap_or(0)\n"
+            "    let xs: [Phi<i32>; 3] = [Phi::new(10), Phi::new(20), Phi::new(5)];\n"
+            "    Phi::aggregate_sum_i32(&xs, 3).unwrap_or(0)\n"
             "}\n"
         )
         commands = "\n".join([

@@ -1,0 +1,43 @@
+// engines: mir, native
+// release
+// claim: CL-72
+// rule: The language enforces a minimum cohort of 3. A caller threshold below 3 returns None whatever the slice length, so a one- or two-patient value never leaves Phi<T> through an aggregate; the len >= min_cohort rule still applies above the floor.
+// out: len=1 t=1 count=-1 sum=-1
+// out: len=1 t=2 count=-1 sum=-1
+// out: len=1 t=3 count=-1 sum=-1
+// out: len=2 t=2 count=-1 sum=-1
+// out: len=2 t=3 count=-1 sum=-1
+// out: len=4 t=-1 count=-1 sum=-1
+// out: len=4 t=0 count=-1 sum=-1
+// out: len=4 t=1 count=-1 sum=-1
+// out: len=4 t=2 count=-1 sum=-1
+// out: len=4 t=3 count=4 sum=100
+// out: len=4 t=4 count=4 sum=100
+// out: len=4 t=5 count=-1 sum=-1
+module cl72_cohort_floor;
+
+fn show(ages: &[Phi<i32>], threshold: i32) {
+    let count = Phi::aggregate_count(ages, threshold).unwrap_or(-1);
+    let sum = Phi::aggregate_sum_i32(ages, threshold).unwrap_or(-1);
+    io::println(f"len={ages.len()} t={threshold} count={count} sum={sum}");
+}
+
+fn main() {
+    let one: [Phi<i32>; 1] = [Phi::new(42)];
+    show(&one, 1);
+    show(&one, 2);
+    show(&one, 3);
+
+    let two: [Phi<i32>; 2] = [Phi::new(42), Phi::new(7)];
+    show(&two, 2);
+    show(&two, 3);
+
+    let four: [Phi<i32>; 4] = [Phi::new(10), Phi::new(20), Phi::new(30), Phi::new(40)];
+    show(&four, -1);
+    show(&four, 0);
+    show(&four, 1);
+    show(&four, 2);
+    show(&four, 3);
+    show(&four, 4);
+    show(&four, 5);
+}

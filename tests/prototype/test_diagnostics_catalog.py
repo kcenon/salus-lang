@@ -2124,12 +2124,12 @@ MIR_CASES = (
          "    let phi = Phi::new(\"MRN-42\");\n"
          "    let p2 = PatientId::from_phi(&phi);\n"
          "    let code = loinc!(\"2345-7\");\n"
-         "    let cohort: [Phi<i32>; 2] = [Phi::new(10), Phi::new(25)];\n"
-         "    let cnt = Phi::aggregate_count(&cohort, 2).unwrap_or(0);\n"
-         "    let total = Phi::aggregate_sum_i32(&cohort, 2).unwrap_or(0);\n"
+         "    let cohort: [Phi<i32>; 3] = [Phi::new(10), Phi::new(20), Phi::new(5)];\n"
+         "    let cnt = Phi::aggregate_count(&cohort, 3).unwrap_or(0);\n"
+         "    let total = Phi::aggregate_sum_i32(&cohort, 3).unwrap_or(0);\n"
          "    io::println(f\"{s1.ct_eq(&s2)}:{s1.byte_len()}:{s1.is_empty()}:{p1.matches(&p2)}:{p1.is_empty()}:{code.as_str()}:{cnt}:{total}\");\n"
          "}\n",
-         (0, "true:9:false:true:false:2345-7:2:35\n", ""), RUNTIME,
+         (0, "true:9:false:true:false:2345-7:3:35\n", ""), RUNTIME,
          mir=(("type.kind", "Secret"),
               ("meta.builtin", "SecretNew PatientIdNew PatientIdFromPhi PhiAggregateCount PhiAggregateSumI32"),
               ("meta.method", "SecretCtEq SecretByteLen SecretIsEmpty SecretTryMlock PatientIdMatches PatientIdIsEmpty CodeAsStr"))),
