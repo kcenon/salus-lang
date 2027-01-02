@@ -1784,6 +1784,8 @@ private:
 
     // 누락된 변형은 패턴을 쓴 파일의 표기로 알려 준다.
     PatternDomain domain_for(Type type, Position at) const {
+        // Vec 원소처럼 StructInfo에서 꺼낸 타입은 변수가 정해진 뒤에도 변수로 남는다. 범위를 구하기 전에 푼다.
+        type = resolve_type_vars(type);
         std::string spelling = is_enum(type) ? spelled(*type.struct_info(), at.file) : std::string();
         return PatternDomain(std::move(type), std::move(spelling), analysis_);
     }
