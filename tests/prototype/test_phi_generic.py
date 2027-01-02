@@ -643,6 +643,65 @@ class TestPhiRevealPolicyAndAuditSink(unittest.TestCase):
             self.assertEqual(len(lines), 3)
             self.assertEqual([json.loads(ln)["seq"] for ln in lines], [1, 2, 3])
 
+    def test_phi_reveal_audit_modes_run_native_repl_and_release(self) -> None:
+        """Modes the tests above do not run. The native REPL differs and is tracked in #656."""
+        import json
+        import os
+
+        salus = self._salus_bin()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prog = tmp / "phi_modes.sal"
+            prog.write_text(
+                "module m;\n"
+                "fn disclose() -> i32 {\n"
+                "    let p: Phi<i32> = Phi::new(424242);\n"
+                "    p.reveal(\"clinical-review\")\n"
+                "}\n"
+                "fn main() { io::println(disclose()); }\n",
+                encoding="utf-8",
+            )
+            exe = tmp / "phi_modes_release"
+            bld = subprocess.run(
+                [str(salus), "build", "--release", "-o", str(exe), str(prog)], capture_output=True, text=True
+            )
+            self.assertEqual(bld.returncode, 0, bld.stderr)
+            modes = (
+                ("run-native", [str(salus), "run", "--engine", "native", str(prog)], None),
+                ("repl-mir", [str(salus), "repl", str(prog)], "disclose()\n"),
+                ("repl-ast", [str(salus), "repl", "--engine", "ast", str(prog)], "disclose()\n"),
+                ("release", [str(exe)], None),
+            )
+            base = {k: v for k, v in os.environ.items() if not k.startswith("SALUS_AUDIT")}
+            base["SALUS_AUDIT_REQUIRED"] = "1"
+
+            def run(cmd, cells, log):
+                env = base if log is None else dict(base, SALUS_AUDIT_LOG=str(log))
+                return subprocess.run(cmd, input=cells, env=env, capture_output=True, text=True, timeout=60)
+
+            for label, cmd, cells in modes:
+                log = tmp / f"{label}.jsonl"
+                with self.subTest(mode=label, log="valid"):
+                    res = run(cmd, cells, log)
+                    self.assertEqual((res.returncode, res.stdout), (0, "424242\n"), res.stderr)
+                    self.assertIn("audit:clinical-review\n", res.stderr)
+                    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+                    self.assertEqual(
+                        [(r["seq"], r["event"], r["detail"]) for r in records], [(1, "phi_reveal", "clinical-review")]
+                    )
+                tampered = tmp / f"{label}-tampered.jsonl"
+                tampered.write_bytes(log.read_bytes().replace(b"clinical-review", b"Xlinical-review"))
+                for case, bad in (
+                    ("unset", None), ("empty", ""), ("unopenable", tmp / "missing_dir" / "a.log"), ("tampered", tampered)
+                ):
+                    with self.subTest(mode=label, log=case):
+                        res = run(cmd, cells, bad)
+                        # A REPL reports the failed cell and ends normally at EOF.
+                        self.assertEqual(res.returncode, 1 if cells is None else 0, res.stderr)
+                        self.assertEqual(res.stdout, "")
+                        self.assertIn("[E_RUNTIME]", res.stderr)
+                        self.assertNotIn("424242", res.stderr)
+
     def test_phi_reveal_audit_cached_append_scaling_and_tamper_detection(self) -> None:
         import hashlib
         import json
