@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-61",
   "status": "tested",
-  "scope": "prototype-safe-seqcst-atomics: safe AtomicI32 permits only SeqCst .load()/.store() across AST, MIR, and Native (--release) and statically rejects weak memory ordering operations",
+  "scope": "prototype-safe-seqcst-atomics: safe AtomicI32 provides only SeqCst .load()/.store(), verified across AST, MIR, and Native (--release); weak orderings have no API, so the tested call .load_relaxed() is rejected as an unknown method (E_NAME); no unsafe weak-ordering API exists, so isolation in unsafe is not exercised",
   "ci_workflows": [
     "prototype-units.yml",
     "prototype-regression.yml"

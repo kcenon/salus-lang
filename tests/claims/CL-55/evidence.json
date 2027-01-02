@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-55",
   "status": "tested",
-  "scope": "salus-clinical-ops: salus.clinical.ops enforces operator authentication, role membership, idle session expiration, browser CSRF/Origin checks, audit-first fail-closed blocking of detail delivery and patient-link decisions with PHI-free errors, and product-enabled emergency break-glass role/reason/TTL/pending-audit/High-alert controls",
+  "scope": "salus-clinical-ops: salus.clinical.ops library functions, called natively with caller-constructed session and policy values, check the authenticated flag, role membership, idle session expiration, and CSRF/Origin values, block detail delivery and patient-link decisions when the caller passes audit_available=false (PHI-free error message checked for detail delivery), and apply product-enabled emergency break-glass role/reason/TTL-limit/pending-audit/alert controls; real audit write failures, server or browser request paths, masked lists, and enforcement after the emergency time limit expires are not exercised",
   "ci_workflows": [
     "prototype-regression.yml"
   ],

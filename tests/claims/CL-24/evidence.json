@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-24",
   "status": "tested",
-  "scope": "salus-clinical-alert: salus.clinical.alert verifies persist-until-acknowledged lifecycle, escalation when unacknowledged past configured window, re-notification on new occurrences after acknowledgment, grouped cause clearing, bounded suppression lease expiry, and AlertPathBroken fallback security event on notification sink outage across 3 engines",
+  "scope": "salus-clinical-alert: the in-memory salus.clinical.alert hub, driven by caller-supplied timestamps, verifies persist-until-acknowledged lifecycle, escalation when unacknowledged past configured window, re-notification on new occurrences after acknowledgment, grouped cause clearing, bounded suppression lease expiry, and an AlertPathBroken fallback event recorded in the hub when the sink is marked unavailable by set_sink_available(false), across 3 engines; real notification delivery, a real path outage, and persistence across restart are not exercised",
   "ci_workflows": [
     "prototype-regression.yml"
   ],

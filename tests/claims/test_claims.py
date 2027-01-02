@@ -19,10 +19,17 @@
 주장마다 갖춰야 할 사례 종류(정적 거부, 실행 중 실패, 허용)는 REQUIRED에 적는다. 허용 사례는 `reject`도 `fails`도
 없는 사례만 센다.
 네이티브 확인은 `clang++`가 없으면 건너뛴다.
+
+대장에서 "시험함"이나 "증거 확보"인 주장은 PROMOTED와 EXTERNAL 가운데 정확히 한 곳에 있어야 한다.
+OBSERVED는 아직 올리지 않은 주장의 목록이므로 그런 주장이 있으면 안 된다.
+사례가 없는 주장은 EXTERNAL에 적고, `evidence.json`의 `verification_tests`가 실제 파일만 가리키되 `tests/claims/` 밖의
+시험 파일(`tests/` 아래의 `test_*.py`)을 하나 이상 포함해야 한다. 대장이나 이 하네스는 그 주장을 시험하지 않는다.
 """
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import json
 import os
 import re
 import shutil
@@ -33,6 +40,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "tools/doccheck"))
+import claims as claim_registry  # noqa: E402  (tools/doccheck/claims.py)
+
 SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 # 대장에서 "시험함"으로 올린 주장이다. 주장마다 거부 사례와 허용 사례가 모두 있어야 한다.
 PROMOTED = (
@@ -51,6 +61,11 @@ PROMOTED = (
 # 좁은 재확인 없이 올렸고, 같은 날 커밋 전에 별도 세션이 재확인했다(변이 22건이 모두 해당 사례에서 실패, 차단 지적 없음).
 # CL-07과 CL-12는 각 evidence.json의 시제품 범위에서 승격했다.
 OBSERVED = ()
+# 선언형 사례 없이 `evidence.json`의 `verification_tests`가 가리키는 시험으로 검증하는 주장이다.
+EXTERNAL = (
+    "CL-01", "CL-09", "CL-16", "CL-25", "CL-45", "CL-46", "CL-47", "CL-48",
+    "CL-59", "CL-60", "CL-63", "CL-64", "CL-65", "CL-74", "CL-75",
+)
 # 주장마다 갖춰야 할 사례의 종류다. reject는 정적 거부 사례, fails는 검사를 통과한 뒤 실행 중에 멈추는 사례,
 # accept는 `reject`도 `fails`도 없는 허용 사례다. 기본은 거부와 허용이고, 실행 중 실패를 주장하거나 근거로 쓰는
 # 주장에는 fails를 더한다. CL-35(거짓 계약의 패닉과 부작용 계약식의 거부)와 CL-62(정적 거부와 실행 중 오류의
@@ -131,6 +146,49 @@ def diagnostics(stderr, base=ROOT):
 
 def native_compiler():
     return os.environ.get("SALUS_CLANGXX") or shutil.which("clang++")
+
+
+def ledger_statuses():
+    """주장 대장의 표에서 (주장, 상태 칸) 목록을 읽는다. 문서 검사와 읽는 행이 어긋나지 않게 그 파서를 쓴다."""
+    rows, issues = claim_registry.parse_registry((ROOT / "spec/claims.md").read_text(encoding="utf-8"))
+    if issues:
+        raise ValueError("대장을 읽지 못했다: " + "; ".join(f"{i['path']}:{i['line']}: {i['message']}" for i in issues))
+    return [(row["id"], row["cells"][6]) for row in rows]
+
+
+def is_external_test(path):
+    """`tests/claims/` 밖에 있는 시험 파일의 경로인지 본다. 파일이 있는지는 따로 확인한다."""
+    parts = PurePosixPath(os.path.normpath(path)).parts
+    return parts[0] == "tests" and parts[1:2] != ("claims",) and re.fullmatch(r"test_\w+\.py", parts[-1]) is not None
+
+
+class ClaimLedger(unittest.TestCase):
+    """대장의 주장이 하네스에서 말없이 빠지지 않는지 본다. 처리계가 없어도 실행한다."""
+
+    def test_every_verified_claim_is_accounted_for_once(self):
+        rows = ledger_statuses()
+        self.assertTrue(rows, "대장에서 주장을 읽지 못했다")
+        self.assertEqual(len({claim for claim, _ in rows}), len(rows), "대장에 같은 주장이 두 번 있다")
+        verified = {claim for claim, status in rows if status.startswith(("Tested", "Evidenced"))}
+        listed = Counter(PROMOTED + EXTERNAL)
+        for claim in sorted(verified):
+            with self.subTest(claim=claim):
+                self.assertNotIn(claim, OBSERVED, f"{claim}: 대장에서 올린 주장이므로 OBSERVED에서 PROMOTED로 옮긴다")
+                self.assertEqual(listed[claim], 1, f"{claim}: PROMOTED와 EXTERNAL 가운데 한 곳에만 적는다")
+        self.assertEqual(sorted(set(PROMOTED + EXTERNAL) - verified), [], "대장에서 올리지 않은 주장이 목록에 있다")
+
+    def test_external_claims_name_existing_tests(self):
+        for claim in EXTERNAL:
+            with self.subTest(claim=claim):
+                evidence = CASES / claim / "evidence.json"
+                self.assertTrue(evidence.is_file(), f"{claim}: evidence.json이 없다")
+                tests = json.loads(evidence.read_text()).get("verification_tests")
+                self.assertTrue(tests, f"{claim}: verification_tests가 비어 있다")
+                # 폴더는 사례가 없어도 존재하므로 근거로 치지 않는다.
+                self.assertEqual([test for test in tests if not (ROOT / test).is_file()], [],
+                                 f"{claim}: 없는 시험 파일을 가리킨다")
+                self.assertTrue(any(map(is_external_test, tests)),
+                                f"{claim}: tests/claims/ 밖의 시험 파일(test_*.py)이 하나도 없다")
 
 
 @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")

@@ -5,6 +5,7 @@
 """
 
 from pathlib import Path
+import json
 import shutil
 import stat
 import subprocess
@@ -85,13 +86,20 @@ exec "{salus}" "$@"
 """
 
 
-def run_copy(mutate=None, wrapper=None):
+def run_copy(mutate=None, wrapper=None, options=()):
     """묶음을 복사해 mutate를 적용하고, wrapper가 있으면 그 가짜 처리계로 시험한 종료 코드와 출력을 돌려준다."""
     with tempfile.TemporaryDirectory() as work:
         copy = Path(work)
         shutil.copytree(ROOT / "tests/claims", copy / "tests/claims", ignore=shutil.ignore_patterns("__pycache__"))
         (copy / "spec").mkdir()
         shutil.copy(ROOT / "spec/grammar.ebnf", copy / "spec/grammar.ebnf")
+        shutil.copy(ROOT / "spec/claims.md", copy / "spec/claims.md")
+        # 대장을 읽는 파서(tools/doccheck/claims.py)도 바꾸지 않으므로 잇는다.
+        (copy / "tools").symlink_to(ROOT / "tools")
+        # 외부 검증 주장이 가리키는 시험 파일은 있는지만 보므로 복사하지 않고 잇는다.
+        for entry in (ROOT / "tests").iterdir():
+            if entry.name != "claims":
+                (copy / "tests" / entry.name).symlink_to(entry)
         if mutate:
             mutate(copy / "tests/claims")
         salus = SALUS
@@ -99,7 +107,7 @@ def run_copy(mutate=None, wrapper=None):
             salus = copy / "fake-salus"
             salus.write_text(wrapper.format(salus=SALUS))
             salus.chmod(salus.stat().st_mode | stat.S_IXUSR)
-        done = subprocess.run([sys.executable, "-IB", str(copy / "tests/claims/test_claims.py"), str(salus)],
+        done = subprocess.run([sys.executable, "-IB", str(copy / "tests/claims/test_claims.py"), str(salus), *options],
                               capture_output=True, text=True, timeout=600)
         return done.returncode, done.stderr
 
@@ -110,10 +118,16 @@ def replace(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def name_tests(cases, tests):
+    """외부 검증 주장 CL-74의 verification_tests를 바꾼다."""
+    path = cases / "CL-74/evidence.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "verification_tests": tests}))
+
+
 @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
 class ClaimHarness(unittest.TestCase):
-    def assert_caught(self, case, mutate=None, wrapper=None):
-        code, report = run_copy(mutate, wrapper)
+    def assert_caught(self, case, mutate=None, wrapper=None, options=()):
+        code, report = run_copy(mutate, wrapper, options)
         self.assertEqual(code, 1, report)
         self.assertIn(case, report)
 
@@ -166,6 +180,79 @@ class ClaimHarness(unittest.TestCase):
         # fails 사례도 `out`을 가지므로 그것을 허용 사례로 세면 이 빠짐을 놓친다.
         self.assert_caught("CL-35: 허용 사례가 없다",
                            lambda cases: (cases / "CL-35/accept-true-contracts.sal").unlink())
+
+    # ---- 대장의 주장이 하네스에서 빠진 경우
+
+    def assert_ledger_caught(self, message, mutate):
+        self.assert_caught(message, mutate, options=("-kClaimLedger",))
+
+    def test_unlisted_verified_claim_is_caught(self):
+        self.assert_ledger_caught("CL-25: PROMOTED와 EXTERNAL 가운데 한 곳에만 적는다",
+                                  lambda cases: replace(cases / "test_claims.py", '"CL-16", "CL-25", ', '"CL-16", '))
+
+    def test_claim_in_two_lists_is_caught(self):
+        self.assert_ledger_caught("CL-02: PROMOTED와 EXTERNAL 가운데 한 곳에만 적는다",
+                                  lambda cases: replace(cases / "test_claims.py", '"CL-16", "CL-25", ',
+                                                        '"CL-02", "CL-16", "CL-25", '))
+
+    def test_verified_claim_left_in_observed_is_caught(self):
+        # REQUIRED는 두 목록을 합쳐 만들므로 사례 검사는 그대로 통과한다. 계정 검사 하나만 실패해야 한다.
+        def move(cases):
+            path = cases / "test_claims.py"
+            replace(path, '    "CL-02", "CL-03",', '    "CL-03",')
+            replace(path, "OBSERVED = ()", 'OBSERVED = ("CL-02",)')
+        code, report = run_copy(move)
+        self.assertEqual(code, 1, report)
+        self.assertIn("CL-02: 대장에서 올린 주장이므로 OBSERVED에서 PROMOTED로 옮긴다", report)
+        self.assertIn("FAILED (failures=1)", report)
+
+    def test_indented_unlisted_claim_is_caught(self):
+        # 문서 검사는 들여쓴 행도 대장의 행으로 읽는다. 계정 검사만 건너뛰면 새 주장이 말없이 빠진다.
+        for indent in ("", " ", "   "):
+            def add(cases, indent=indent):
+                path = cases.parents[1] / "spec/claims.md"
+                rows = path.read_text().splitlines(keepends=True)
+                found = [n for n, row in enumerate(rows) if row.startswith("| CL-78 |")]
+                self.assertEqual(len(found), 1)
+                rows.insert(found[0] + 1, indent + rows[found[0]].replace("| CL-78 |", "| CL-79 |", 1))
+                path.write_text("".join(rows))
+            with self.subTest(indent=len(indent)):
+                self.assert_ledger_caught("CL-79: PROMOTED와 EXTERNAL 가운데 한 곳에만 적는다", add)
+
+    def test_listed_claim_not_verified_in_the_ledger_is_caught(self):
+        def demote(cases):
+            path = cases.parents[1] / "spec/claims.md"
+            rows = path.read_text().splitlines(keepends=True)
+            found = [n for n, row in enumerate(rows) if row.startswith("| CL-75 |")]
+            self.assertEqual(len(found), 1)
+            self.assertEqual(rows[found[0]].count("| Tested ("), 1)
+            rows[found[0]] = rows[found[0]].replace("| Tested (", "| Design only (")
+            path.write_text("".join(rows))
+        self.assert_ledger_caught("대장에서 올리지 않은 주장이 목록에 있다", demote)
+
+    def test_external_claim_without_evidence_is_caught(self):
+        self.assert_ledger_caught("CL-74: evidence.json이 없다",
+                                  lambda cases: (cases / "CL-74/evidence.json").unlink())
+
+    def test_external_claim_without_verification_tests_is_caught(self):
+        self.assert_ledger_caught("CL-74: verification_tests가 비어 있다", lambda cases: name_tests(cases, []))
+
+    def test_external_claim_naming_a_missing_test_is_caught(self):
+        self.assert_ledger_caught("CL-74: 없는 시험 파일을 가리킨다",
+                                  lambda cases: name_tests(cases, ["tests/prototype/test_gone.py"]))
+
+    def test_external_claim_naming_only_its_folder_is_caught(self):
+        # 사례가 없는 폴더도 존재는 한다. 폴더를 근거로 받으면 시험이 없는 주장이 통과한다.
+        self.assert_ledger_caught("CL-74: 없는 시험 파일을 가리킨다",
+                                  lambda cases: name_tests(cases, ["tests/claims/CL-74"]))
+
+    def test_external_claim_naming_only_the_ledger_or_this_suite_is_caught(self):
+        # 모두 실제 파일이지만 CL-74를 시험하지 않는다. 이것만 남으면 근거를 잃은 주장이 통과한다.
+        for target in ("tests/claims/test_claims.py", "tests/claims/README.md", "spec/claims.md",
+                       "tests/prototype/../claims/test_claims.py"):
+            with self.subTest(target=target):
+                self.assert_ledger_caught("CL-74: tests/claims/ 밖의 시험 파일(test_*.py)이 하나도 없다",
+                                          lambda cases, target=target: name_tests(cases, [target]))
 
     # ---- 소스가 바뀌어 기대와 달라진 경우
 

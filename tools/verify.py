@@ -161,6 +161,23 @@ _M2 = (PROCESSOR, "tests/m2/", "review/m2-equivalence/")
 # debug.test.cjs는 review/g2-coverage/linked의 연결 프로그램을, 시험 도우미 editor.cjs는 review 아래 두 파일을 쓴다.
 _EDITOR = (PROCESSOR, "editors/vscode/", _PROTO_TESTS, _EXAMPLES, "review/g2-coverage/linked/",
            "review/ai-authoring/observed/", "review/thread-pool/tile_jobs.sal")
+
+
+def claim_test_inputs(root):
+    """주장의 evidence.json이 `verification_tests`로 적은 tests/claims/ 밖의 경로다. 주장 단계는 그 파일이 있는지와 CI가
+    돌리는지만 보고 내용은 읽지 않으므로 Broad다. 형식이 틀린 evidence.json은 claims-evidence가 알리므로 건너뛴다."""
+    found = set()
+    for path in root.glob("tests/claims/CL-*/evidence.json"):
+        try:
+            tests = json.loads(path.read_text(encoding="utf-8"))["verification_tests"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(tests, list):
+            found.update(test for test in tests if isinstance(test, str) and not test.startswith("tests/claims/"))
+    return tuple(map(Broad, sorted(found)))
+
+
+_CLAIMS = ("tests/claims/", "spec/claims.md", *claim_test_inputs(ROOT))
 # 별도 명령줄 인자 없이 실행하는 회귀 시험이다. 첫 경로가 실행 파일이며 나머지는 단계 선택에 쓰는 입력이다.
 REGRESSION_SUITES = {
     "c99-vs-kcenon-parity": ("tests/backends/test_c99_vs_kcenon_parity.py",
@@ -295,8 +312,8 @@ STAGE_INPUTS = {
     "g2-prototype": (PROCESSOR, "tests/g2/", "review/g2-coverage/", _EXAMPLES),
     "g2-engines": _ENGINES,
     "g2-parity": (PROCESSOR, "tests/g2/", "review/p1a-semantics/"),
-    "claims": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
-    "claims-evidence": ("tests/claims/", "spec/claims.md", "spec/claims.ko.md", Broad(".github/workflows/")),
+    "claims": (PROCESSOR, *_CLAIMS, "spec/grammar.ebnf", "tools/doccheck/claims.py"),
+    "claims-evidence": (*_CLAIMS, "spec/claims.ko.md", Broad(".github/workflows/")),
     "perf-guarantees": (PROCESSOR, "tests/perf/", "tools/bench.py", "tests/bench/"),
     "p1b-acceptance": (PROCESSOR, "tests/prototype/test_p1b_acceptance.py"),
     "supervisor-dev": (PROCESSOR, "tests/prototype/test_supervisor_and_dev.py"),
@@ -517,7 +534,7 @@ STAGE_INPUTS = {
     "cli-record-resume": _CLI,
     **REGRESSION_SUITES,
     "acceptance": (PROCESSOR, "stdlib/", "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
-    "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
+    "claims-harness": (PROCESSOR, *_CLAIMS, "spec/grammar.ebnf", "tools/doccheck/claims.py"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
     # review/g1-ownership의 후보를 읽고 compiler/prototype의 Git 상태를 기록한다.
     "g1-comparison": (PROCESSOR, _PROTO_TESTS, "review/g1-comparison/", "review/g1-ownership/",
