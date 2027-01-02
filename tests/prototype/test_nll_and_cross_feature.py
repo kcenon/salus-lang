@@ -771,6 +771,26 @@ class NllAndCrossFeatureTests(unittest.TestCase):
                         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                         self.assertIn(f"[E_BORROW] {message}", r.stderr)
 
+    def test_tuple_pattern_through_exclusive_reference_borrows_one_slot(self):
+        heads = {
+            "match": "match r {{ ((v, _), _) => {{ {0} io::println(v[1]); }} }}",
+            "let": "let ((v, _), _) = &*r; {0} io::println(v[1]);",
+            "plain_let": "let v = &r.0.0; {0} io::println(v[1]);",
+        }
+        changes = (("r.1 = 5;", None), ("r.0.1 = 5;", None), ("r.0.0 = mk(5);", "r.0.0"), ("r.0 = (mk(5), 1);", "r.0"),
+                   ("*r = ((mk(5), 1), 1);", "r"))
+        start = "var t: ((Vec<i32>, i32), i32) = ((mk(1), 2), 3); let r = &mut t; "
+        with tempfile.TemporaryDirectory() as td:
+            for form, head in heads.items():
+                for change, place in changes:
+                    with self.subTest(form=form, change=change):
+                        r = self.check_pattern_case(Path(td), "slot", start + head.format(change))
+                        if place is None:
+                            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                            continue
+                        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                        self.assertIn(f"[E_BORROW] cannot move or change '{place}' while it is borrowed", r.stderr)
+
     def test_prompt_rejects_reference_bindings_from_patterns(self):
         cells = "let t = (Vec::<i32>::new(), 2)\nlet (a, b) = &t\nt.0.len()\n"
         for engine in ("ast", "mir"):

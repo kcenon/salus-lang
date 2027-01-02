@@ -1,0 +1,21 @@
+module cl31_reject_tuple_slot_through_exclusive_reference;
+// claim: CL-31
+// rule: A binding made by a tuple pattern over an exclusive reference keeps its own slot borrowed on the path through that reference. Replacing the slot frees the values that the binding still reads.
+
+fn pair() -> Vec<i32> {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(41);
+    v.push(42);
+    v
+}
+
+fn main() {
+    var t: (Vec<i32>, i32) = (pair(), 2);
+    let r = &mut t;
+    match r {
+        (values, count) => {
+            r.0 = pair(); // reject: E_BORROW
+            io::println(values[1]);
+        }
+    }
+}

@@ -1759,7 +1759,10 @@ private:
             if (view.kind != View::Kind::Value) {
                 for (auto loan : loans) {
                     // 대상이 소유자의 장소 자체이면 `&t`의 튜플 자리도 `let v = &t.0`처럼 그 필드만 빌린다.
-                    if (exact_var == loan.var) loan.path.insert(loan.path.end(), view.slots.begin(), view.slots.end());
+                    // 대상이 `&mut` 참조이면 `let v = &r.0`처럼 그 참조를 거친 경로도 같은 자리로 좁힌다.
+                    const auto narrow = [&](Path& path) { path.insert(path.end(), view.slots.begin(), view.slots.end()); };
+                    if (exact_var == loan.var) narrow(loan.path);
+                    if (exact_var >= 0) for (auto& parent : loan.parents) narrow(parent.path);
                     loan.ref_var = id;
                     scopes_.back().local_borrows.push_back(std::move(loan));
                 }
