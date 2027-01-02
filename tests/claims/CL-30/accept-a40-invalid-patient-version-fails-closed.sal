@@ -1,0 +1,74 @@
+// engines: native
+// release
+#![safety_class(B)]
+module cl30_accept_a40_invalid_patient_version_fails_closed;
+// claim: CL-30
+// rule: ADT A40 in salus.clinical.gateway returns an error and writes nothing when the stored patient version is not a positive integer, so a decision taken on an earlier version stays refused. Once the counter is valid again the same merge succeeds and increments it. Catches an A40 branch that restarts an invalid counter from the initial version.
+// out: before=3:false
+// out: a40=E_A40_PATIENT_VER
+// out: kept=3?:1:MRN-OLD:NEEDS_CORRECTION:none
+// out: stale=false
+// out: execute=E_STALE_VERSION_BLOCKED
+// out: audit_a40=false
+// out: audit_initiate=false
+// out: retry=LINKED
+// out: merged=4:2:MRN-SURV:LINKED:ORD-1
+
+import salus.audit;
+import salus.clinical.alert;
+import salus.clinical.gateway;
+import salus.db;
+import salus.fs;
+import salus.strings;
+
+fn code(r: Result<str, gateway::GatewayError>) -> str {
+    match r {
+        Ok(s) => s,
+        Err(e) => e.code
+    }
+}
+
+fn job(dbh: &db::DbHandle) -> str {
+    let pv = dbh.get("job:sop-inv:patient_ver").unwrap_or("none");
+    let ver = dbh.get("job:sop-inv:ver").unwrap_or("none");
+    let patient = dbh.get("job:sop-inv:patient").unwrap_or("none");
+    let state = dbh.get("job:sop-inv:state").unwrap_or("none");
+    let order = dbh.get("job:sop-inv:order").unwrap_or("none");
+    return f"{pv}:{ver}:{patient}:{state}:{order}";
+}
+
+fn main() {
+    let audit_path = "cl30_a40_inv.audit";
+    var dbh = match gateway::open_gateway_db("cl30_a40_inv.db") {
+        Ok(d) => d,
+        Err(_) => return
+    };
+    var alog = match audit::open_raii(audit_path) {
+        Ok(a) => a,
+        Err(_) => return
+    };
+    var hub = alert::hub_new();
+    let _ = gateway::enqueue_inbound(&mut dbh, &mut alog, &mut hub, "sop-inv", "study-inv", "MRN-OLD", "/q/inv.dcm", "h", true, 1000);
+    // Two A08 updates move the patient version to 3, so a decision taken on version 2 is stale.
+    let _ = gateway::apply_hl7_order_or_patient_change(&mut dbh, &mut alog, "sop-inv", "ADT_A08", "", "", "", 1100);
+    let _ = gateway::apply_hl7_order_or_patient_change(&mut dbh, &mut alog, "sop-inv", "ADT_A08", "", "", "", 1200);
+    let pv = dbh.get("job:sop-inv:patient_ver").unwrap_or("");
+    io::println(f"before={pv}:{gateway::check_initiation_versions(&dbh, "sop-inv", "1", "2")}");
+
+    let _ = dbh.put("job:sop-inv:patient_ver", "3?", 1300);
+    let refused = code(gateway::apply_hl7_order_or_patient_change(&mut dbh, &mut alog, "sop-inv", "ADT_A40", "MRN-OLD", "MRN-SURV", "ORD-1", 1400));
+    io::println(f"a40={refused}");
+    io::println(f"kept={job(&dbh)}");
+    io::println(f"stale={gateway::check_initiation_versions(&dbh, "sop-inv", "1", "2")}");
+    // The version check runs before any network use, so no FHIR peer is needed.
+    let ran = code(gateway::execute_fhir_registration(&mut dbh, &mut alog, "sop-inv", "1", "2", "127.0.0.1", 9, "/ImagingStudy/sop-inv", "{}", 500, false, 1500));
+    io::println(f"execute={ran}");
+    let log_text = fs::read_text(audit_path, 65536);
+    io::println(f"audit_a40={strings::contains(log_text, "patient.a40_auto_rematch")}");
+    io::println(f"audit_initiate={strings::contains(log_text, "fhir.initiate")}");
+
+    let _ = dbh.put("job:sop-inv:patient_ver", "3", 1600);
+    let retried = code(gateway::apply_hl7_order_or_patient_change(&mut dbh, &mut alog, "sop-inv", "ADT_A40", "MRN-OLD", "MRN-SURV", "ORD-1", 1700));
+    io::println(f"retry={retried}");
+    io::println(f"merged={job(&dbh)}");
+}

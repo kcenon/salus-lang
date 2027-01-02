@@ -161,12 +161,18 @@ export fn apply_hl7_order_or_patient_change(
             return Err(GatewayError { code: "E_A40_MRN_MISMATCH" });
         }
         let cur_ver = strings::parse_i32(dbh.get(f"job:{sop_uid}:ver").unwrap_or("1")).unwrap_or(1) + 1;
-        let next_pv = strings::parse_i32(dbh.get(f"job:{sop_uid}:patient_ver").unwrap_or("1")).unwrap_or(1) + 1;
+        // A missing counter is the initial version 1. An unreadable or invalid one must not restart at 1,
+        // or a decision taken on an earlier version would pass again.
+        let cur_pv = match dbh.get_checked(f"job:{sop_uid}:patient_ver") {
+            Ok(v) => strings::parse_i32(v.unwrap_or("1")).unwrap_or(0),
+            Err(_) => { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_GET" }); },
+        };
+        if cur_pv < 1 { let _ = dbh.rollback(); return Err(GatewayError { code: "E_A40_PATIENT_VER" }); }
         if dbh.put(f"job:{sop_uid}:patient", new_mrn, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
         if dbh.put(f"job:{sop_uid}:order", order_id, now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
         if dbh.put(f"job:{sop_uid}:state", "LINKED", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
         if dbh.put(f"job:{sop_uid}:ver", f"{cur_ver}", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
-        if dbh.put(f"job:{sop_uid}:patient_ver", f"{next_pv}", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
+        if dbh.put(f"job:{sop_uid}:patient_ver", f"{cur_pv + 1}", now_ms).is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_PUT" }); }
         if dbh.commit().is_err() { let _ = dbh.rollback(); return Err(GatewayError { code: "E_DB_COMMIT" }); }
         let _ = alog.append("hl7", "patient.a40_auto_rematch", sop_uid, now_ms);
         return Ok("LINKED");
