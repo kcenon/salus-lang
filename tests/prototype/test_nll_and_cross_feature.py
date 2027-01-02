@@ -741,6 +741,36 @@ class NllAndCrossFeatureTests(unittest.TestCase):
                     self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                     self.assertIn("[E_BORROW] a local reference binding must be declared with `let`", r.stderr)
 
+    def test_rebound_string_view_keeps_the_original_owner_borrowed(self):
+        items = "async fn tick() -> i32 { 1 }\nfn same(s: &str) -> &str { s }\n"
+        rebind = {
+            "plain_let": "let c = s; {0}",
+            "let_else": "let c = s else {{ return; }}; {0}",
+            "alternatives": "let c | c = s; {0}",
+            "if_let": "if let c = s {{ {0} }}",
+            "while_let": "while let c = s {{ {0} break; }}",
+            "match": "match s {{ \"q\" => {{ }} c => {{ {0} }} }}",
+            "chain": "let a = s else {{ return; }}; let b | b = a; if let c = b {{ {0} }}",
+            "call": "let c = same(s) else {{ return; }}; {0}",
+            "branch": "let c = (if 1 < 2 {{ s }} else {{ s }}) else {{ return; }}; {0}",
+        }
+        uses = {
+            "owner_replaced": ("t = Name::Empty; io::println(c);", "cannot move or change 't' while it is borrowed"),
+            "suspended": ("let n = tick().await; io::println(c);", "a borrowed reference cannot live across a suspension"),
+            "last_use": ("io::println(c); t = Name::Empty; let n = tick().await;", None),
+        }
+        start = "var t: Name = Name::Text(String::from(\"a\")); let Name::Text(s) = &t else { return; }; "
+        with tempfile.TemporaryDirectory() as td:
+            for form, pattern in rebind.items():
+                for use, (body, message) in uses.items():
+                    with self.subTest(form=form, use=use):
+                        r = self.check_pattern_case(Path(td), "rebind", start + pattern.format(body), items, "async ")
+                        if message is None:
+                            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                            continue
+                        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                        self.assertIn(f"[E_BORROW] {message}", r.stderr)
+
     def test_prompt_rejects_reference_bindings_from_patterns(self):
         cells = "let t = (Vec::<i32>::new(), 2)\nlet (a, b) = &t\nt.0.len()\n"
         for engine in ("ast", "mir"):

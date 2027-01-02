@@ -1,0 +1,19 @@
+module cl31_reject_string_binding_match_guard_suspends;
+// claim: CL-31
+// rule: A `match` on a borrowed string keeps the original owner borrowed while a guard runs, because a later arm may bind the string again. The guard therefore cannot suspend.
+
+enum Text {
+    Name(String),
+    Empty,
+}
+
+async fn tick() -> i32 { 1 }
+
+async fn main() {
+    let t: Text = Text::Name(String::from("abc"));
+    let Text::Name(s) = &t else { return; };
+    match s {
+        _ if tick().await == 2 => io::println("two"), // reject: E_BORROW
+        copy => io::println(copy),
+    }
+}

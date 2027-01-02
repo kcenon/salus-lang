@@ -1,0 +1,30 @@
+module cl31_accept_string_binding_rebound_last_use;
+// claim: CL-31
+// rule: Every pattern that binds a borrowed string again ends the borrow at the last use of the new name. An owned copy made from it borrows nothing. Hand-computed: abc printed by each of the four forms, then abc from the owned copy after the owner changed
+// out: abc
+// out: abc
+// out: abc
+// out: abc
+// out: abc
+
+enum Text {
+    Name(String),
+    Empty,
+}
+
+fn main() {
+    var t: Text = Text::Name(String::from("abc"));
+    let Text::Name(s) = &t else { return; };
+    let first = s else { return; };
+    io::println(first);
+    let second | second = first;
+    io::println(second);
+    if let third = second { io::println(third); }
+    match s {
+        "other" => io::println("other"),
+        fourth => io::println(fourth),
+    }
+    let owned = String::from(s);
+    t = Text::Empty;
+    io::println(owned);
+}

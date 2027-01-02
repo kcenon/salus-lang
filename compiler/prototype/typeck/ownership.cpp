@@ -1704,9 +1704,11 @@ private:
 
     // 패턴의 대상이 참조이면 그 참조가 가리키는 장소의 대여다. 이름이나 `*r`이 대상일 때는
     // `let v = &r.field`처럼 공유로 다시 빌리고, 그 밖의 식은 식이 만든 대여를 그대로 쓴다.
+    // 패턴이 묶은 String 대여가 대상이면 원래 소유자의 대여를 이어받는다.
     std::vector<Scope::LocalBorrow> subject_loans(const Expr& subject) const {
         std::vector<Scope::LocalBorrow> loans;
-        if (!state_.live || !is_tracked_ref(subject)) return loans;
+        if (!state_.live) return loans;
+        if (!is_tracked_ref(subject)) return text_view_loans(facts_(subject));
         if (const auto place = place_of(subject)) resolve_place_borrows(*place, false, loans);
         else if (const auto* borrows = borrows_of(subject)) loans = *borrows;
         return loans;
@@ -1719,19 +1721,24 @@ private:
         return place ? place->var : -1;
     }
 
-    // 패턴이 묶은 String 대여를 `let`으로 옮겨 묶으면 원래 소유자의 대여도 새 이름을 따라간다.
-    void inherit_text_views(const MoveFacts& facts, int id) {
+    // 패턴이 묶은 String 대여에서 나온 값이 계속 빌리는 원래 소유자의 대여다.
+    std::vector<Scope::LocalBorrow> text_view_loans(const MoveFacts& facts) const {
         std::vector<int> owners;
         text_loan_owners(facts, owners);
-        std::vector<Scope::LocalBorrow> inherited;
+        std::vector<Scope::LocalBorrow> loans;
         for (const int owner : owners) {
             if (!bindings_.at(owner).text_view) continue;
-            bindings_[id].text_view = true;
             for (const Scope& scope : scopes_)
-                std::ranges::copy_if(scope.local_borrows, std::back_inserter(inherited),
+                std::ranges::copy_if(scope.local_borrows, std::back_inserter(loans),
                                      [&](const Scope::LocalBorrow& b) { return b.ref_var == owner; });
         }
-        for (auto& loan : inherited) {
+        return loans;
+    }
+
+    // 그 값을 `let`으로 옮겨 묶으면 원래 소유자의 대여도 새 이름을 따라간다.
+    void inherit_text_views(const MoveFacts& facts, int id) {
+        for (auto& loan : text_view_loans(facts)) {
+            bindings_[id].text_view = true;
             loan.ref_var = id;
             scopes_.back().local_borrows.push_back(std::move(loan));
         }
@@ -1772,10 +1779,6 @@ private:
         const auto loans = subject ? subject_loans(*subject) : std::vector<Scope::LocalBorrow>{};
         declare_pattern(arm.patterns.front(), arm.patterns.front(), borrowed, loans,
                         subject ? subject_var(*subject) : -1);
-        // 패턴 전체가 이름 하나이면 `let other = s`처럼 String 대여를 이어받는다.
-        if (subject && arm.patterns.front().kind == Pattern::Kind::Binding &&
-            arm_first_local < static_cast<int>(bindings_.size()))
-            inherit_text_views(facts_(*subject), arm_first_local);
         if (guard) {
             // 가드 뒤에는 같은 대상에서 바인딩을 다시 꺼내거나 다음 arm을 검사하므로 대상의 대여가 살아 있다.
             for (const auto& loan : loans) {
