@@ -1,0 +1,26 @@
+module cl31_accept_or_pattern_string_last_use;
+// claim: CL-31
+// rule: A name that borrows through one alternative ends its borrow at its last use, and a name that every alternative binds as a `str` borrows nothing. Hand-computed: abc, then x from the replaced owner, then y read after the next replacement
+// out: abc
+// out: x
+// out: y
+
+enum Text {
+    Fixed(str),
+    Other(str),
+    Built(String),
+}
+
+fn main() {
+    var t: Text = Text::Built(String::from("abc"));
+    let Text::Fixed(s) | Text::Other(s) | Text::Built(s) = &t;
+    io::println(s);
+    t = Text::Fixed("x");
+    if let Text::Built(u) | Text::Fixed(u) = &t { io::println(u); }
+
+    t = Text::Other("y");
+    if let Text::Fixed(copy) | Text::Other(copy) = &t {
+        t = Text::Fixed("z");
+        io::println(copy);
+    }
+}

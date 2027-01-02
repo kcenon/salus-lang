@@ -238,7 +238,7 @@ PatternInfo Checker::resolve_tuple_pattern(const Pattern& pattern, const Type& s
     return info;
 }
 
-void Checker::align_alternatives(const Pattern& p, const Pattern& first, const Scope& names, const Scope& expected) {
+void Checker::align_alternatives(const Pattern& p, const Pattern& first, const Scope& names, Scope& expected) {
     const auto mismatch = [&] { fail(p.pos, "E_MATCH", "match alternatives must bind the same names and types"); };
     if (expected.locals.size() != names.locals.size()) mismatch();
     for (const auto& [name, type] : names.locals) {
@@ -255,8 +255,18 @@ void Checker::align_alternatives(const Pattern& p, const Pattern& first, const S
         bindings.emplace(name, std::move(binding));
     }
     current.clear();
-    for (const auto& binding : analysis_.patterns.at(&first).bindings)
+    for (auto& binding : analysis_.patterns.at(&first).bindings) {
         current.push_back(std::move(bindings.at(binding.name)));
+        // 한 대안이라도 String을 빌리면 대안의 순서와 관계없이 이름 전체가 그 대여를 가진다.
+        auto& shared = expected.locals.at(binding.name);
+        const auto& other = names.locals.at(binding.name);
+        if (!shared.text_loans.empty() || other.text_loans.empty()) continue;
+        const Position declared = shared.position;
+        shared = other;
+        shared.position = declared;
+        for (TextLoan& loan : shared.text_loans) loan.position = declared;
+        binding.type = shared;
+    }
 }
 
 Checker::Scope Checker::check_alternatives(const std::vector<Pattern>& patterns, PatternDomain& domain,

@@ -1800,7 +1800,7 @@ private:
         }
     }
 
-    void align_alternatives(const Pattern& p, const Pattern& first, const Scope& names, const Scope& expected);
+    void align_alternatives(const Pattern& p, const Pattern& first, const Scope& names, Scope& expected);
 
     Scope check_alternatives(const std::vector<Pattern>& patterns, PatternDomain& domain,
                              const Scope& outer, bool guarded, bool& reachable, bool borrowed_subject = false);

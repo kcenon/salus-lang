@@ -706,6 +706,41 @@ class NllAndCrossFeatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             self.assert_three_engines(self.write_case(Path(td), "cell_slot.sal", code), "8\nb\n12\n14\n21\n22\n36\n37\n")
 
+    def test_or_pattern_borrow_does_not_depend_on_the_order_of_alternatives(self):
+        items = (
+            "enum Msg { Fixed(str), Built(String), Pair((i32, String)), }\n"
+            "async fn tick() -> i32 { 1 }\n"
+        )
+        changed = "cannot move or change 'm' while it is borrowed"
+        heads = {
+            "match": "match &m {{ {0} => {{ {1} }} _ => {{ }} }}",
+            "if_let": "if let {0} = &m {{ {1} }}",
+            "let_else": "let {0} = &m else {{ return; }}; {1}",
+            "while_let": "while let {0} = &m {{ {1} break; }}",
+        }
+        uses = {
+            "owner_replaced": ("m = Msg::Fixed(\"x\"); io::println(s);", changed),
+            "suspended": ("let n = tick().await; io::println(s);", "a borrowed reference cannot live across a suspension"),
+        }
+        pairs = (("Msg::Fixed(s)", "Msg::Built(s)"), ("Msg::Fixed(s)", "Msg::Pair((_, s))"))
+        start = "var m: Msg = Msg::Built(String::from(\"a\")); "
+        with tempfile.TemporaryDirectory() as td:
+            for form, head in heads.items():
+                for use, (body, message) in uses.items():
+                    for pair in pairs:
+                        for order in (pair, pair[::-1]):
+                            with self.subTest(form=form, use=use, order=order):
+                                text = start + head.format(" | ".join(order), body)
+                                r = self.check_pattern_case(Path(td), "order", text, items, "async ")
+                                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                                self.assertIn(f"[E_BORROW] {message}", r.stderr)
+            for order in (pairs[0], pairs[0][::-1]):
+                with self.subTest(form="var", order=order):
+                    r = self.check_pattern_case(Path(td), "var", start + f"var {' | '.join(order)} = &m else {{ return; }};"
+                                                " io::println(s);", items)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn("[E_BORROW] a local reference binding must be declared with `let`", r.stderr)
+
     def test_prompt_rejects_reference_bindings_from_patterns(self):
         cells = "let t = (Vec::<i32>::new(), 2)\nlet (a, b) = &t\nt.0.len()\n"
         for engine in ("ast", "mir"):

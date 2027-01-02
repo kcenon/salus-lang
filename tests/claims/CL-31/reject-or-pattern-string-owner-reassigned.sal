@@ -1,0 +1,18 @@
+module cl31_reject_or_pattern_string_owner_reassigned;
+// claim: CL-31
+// rule: A name bound by several alternatives borrows the owner when any alternative borrows it. The first alternative here binds a `str`, which is a copy, but the second binds a `String`, so the owner stays borrowed until the last read.
+
+enum Text {
+    Fixed(str),
+    Built(String),
+}
+
+fn main() {
+    var t: Text = Text::Built(String::from("abc"));
+    match &t {
+        Text::Fixed(s) | Text::Built(s) => {
+            t = Text::Fixed("x"); // reject: E_BORROW
+            io::println(s);
+        }
+    }
+}
